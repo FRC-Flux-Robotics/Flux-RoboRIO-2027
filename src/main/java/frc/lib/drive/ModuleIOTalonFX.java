@@ -5,6 +5,7 @@ import com.ctre.phoenix6.CANBus;
 import com.ctre.phoenix6.StatusCode;
 import com.ctre.phoenix6.StatusSignal;
 import com.ctre.phoenix6.configs.CANcoderConfiguration;
+import com.ctre.phoenix6.configs.Slot0Configs;
 import com.ctre.phoenix6.configs.TalonFXConfiguration;
 import com.ctre.phoenix6.controls.MotionMagicExpoVoltage;
 import com.ctre.phoenix6.controls.NeutralOut;
@@ -27,6 +28,7 @@ import edu.wpi.first.units.measure.Voltage;
 import frc.lib.drive.SwerveConfig.CornerConfig;
 import frc.lib.util.PhoenixSignals;
 import frc.lib.util.PhoenixUtil;
+import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
 
@@ -37,6 +39,12 @@ import java.util.Queue;
  * registers 250 Hz odometry signals with {@link PhoenixOdometryThread}.
  */
 public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
+  /**
+   * Keep RemoteCANcoder matching proven 2026 New_Robot until steer motor vs. CANcoder polarity is
+   * verified in Tuner X (avoids unverified automatic FusedCANcoder polarity inversion on Pro buses).
+   */
+  public static final boolean ENABLE_FUSED_CANCODER = false;
+
   private final TalonFX driveTalon;
   private final TalonFX turnTalon;
   private final CANcoder cancoder;
@@ -48,6 +56,8 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
   private final VoltageOut driveVoltsReq = new VoltageOut(0);
   private final VoltageOut turnVoltsReq = new VoltageOut(0);
   private final NeutralOut neutralReq = new NeutralOut();
+  private final Slot0Configs driveSlot0Configs = new Slot0Configs();
+  private double lastAppliedDriveKp;
 
   private final StatusSignal<Angle> drivePosition;
   private final StatusSignal<AngularVelocity> driveVelocity;
@@ -65,11 +75,10 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
   private final int driveSignalGroup;
   private final int turnSignalGroup;
   private final boolean usingFusedCancoder;
+  private final double couplingWheelPerSteerRot;
   private final Queue<Double> timestampQueue;
   private final Queue<Double> drivePositionQueue;
   private final Queue<Double> turnPositionQueue;
-
-  private double activeStatorLimitAmps;
 
   public ModuleIOTalonFX(SwerveConfig swerveConfig, CornerConfig corner) {
     if (swerveConfig.driveStatorLimitAmps() > 60.0 || swerveConfig.driveSlipCurrentAmps() > 60.0) {
@@ -88,7 +97,11 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     }
 
     this.swerveConfig = swerveConfig;
-    this.activeStatorLimitAmps =
+    this.couplingWheelPerSteerRot =
+        (swerveConfig.driveGearRatio() > 1e-6)
+            ? (swerveConfig.couplingRatio() / swerveConfig.driveGearRatio())
+            : 0.0;
+    double bootStatorLimitAmps =
         Math.min(swerveConfig.driveStatorLimitAmps(), swerveConfig.driveSlipCurrentAmps());
 
     CANBus bus = new CANBus(swerveConfig.canBus());
@@ -113,7 +126,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
             : InvertedValue.CounterClockwise_Positive;
     driveCfg.Feedback.SensorToMechanismRatio = swerveConfig.driveGearRatio();
     driveCfg.CurrentLimits.StatorCurrentLimitEnable = true;
-    driveCfg.CurrentLimits.StatorCurrentLimit = activeStatorLimitAmps;
+    driveCfg.CurrentLimits.StatorCurrentLimit = bootStatorLimitAmps;
     driveCfg.CurrentLimits.SupplyCurrentLimitEnable = true;
     driveCfg.CurrentLimits.SupplyCurrentLimit = swerveConfig.driveSupplyLimitAmps();
     driveCfg.Slot0.kP = swerveConfig.driveKp();
@@ -122,6 +135,13 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     driveCfg.Slot0.kS = swerveConfig.driveKs();
     driveCfg.Slot0.kV = swerveConfig.driveKv();
     driveCfg.Slot0.kA = swerveConfig.driveKa();
+    driveSlot0Configs.kP = driveCfg.Slot0.kP;
+    driveSlot0Configs.kI = driveCfg.Slot0.kI;
+    driveSlot0Configs.kD = driveCfg.Slot0.kD;
+    driveSlot0Configs.kS = driveCfg.Slot0.kS;
+    driveSlot0Configs.kV = driveCfg.Slot0.kV;
+    driveSlot0Configs.kA = driveCfg.Slot0.kA;
+    lastAppliedDriveKp = driveCfg.Slot0.kP;
     PhoenixUtil.tryUntilOk(
         "Module-" + corner.name() + "-Drive",
         () ->
@@ -136,7 +156,8 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     String busLower = swerveConfig.canBus().toLowerCase(Locale.ROOT);
     boolean can20Bus = "rio".equals(busLower) || busLower.startsWith("can_s");
     boolean proCanFdReady =
-        !can20Bus
+        ENABLE_FUSED_CANCODER
+            && !can20Bus
             && bus.isNetworkFD()
             && Boolean.TRUE.equals(turnTalon.getIsProLicensed().refresh().getValue());
     TalonFXConfiguration turnCfg = new TalonFXConfiguration();
@@ -211,11 +232,11 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
         turnStatorCurrent,
         turnSupplyCurrent);
 
+    // Odometry position/velocity signals are owned exclusively by 250 Hz PhoenixOdometryThread
+    // under ODOMETRY_LOCK to eliminate dual-thread CTRE StatusSignal refresh races.
     driveSignalGroup =
         PhoenixSignals.register(
             swerveConfig.canBus(),
-            drivePosition,
-            driveVelocity,
             driveAppliedVolts,
             driveStatorCurrent,
             driveSupplyCurrent);
@@ -223,13 +244,13 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
         PhoenixSignals.register(
             swerveConfig.canBus(),
             turnAbsolutePosition,
-            turnPosition,
-            turnVelocity,
             turnAppliedVolts,
             turnStatorCurrent,
             turnSupplyCurrent);
 
     PhoenixOdometryThread odomThread = PhoenixOdometryThread.getInstance();
+    double odomFreqHz = swerveConfig.odometryFrequencyHz();
+    odomThread.setOdometryFrequencyHz(odomFreqHz);
     timestampQueue = odomThread.makeTimestampQueue();
     drivePositionQueue =
         odomThread.registerLatencyCompensatedSignal(drivePosition, driveVelocity);
@@ -240,7 +261,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
         "Module-" + corner.name() + "-CANcoderFeedbackFreq",
         () ->
             BaseStatusSignal.setUpdateFrequencyForAll(
-                PhoenixOdometryThread.ODOMETRY_FREQUENCY_HZ,
+                odomFreqHz,
                 cancoder.getPosition(),
                 cancoder.getVelocity()),
         3);
@@ -309,16 +330,14 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
   }
 
   @Override
-  public void setDriveStatorCurrentLimit(double statorLimitAmps) {
-    // Never call getConfigurator().apply() inside the 50 Hz / 200 Hz control loop (blocking 10 ms
-    // x 4 = 40 ms CAN transaction + TalonFX flash EEPROM wear). The 60A stator / 40A supply ceiling
-    // is locked in TalonFX hardware at boot, and dynamic brownout load-shedding scales velocity /
-    // voltage demand in Drive.runVelocity() via brownoutDemandScale.
-    activeStatorLimitAmps = Math.min(60.0, Math.max(20.0, statorLimitAmps));
-  }
-
-  public double getActiveStatorLimitAmps() {
-    return activeStatorLimitAmps;
+  public void setDriveKp(double kP) {
+    if (!Double.isFinite(kP) || kP < 0.0 || Double.compare(kP, lastAppliedDriveKp) == 0) {
+      return;
+    }
+    driveSlot0Configs.kP = kP;
+    lastAppliedDriveKp = kP;
+    // Non-blocking 0.0 s timeout, invoked only on explicit live-tuning edits (never every tick).
+    driveTalon.getConfigurator().apply(driveSlot0Configs, 0.0);
   }
 
   @Override
@@ -327,56 +346,100 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     turnTalon.setControl(neutralReq);
   }
 
+  /**
+   * Removes coaxial swerve azimuth-to-drive bevel gear coupling from wheel rotations: rotating the
+   * steer shaft by {@code turnRot} introduces {@code couplingRatio / driveGearRatio} phantom wheel
+   * rotations on the drive encoder.
+   */
+  public static double compensateDriveRotationsForAzimuth(
+      double rawDriveWheelRot, double turnRot, double couplingRatio, double driveGearRatio) {
+    if (driveGearRatio <= 1e-6) {
+      return rawDriveWheelRot;
+    }
+    return rawDriveWheelRot - (turnRot * couplingRatio / driveGearRatio);
+  }
+
   @Override
   public void updateInputs(ModuleIOInputs inputs) {
-    inputs.driveConnected = PhoenixSignals.isOK(driveSignalGroup);
-    inputs.drivePositionRad = Units.rotationsToRadians(drivePosition.getValueAsDouble());
-    inputs.driveVelocityRadPerSec = Units.rotationsToRadians(driveVelocity.getValueAsDouble());
     inputs.driveAppliedVolts = driveAppliedVolts.getValueAsDouble();
     inputs.driveStatorCurrentAmps = driveStatorCurrent.getValueAsDouble();
     inputs.driveSupplyCurrentAmps = driveSupplyCurrent.getValueAsDouble();
 
-    inputs.turnConnected = PhoenixSignals.isOK(turnSignalGroup);
     inputs.usingFusedCancoder = usingFusedCancoder;
     inputs.turnAbsolutePosition = Rotation2d.fromRotations(turnAbsolutePosition.getValueAsDouble());
-    inputs.turnPosition = Rotation2d.fromRotations(turnPosition.getValueAsDouble());
-    inputs.turnVelocityRadPerSec = Units.rotationsToRadians(turnVelocity.getValueAsDouble());
     inputs.turnAppliedVolts = turnAppliedVolts.getValueAsDouble();
     inputs.turnStatorCurrentAmps = turnStatorCurrent.getValueAsDouble();
     inputs.turnSupplyCurrentAmps = turnSupplyCurrent.getValueAsDouble();
 
+    double rawDrivePosRot = drivePosition.getValueAsDouble();
+    double rawDriveVelRps = driveVelocity.getValueAsDouble();
+    double rawTurnPosRot = turnPosition.getValueAsDouble();
+    double rawTurnVelRps = turnVelocity.getValueAsDouble();
+    boolean driveSigOk = drivePosition.getStatus().isOK() && driveVelocity.getStatus().isOK();
+    boolean turnSigOk = turnPosition.getStatus().isOK() && turnVelocity.getStatus().isOK();
+
+    inputs.driveConnected = PhoenixSignals.isOK(driveSignalGroup) && driveSigOk;
+    inputs.drivePositionRad =
+        Units.rotationsToRadians(rawDrivePosRot - rawTurnPosRot * couplingWheelPerSteerRot);
+    inputs.driveVelocityRadPerSec =
+        Units.rotationsToRadians(rawDriveVelRps - rawTurnVelRps * couplingWheelPerSteerRot);
+
+    inputs.turnConnected = PhoenixSignals.isOK(turnSignalGroup) && turnSigOk;
+    inputs.turnPosition = Rotation2d.fromRotations(rawTurnPosRot);
+    inputs.turnVelocityRadPerSec = Units.rotationsToRadians(rawTurnVelRps);
+
+    double[] drainedTimestamps;
+    double[] drainedDriveRot;
+    double[] drainedTurnRot;
     PhoenixOdometryThread.ODOMETRY_LOCK.lock();
     try {
-      int nTimestamps = timestampQueue.size();
-      inputs.odometryTimestamps = new double[nTimestamps];
-      for (int i = 0; i < nTimestamps; i++) {
+      int n =
+          Math.min(
+              timestampQueue.size(),
+              Math.min(drivePositionQueue.size(), turnPositionQueue.size()));
+      drainedTimestamps = new double[n];
+      drainedDriveRot = new double[n];
+      drainedTurnRot = new double[n];
+      for (int i = 0; i < n; i++) {
         Double ts = timestampQueue.poll();
-        inputs.odometryTimestamps[i] = (ts != null) ? ts : 0.0;
+        Double dRot = drivePositionQueue.poll();
+        Double tRot = turnPositionQueue.poll();
+        drainedTimestamps[i] = (ts != null) ? ts : 0.0;
+        drainedDriveRot[i] = (dRot != null) ? dRot : rawDrivePosRot;
+        drainedTurnRot[i] = (tRot != null) ? tRot : rawTurnPosRot;
       }
-
-      int nDrive = drivePositionQueue.size();
-      inputs.odometryDrivePositionsRad = new double[nDrive];
-      for (int i = 0; i < nDrive; i++) {
-        Double rot = drivePositionQueue.poll();
-        inputs.odometryDrivePositionsRad[i] =
-            (rot != null) ? Units.rotationsToRadians(rot) : inputs.drivePositionRad;
+      // Discard any trailing mismatched queue entries if a queue overflowed asynchronously.
+      while (timestampQueue.size() > 0 && (drivePositionQueue.isEmpty() || turnPositionQueue.isEmpty())) {
+        timestampQueue.poll();
       }
-
-      int nTurn = turnPositionQueue.size();
-      inputs.odometryTurnPositions = new Rotation2d[nTurn];
-      for (int i = 0; i < nTurn; i++) {
-        Double rot = turnPositionQueue.poll();
-        inputs.odometryTurnPositions[i] =
-            (rot != null) ? Rotation2d.fromRotations(rot) : inputs.turnPosition;
+      while (drivePositionQueue.size() > 0 && (timestampQueue.isEmpty() || turnPositionQueue.isEmpty())) {
+        drivePositionQueue.poll();
+      }
+      while (turnPositionQueue.size() > 0 && (timestampQueue.isEmpty() || drivePositionQueue.isEmpty())) {
+        turnPositionQueue.poll();
       }
     } finally {
       PhoenixOdometryThread.ODOMETRY_LOCK.unlock();
+    }
+
+    inputs.odometryTimestamps = drainedTimestamps;
+    inputs.odometryDrivePositionsRad = new double[drainedDriveRot.length];
+    inputs.odometryTurnPositions = new Rotation2d[drainedTurnRot.length];
+    for (int i = 0; i < drainedDriveRot.length; i++) {
+      double compensatedDriveRot =
+          drainedDriveRot[i] - drainedTurnRot[i] * couplingWheelPerSteerRot;
+      inputs.odometryDrivePositionsRad[i] = Units.rotationsToRadians(compensatedDriveRot);
+      inputs.odometryTurnPositions[i] = Rotation2d.fromRotations(drainedTurnRot[i]);
     }
   }
 
   @Override
   public void close() {
-    PhoenixOdometryThread.getInstance().reset();
+    PhoenixOdometryThread.getInstance()
+        .unregisterConsumer(
+            List.of(drivePosition, driveVelocity, turnPosition, turnVelocity),
+            List.of(drivePositionQueue, turnPositionQueue),
+            timestampQueue);
     driveTalon.close();
     turnTalon.close();
     cancoder.close();

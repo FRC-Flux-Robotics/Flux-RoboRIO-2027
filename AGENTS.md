@@ -5,7 +5,7 @@
 ---
 
 ## 1. Repository Overview & Key Files
-`Flux-RoboRIO-2027` is the **WPILib 2026 (`edu.wpi.first.*`, JDK 17) roboRIO 2.0 + CTRE CANivore robot codebase** for **FRC Team 10413 (FLUX Robotics)**, combining the `41`-class `frc.lib.*` core engine with our **2026 `FUEL` 6-mechanism shooting stack and `CORAL`/`CHASSIS_3` Ghost Superstructure mode** in `frc.robot.*`:
+`Flux-RoboRIO-2027` is the **WPILib 2026 (`edu.wpi.first.*`, JDK 17) roboRIO 2.0 + CTRE CANivore robot codebase** for **FRC Team 10413 (FLUX Robotics)**, combining the `46`-class `frc.lib.*` core engine with our **2026 `FUEL` 6-mechanism shooting stack and `CORAL`/`CHASSIS_3` Ghost Superstructure mode** in `frc.robot.*`:
 - [`README.md`](README.md) & [`STUDENTS.md`](STUDENTS.md): Repository overview, auto-generated class/dependency map ([`docs/class-map.html`](docs/class-map.html)), `FluxFig` mechanism table, and active `TODO(student)` board.
 - [`STUDENT-CHANGELOG.md`](STUDENT-CHANGELOG.md): Student-readable digest of every code and CSV change.
 - [`src/main/java/frc/robot/exercises/StudentExercises.java`](src/main/java/frc/robot/exercises/StudentExercises.java) & [`src/main/java/frc/robot/autos/StudentAutoRoutines.java`](src/main/java/frc/robot/autos/StudentAutoRoutines.java): 4-level student exercise kit (`./gradlew checkExercises`) and 2026 `FUEL` Hub shooting autonomous sandbox (`./gradlew renderAuto` with [`"Hub to Depot.path"`](src/main/deploy/pathplanner/paths/Hub%20to%20Depot.path)).
@@ -39,7 +39,7 @@ Robots identify at boot via `/home/lvuser/robot-identity.txt` first (exact token
 ---
 
 ## 3. Package Boundaries (`frc.lib.*` vs. `frc.robot.*`) & Loop Standards
-1. **`frc.lib.*` (`41` Core Engine Classes) vs. `frc.robot.*` (`9` 2026 `FUEL` / `CORAL` Classes):**
+1. **`frc.lib.*` (`46` Core Engine Classes) vs. `frc.robot.*` (`9` 2026 `FUEL` / `CORAL` Classes):**
    - `frc.lib.*` (`drive`, `vision`, `mechanism`, `safety`, `commands`, `util`) must **never** import `frc.robot.*` (enforced by `Tier1ArchitectureHygieneTest.testFrcLibNeverImportsFrcRobotMechanisms`).
    - Students edit `frc.robot.*` (`RobotContainer.java`, `Superstructure.java`, `ShotCalculator.java`, `ShotCalibrationCmd.java`, `StudentAutoRoutines.java`, `StudentExercises.java`) and `src/main/deploy/configs/{mechanisms,range_table}.csv`.
 2. **Pure AdvantageKit IO & Zero `SmartDashboard` / `Preferences`:**
@@ -64,5 +64,7 @@ Robots identify at boot via `/home/lvuser/robot-identity.txt` first (exact token
   - In `MechanismIOSim` (`ARM_COSINE`), keep `armRadPerPosRot = (spanRot > 2.0) ? (2.0 * Math.PI / armGearing) : (2.0 * Math.PI)` so geared mechanisms (`Hood` `0..12.5 rot`, `Tilter` `-17..0 rot`) travel at true speed.
   - In `Tier3CtreSimHardwareTest`, keep class-scoped `keepAliveTalon` on `"rio"` and call `DriverStationSim.setEnabled(true)` + `Unmanaged.feedEnable(100)` inside 250 Hz sim loops.
   - In JUnit tests and `StudentAutoRoutines`, use `withLoopTimeout(Command, double)` rather than `SimHooks.stepTiming` so `Timer.getFPGATimestamp()` is never frozen across tests.
+  - On any replayable time-comparison path (`Vision`, `Drive`), gate on `Logger.hasReplaySource() ? (Logger.getTimestamp() / 1_000_000.0) : Timer.getFPGATimestamp()` — raw `Timer.getFPGATimestamp()` reads live HAL wall time during `Mode.REPLAY` and causes freshness gates to drop 100% of logged frames.
+  - Never accept a `SKIPPED` JUnit result for `./gradlew verifyReplay`: AdvantageKit `LoggedRobot.startCompetition()` calls `System.exit(0)` at `WPILOGReader` EOF, so `DesktopReplayVerificationTest` must spawn a child JVM and assert `< 1 cm` timestamp-aligned pose parity in the parent JVM.
   - Commit SVG badges locally in [`docs/badges/`](docs/badges/tier1-hygiene.svg) using relative links in `README.md`.
 - **Agent Student Coaching Mode:** When scaffolding student tasks, provide clear Javadocs, `// TODO(student)` steps, plain-English physics/coordinate explanations, and a pre-written JUnit 5 test.

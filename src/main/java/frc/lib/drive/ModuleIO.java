@@ -98,7 +98,9 @@ public interface ModuleIO {
 
   default void setTurnOpenLoop(double volts) {}
 
-  default void setDriveStatorCurrentLimit(double statorLimitAmps) {}
+  default void setDriveKp(double kP) {}
+
+  default void setLoopPeriodSeconds(double loopPeriodSec) {}
 
   default void stop() {}
 

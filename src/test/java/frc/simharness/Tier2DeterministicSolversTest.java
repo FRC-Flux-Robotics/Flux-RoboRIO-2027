@@ -17,6 +17,8 @@ import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.math.geometry.Translation3d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
+import edu.wpi.first.networktables.DoublePublisher;
+import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.wpilibj.RobotController;
 import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.simulation.DriverStationSim;
@@ -24,6 +26,7 @@ import edu.wpi.first.wpilibj.simulation.XboxControllerSim;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.Commands;
+import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import frc.lib.commands.Blitz15MinCmd;
 import frc.lib.commands.DriveCommands;
 import frc.lib.commands.DriveToPose;
@@ -36,9 +39,11 @@ import frc.lib.commands.ShopStressSuiteCmd;
 import frc.lib.commands.ZeroPriorBootstrapCmd;
 import frc.lib.drive.Drive;
 import frc.lib.drive.GyroIO;
+import frc.lib.drive.GyroIOSim;
 import frc.lib.drive.Module;
 import frc.lib.drive.ModuleIO;
 import frc.lib.drive.ModuleIOSim;
+import frc.lib.drive.ModuleIOTalonFX;
 import frc.lib.drive.PhoenixOdometryThread;
 import frc.lib.drive.SwerveConfig;
 import frc.lib.drive.VirtualGeofence;
@@ -50,12 +55,16 @@ import frc.lib.mechanism.MechanismIOSim;
 import frc.lib.mechanism.PositionMechanism;
 import frc.lib.mechanism.VelocityMechanism;
 import frc.lib.safety.BatteryIO;
+import frc.lib.safety.BatteryIOBfgCan;
+import frc.lib.safety.BatteryIOSim;
+import frc.lib.safety.BatteryMonitor;
 import frc.lib.safety.FaultSupervisor;
 import frc.lib.util.FieldPositions;
 import frc.lib.util.FieldPositions.CoordinateSystem;
 import frc.lib.util.FieldPositions.FieldProfile;
 import frc.lib.util.LogFileManager;
 import frc.lib.util.LoggedTunableNumber;
+import frc.lib.util.Nt4FluxFigTuningBackend;
 import frc.lib.util.PhoenixUtil;
 import frc.lib.util.PiecewiseSensitivity;
 import frc.lib.util.SafeAutoBuilder;
@@ -79,6 +88,7 @@ import frc.robot.autos.StudentAutoRoutines;
 import frc.robot.commands.ShotCalibrationCmd;
 import frc.robot.util.ShotCalculator;
 import frc.robot.util.ShotCalculator.ShotSolution;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -327,6 +337,7 @@ public class Tier2DeterministicSolversTest {
         fuelContainer.getOperatingMode(),
         "FMS lock must force OperatingMode back to COMPETITION");
     fuelContainer.getFluxFig().lockProductionOnFms(false);
+    fuelContainer.resetMechanismEncoders();
     Superstructure ss = fuelContainer.getSuperstructure();
     assertEquals(State.IDLE, ss.getState());
 
@@ -466,7 +477,6 @@ public class Tier2DeterministicSolversTest {
     SwerveConfig swerveConfig = SwerveConfig.fromFluxFig(fig, "FUEL");
     FaultSupervisor faultSupervisor = new FaultSupervisor(3);
 
-    PhoenixOdometryThread.getInstance().drainTimestamps();
     ModuleIO[] moduleIOs =
         new ModuleIO[] {
           new ModuleIOSim(swerveConfig),
@@ -535,6 +545,8 @@ public class Tier2DeterministicSolversTest {
         new VelocityMechanism(new MechanismIOSim(shooterSpec), shooterSpec);
     PositionMechanism hood = new PositionMechanism(new MechanismIOSim(hoodSpec), hoodSpec);
     PositionMechanism tilter = new PositionMechanism(new MechanismIOSim(tilterSpec), tilterSpec);
+    hood.resetPosition();
+    tilter.resetPosition();
 
     flywheel.setVelocity(60.0);
     hood.setPosition(3.5);
@@ -570,44 +582,63 @@ public class Tier2DeterministicSolversTest {
     Drive drive = fuelContainer.getDrive();
     Vision vision = fuelContainer.getVision();
 
-    BatteryIO batIo = new BatteryIO(fig, "rio");
-    assertEquals("UNKNOWN_BATTERY", batIo.getResolvedBatteryName());
-    assertFalse(batIo.isHealthy());
+    double[] fakeClockSec = {10.0};
+    BatteryIOBfgCan bfgCan = new BatteryIOBfgCan("rio", 0, () -> fakeClockSec[0]);
+    BatteryMonitor batMonitor = new BatteryMonitor(bfgCan, fig);
+    batMonitor.periodic();
+    assertEquals("UNKNOWN_BATTERY", batMonitor.getResolvedBatteryName());
+    assertFalse(batMonitor.isHealthy());
 
-    int nick1ArbId = BatteryIO.buildBfgArbitrationId(BatteryIO.API_ID_NICKNAME_1, 0);
+    int nick1ArbId = BatteryIOBfgCan.buildBfgArbitrationId(BatteryIO.API_ID_NICKNAME_1, 0);
     assertEquals(0x0A0B0F00, nick1ArbId);
     assertTrue(
-        batIo.processCanFrame(nick1ArbId, BatteryIO.encodeNickname1Frame("2026-B02"), 8));
-    assertEquals("2026-B02", batIo.getResolvedBatteryName());
+        bfgCan.processCanFrame(nick1ArbId, BatteryIOBfgCan.encodeNickname1Frame("2026-B02"), 8));
+    batMonitor.periodic();
+    assertEquals("2026-B02", batMonitor.getResolvedBatteryName());
 
-    int powerArbId = BatteryIO.buildBfgArbitrationId(BatteryIO.API_ID_POWER, 0);
+    int powerArbId = BatteryIOBfgCan.buildBfgArbitrationId(BatteryIO.API_ID_POWER, 0);
     assertTrue(
-        batIo.processCanFrame(powerArbId, BatteryIO.encodePowerFrame(18.5, 12.640, 420.0), 8));
-    double bfgDecodeErrMv = Math.abs(batIo.getVoltageVolts() - 12.640) * 1000.0;
-    assertEquals(12.640, batIo.getVoltageVolts(), 1e-4);
-    assertEquals(18.5, batIo.getCurrentAmps(), 1e-3);
+        bfgCan.processCanFrame(
+            powerArbId, BatteryIOBfgCan.encodePowerFrame(18.5, 12.640, 420.0), 8));
+    batMonitor.periodic();
+    double bfgDecodeErrMv = Math.abs(batMonitor.getVoltageVolts() - 12.640) * 1000.0;
+    assertEquals(12.640, batMonitor.getVoltageVolts(), 1e-4);
+    assertEquals(18.5, batMonitor.getCurrentAmps(), 1e-3);
 
-    int socArbId = BatteryIO.buildBfgArbitrationId(BatteryIO.API_ID_STATE_OF_CHARGE, 0);
+    int socArbId = BatteryIOBfgCan.buildBfgArbitrationId(BatteryIO.API_ID_STATE_OF_CHARGE, 0);
     assertTrue(
-        batIo.processCanFrame(
-            socArbId, BatteryIO.encodeStateOfChargeFrame(17370.0, 18000.0, 2, 224.0), 8));
-    assertEquals(96.5, batIo.getStateOfChargePct(), 1e-3);
-    assertEquals(15.8, batIo.getInternalResistanceMilliOhms(), 1e-3);
-    assertTrue(batIo.isHealthy());
+        bfgCan.processCanFrame(
+            socArbId, BatteryIOBfgCan.encodeStateOfChargeFrame(17370.0, 18000.0, 2, 224.0), 8));
+    batMonitor.periodic();
+    assertEquals(96.5, batMonitor.getStateOfChargePct(), 1e-3);
+    assertEquals(15.8, batMonitor.getInternalResistanceMilliOhms(), 1e-3);
+    assertTrue(batMonitor.isHealthy());
 
-    assertTrue(
-        batIo.processCanFrame(powerArbId, BatteryIO.encodePowerFrame(15.0, 12.500, 425.0), 8));
-    assertTrue(
-        batIo.processCanFrame(powerArbId, BatteryIO.encodePowerFrame(115.0, 10.850, 440.0), 8));
-    assertEquals(16.5, batIo.getInternalResistanceMilliOhms(), 0.2);
+    // Three confirming >=25A load steps update median-filtered R_int to ~16.5 mOhm.
+    for (int step = 0; step < 3; step++) {
+      fakeClockSec[0] += 0.10;
+      assertTrue(
+          bfgCan.processCanFrame(
+              powerArbId, BatteryIOBfgCan.encodePowerFrame(15.0, 12.500, 425.0), 8));
+      batMonitor.periodic();
+      fakeClockSec[0] += 0.10;
+      assertTrue(
+          bfgCan.processCanFrame(
+              powerArbId, BatteryIOBfgCan.encodePowerFrame(115.0, 10.850, 440.0), 8));
+      batMonitor.periodic();
+    }
+    assertEquals(16.5, batMonitor.getInternalResistanceMilliOhms(), 0.25);
 
-    batIo.simulateCanReading("FLUX-BAT-2026-B01", 12.65, 98.0, 96.0, 15.5);
-    assertEquals("2026-B01", batIo.getResolvedBatteryName());
-    assertTrue(batIo.isHealthy());
+    BatteryIOSim simBatIo = new BatteryIOSim("rio", null);
+    BatteryMonitor simBatMonitor = new BatteryMonitor(simBatIo, fig);
+    simBatIo.simulateReading("FLUX-BAT-2026-B01", 12.65, 98.0, 96.0, 15.5);
+    simBatMonitor.periodic();
+    assertEquals("2026-B01", simBatMonitor.getResolvedBatteryName());
+    assertTrue(simBatMonitor.isHealthy());
     assertThrows(
         IllegalArgumentException.class,
-        () -> new BatteryIO(fig, "Drivetrain"),
-        "BatteryIO must reject high-rate CAN FD buses");
+        () -> new BatteryIOBfgCan("Drivetrain"),
+        "BatteryIOBfgCan must reject high-rate CAN FD buses");
     PrecisionReporter.recordLowerIsBetter(
         2,
         "tier2_bfg_can_decode_err_mv",
@@ -636,9 +667,9 @@ public class Tier2DeterministicSolversTest {
     assertTrue(calibrator.isReadyToPlay());
 
     HardStopHomingCmd homingCmd =
-        new HardStopHomingCmd(fuelContainer.getHood(), -2.0, 0.0, 50.0, 2, 10);
+        new HardStopHomingCmd(fuelContainer.getHood(), -2.0, 0.0, 50.0, 2, 20);
     homingCmd.initialize();
-    for (int i = 0; i < 5 && !homingCmd.isFinished(); i++) {
+    for (int i = 0; i < 15 && !homingCmd.isFinished(); i++) {
       homingCmd.execute();
       fuelContainer.getHood().periodic();
     }
@@ -664,12 +695,13 @@ public class Tier2DeterministicSolversTest {
     assertEquals(24.5, Math.toDegrees(fullBootstrap.getSolvedExtrinsics().yawRad()), 1.5);
     assertTrue(Files.exists(calCsvPath) && Files.exists(shopJsonPath));
 
+    fuelContainer.resetMechanismEncoders();
     drive.setPose(new Pose2d(0.0, 0.0, Rotation2d.kZero));
     Path checkpointFile = Path.of("build/test-blitz-progress.json");
     Files.deleteIfExists(checkpointFile);
     PitSystemCheckCmd pitCheck = fuelContainer.createPitSystemCheckCommand();
     HardStopHomingCmd blitzHoming =
-        new HardStopHomingCmd(fuelContainer.getHood(), -2.0, 0.0, 50.0, 2, 10);
+        new HardStopHomingCmd(fuelContainer.getHood(), -2.0, 0.0, 50.0, 2, 20);
     ZeroPriorBootstrapCmd blitzBootstrap = new ZeroPriorBootstrapCmd(drive, () -> true);
     blitzBootstrap.setCurrentCameraResidualMeters(0.010);
     ShopStressSuiteCmd stressSuite = new ShopStressSuiteCmd(drive, () -> true);
@@ -1278,6 +1310,7 @@ public class Tier2DeterministicSolversTest {
     // Heading-gated and range-gated fire interlock on FUEL Superstructure
     RobotContainer fuelContainer =
         new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    fuelContainer.resetMechanismEncoders();
     Superstructure ss = fuelContainer.getSuperstructure();
     ShotCalculator calc = fuelContainer.getShotCalculator();
     ShotSolution validSol =
@@ -1462,6 +1495,7 @@ public class Tier2DeterministicSolversTest {
       DriverStationSim.setEnabled(true);
       DriverStationSim.notifyNewData();
       XboxControllerSim opSim = new XboxControllerSim(1);
+      opSim.setPOV(-1);
       opSim.setLeftBumperButton(true);
       opSim.notifyNewData();
       DriverStationSim.notifyNewData();
@@ -1482,6 +1516,7 @@ public class Tier2DeterministicSolversTest {
           "Releasing LB while Disabled must trigger .ignoringDisable(true) IDLE reset");
     } finally {
       CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
       DriverStationSim.setFmsAttached(false);
       DriverStationSim.setTest(false);
       DriverStationSim.setEnabled(false);
@@ -1500,6 +1535,7 @@ public class Tier2DeterministicSolversTest {
     FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
     RobotContainer container =
         new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    container.resetMechanismEncoders();
 
     PitSystemCheckCmd prodPit = container.createPitSystemCheckCommand();
     assertTrue(
@@ -1750,6 +1786,7 @@ public class Tier2DeterministicSolversTest {
   public void testShootingStopsIntake() {
     RobotContainer container =
         new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    container.resetMechanismEncoders();
     Superstructure ss = container.getSuperstructure();
 
     ss.requestState(State.INTAKING);
@@ -1828,6 +1865,8 @@ public class Tier2DeterministicSolversTest {
         new VelocityMechanism(readyShooterIo, fig.getMechanismSpec("FUEL", "Shooter"));
     PositionMechanism hood =
         new PositionMechanism(readyHoodIo, fig.getMechanismSpec("FUEL", "Hood"), 0.15);
+    tilter.resetPosition();
+    hood.resetPosition();
 
     Superstructure ss = new Superstructure(intake, tilter, indexer, feeder, shooter, hood, sup);
     ShotSolution sol =
@@ -2491,6 +2530,7 @@ public class Tier2DeterministicSolversTest {
         "CORAL maxAngularSpeedRadPerSec must stay capped at safe 0.75 rot/s (4.71 rad/s)");
 
     RobotContainer container = new RobotContainer(RobotIdentity.FUEL, configDir, true);
+    container.resetMechanismEncoders();
     container.getDrive().setPose(Pose2d.kZero);
 
     // Manual short shot must feed once shooter + hood reach tolerance even when Pose=(0,0) is out of Hub range.
@@ -2531,6 +2571,1304 @@ public class Tier2DeterministicSolversTest {
     container.getHood().periodic();
     assertEquals(0.0, container.getTilter().getPosition(), 1e-4);
     assertEquals(0.0, container.getHood().getPosition(), 1e-4);
+  }
+
+  @Test
+  public void testPositionMechanismStaysNeutralUntilZeroConfirmed() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    MechanismSpec tilterSpec = fig.getMechanismSpec("FUEL", "Tilter");
+    double[] posRot = {-2.0};
+    int[] positionCmdCount = {0};
+    int[] stopCount = {0};
+    double[] lastPositionCmd = {Double.NaN};
+    MechanismIO spyTilterIo =
+        new MechanismIO() {
+          @Override
+          public void updateInputs(MechanismIOInputs inputs) {
+            inputs.motorConnected = true;
+            inputs.positionRotations = posRot[0];
+          }
+
+          @Override
+          public void setPosition(double positionRotations) {
+            positionCmdCount[0]++;
+            lastPositionCmd[0] = positionRotations;
+          }
+
+          @Override
+          public void stop() {
+            stopCount[0]++;
+          }
+
+          @Override
+          public boolean resetPosition() {
+            posRot[0] = 0.0;
+            return true;
+          }
+        };
+
+    PositionMechanism tilter = new PositionMechanism(spyTilterIo, tilterSpec);
+    tilter.periodic();
+    assertFalse(tilter.isZeroConfirmed(), "ZeroConfirmed must start false on boot");
+    assertEquals(-2.0, tilter.getPosition(), 1e-6);
+
+    // Enabling and commanding stow (0.0) or deploy (-17.0) must keep motor neutral until re-zeroed
+    tilter.setPosition(0.0);
+    tilter.setPosition(-17.0);
+    assertEquals(
+        0,
+        positionCmdCount[0],
+        "Un-zeroed PositionMechanism must send zero position commands to motor");
+    assertTrue(stopCount[0] >= 2, "Un-zeroed setPosition() must keep motor neutral via stop()");
+    assertFalse(tilter.atTarget(), "Un-zeroed PositionMechanism must never report atTarget()");
+
+    // After resetPosition(), zero is confirmed and position commands execute normally
+    assertTrue(tilter.resetPosition());
+    tilter.periodic();
+    assertTrue(tilter.isZeroConfirmed(), "ZeroConfirmed must become true after resetPosition()");
+    assertEquals(0.0, tilter.getPosition(), 1e-6);
+
+    tilter.setPosition(-5.0);
+    assertEquals(1, positionCmdCount[0], "Zeroed PositionMechanism must forward setPosition()");
+    assertEquals(-5.0, lastPositionCmd[0], 1e-6);
+  }
+
+  @Test
+  public void testTeleopOperatorBackReZeroAndDpadManualJog() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-cmp-c03-test");
+    String prevLogDir = System.getProperty("flux.logDir");
+    System.setProperty("flux.logDir", tmpDir.resolve("logs").toString());
+    try (Robot robot = new Robot(tmpDir.resolve("flux-robot-state"))) {
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+
+      robot.robotInit();
+      RobotContainer container = robot.getRobotContainer();
+      assertFalse(container.getTilter().isZeroConfirmed());
+      assertFalse(container.getHood().isZeroConfirmed());
+
+      // Enter Teleop (NOT Test mode)
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      robot.teleopInit();
+      robot.robotPeriodic();
+
+      XboxControllerSim opSim = new XboxControllerSim(1);
+      opSim.setPOV(-1);
+      opSim.setBackButton(false);
+      opSim.notifyNewData();
+      DriverStationSim.notifyNewData();
+      robot.robotPeriodic();
+
+      // Operator Back re-zero must work in Teleop
+      opSim.setBackButton(true);
+      opSim.notifyNewData();
+      DriverStationSim.notifyNewData();
+      robot.robotPeriodic();
+      assertTrue(
+          container.getTilter().isZeroConfirmed(),
+          "Operator Back must re-zero Tilter in Teleop (not restricted to Test mode)");
+      assertTrue(
+          container.getHood().isZeroConfirmed(),
+          "Operator Back must re-zero Hood in Teleop (not restricted to Test mode)");
+
+      opSim.setBackButton(false);
+      opSim.notifyNewData();
+      DriverStationSim.notifyNewData();
+      robot.robotPeriodic();
+
+      // Operator D-pad Up jogs Hood positive in Teleop and stops on release
+      opSim.setPOV(0);
+      opSim.notifyNewData();
+      DriverStationSim.notifyNewData();
+      for (int i = 0; i < 8; i++) {
+        robot.robotPeriodic();
+      }
+      assertTrue(
+          container.getHood().getPosition() > 0.05,
+          "Operator POV Up must jog Hood positively in Teleop (pos="
+              + container.getHood().getPosition()
+              + ")");
+
+      opSim.setPOV(-1);
+      opSim.notifyNewData();
+      DriverStationSim.notifyNewData();
+      robot.robotPeriodic();
+      robot.robotPeriodic();
+      assertEquals(
+          0.0,
+          container.getHood().getAppliedVoltage(),
+          1e-4,
+          "Releasing Operator POV must immediately stop Hood jog voltage");
+
+      // Operator D-pad Left jogs Tilter negative (deploy direction) in Teleop and stops on release
+      opSim.setPOV(270);
+      opSim.notifyNewData();
+      DriverStationSim.notifyNewData();
+      for (int i = 0; i < 8; i++) {
+        robot.robotPeriodic();
+      }
+      assertTrue(
+          container.getTilter().getPosition() < -0.05,
+          "Operator POV Left must jog Tilter negatively in Teleop (pos="
+              + container.getTilter().getPosition()
+              + ")");
+
+      opSim.setPOV(-1);
+      opSim.notifyNewData();
+      DriverStationSim.notifyNewData();
+      robot.robotPeriodic();
+      robot.robotPeriodic();
+      assertEquals(
+          0.0,
+          container.getTilter().getAppliedVoltage(),
+          1e-4,
+          "Releasing Operator POV must immediately stop Tilter jog voltage");
+    } finally {
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      if (prevLogDir == null) {
+        System.clearProperty("flux.logDir");
+      } else {
+        System.setProperty("flux.logDir", prevLogDir);
+      }
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testVisionEnableToggleStopsConsumerWhileUpdatingInputs() {
+    CameraSpec camSpec = new CameraSpec("FUEL", "OV9281-2", 0, 0.2, 0.0, 0.5, 0.0, -10.0, 0.0, 1.0);
+    int[] updateCalls = {0};
+    int[] consumerCalls = {0};
+    VisionIO stubIo =
+        new VisionIO() {
+          @Override
+          public void updateInputs(VisionIOInputs inputs) {
+            updateCalls[0]++;
+            inputs.connected = true;
+            inputs.framesDrainedThisCycle = 1;
+            inputs.tagIds = new int[] {7, 8};
+            inputs.poseObservations =
+                new PoseObservation[] {
+                  new PoseObservation(
+                      Timer.getFPGATimestamp(),
+                      new Pose3d(3.0, 4.0, 0.0, Rotation3d.kZero),
+                      0.0,
+                      2,
+                      2.0,
+                      ObservationType.MEGATAG_1)
+                };
+          }
+        };
+
+    Vision vision =
+        new Vision(
+            (pose, ts, stdDevs) -> consumerCalls[0]++,
+            new FaultSupervisor(1),
+            new CameraSpec[] {camSpec},
+            stubIo);
+    assertTrue(vision.isVisionEnabled(), "Vision must default to enabled (true)");
+
+    vision.periodic();
+    assertEquals(1, updateCalls[0]);
+    assertEquals(1, consumerCalls[0]);
+
+    // Switch vision off: camera inputs must still update, consumer gets ZERO further calls
+    vision.setVisionEnabled(false);
+    assertFalse(vision.isVisionEnabled());
+    for (int i = 0; i < 5; i++) {
+      vision.periodic();
+    }
+    assertEquals(6, updateCalls[0], "Camera VisionIO.updateInputs must keep updating when disabled");
+    assertEquals(6, vision.getTotalFramesDrained(), "Camera frames must keep logging when disabled");
+    assertEquals(
+        1,
+        consumerCalls[0],
+        "Vision consumer must receive ZERO further calls after Vision/Enabled is turned off");
+    assertTrue(
+        vision.getLatestYawTrustedPose().isEmpty(),
+        "Disabled vision must not expose poses to PreMatchCalibrator");
+
+    // Re-enable for cleanup
+    vision.setVisionEnabled(true);
+  }
+
+  @Test
+  public void testSafeDefaultAutoDoesNothingAndPreservesNonOriginPose() {
+    Path configDir = Paths.get("src/main/deploy/configs");
+    RobotContainer container = new RobotContainer(RobotIdentity.FUEL, configDir, true);
+    Drive drive = container.getDrive();
+
+    Pose2d startPose = new Pose2d(5.25, 3.10, Rotation2d.fromDegrees(42.0));
+    drive.setPose(startPose);
+
+    Command defaultAuto = container.getAutonomousCommand();
+    assertEquals(RobotContainer.SAFE_DEFAULT_AUTO_NAME, defaultAuto.getName());
+
+    defaultAuto.initialize();
+    for (int i = 0; i < 20; i++) {
+      if (!defaultAuto.isFinished()) {
+        defaultAuto.execute();
+      }
+      drive.periodic();
+    }
+    defaultAuto.end(false);
+
+    Pose2d afterPose = drive.getPose();
+    assertEquals(startPose.getX(), afterPose.getX(), 1e-4, "Safe default auto must not reset X");
+    assertEquals(startPose.getY(), afterPose.getY(), 1e-4, "Safe default auto must not reset Y");
+    assertEquals(
+        startPose.getRotation().getDegrees(),
+        afterPose.getRotation().getDegrees(),
+        1e-3,
+        "Safe default auto must not reset heading");
+    assertEquals(
+        0.0,
+        Math.hypot(
+            drive.getChassisSpeeds().vxMetersPerSecond,
+            drive.getChassisSpeeds().vyMetersPerSecond),
+        1e-4,
+        "Safe default auto must command zero linear drive output");
+    assertEquals(
+        0.0,
+        drive.getChassisSpeeds().omegaRadiansPerSecond,
+        1e-4,
+        "Safe default auto must command zero angular drive output");
+
+    // Empty renderAuto selector still resolves to the student starter routine
+    Command renderDefault = container.resolveAutonomousCommand("");
+    assertEquals(StudentAutoRoutines.DEFAULT_STUDENT_AUTO_NAME, renderDefault.getName());
+  }
+
+  @Test
+  public void testRealRobotWeakBatteryRintStillDerates() {
+    Path configDir = Paths.get("src/main/deploy/configs");
+    RobotContainer container = new RobotContainer(RobotIdentity.FUEL, configDir, true);
+    BatteryMonitor batMonitor = container.getBatteryMonitor();
+    BatteryIOSim batSim = (BatteryIOSim) container.getBatteryIo();
+
+    // Absent gauge: falls back to nominal batteries.csv R_int (~15.875 mOhm)
+    batMonitor.periodic();
+    assertFalse(batMonitor.isConnected());
+    double absentRint =
+        RobotContainer.selectEffectiveRintMilliOhms(
+            batMonitor.isConnected(),
+            batMonitor.getInternalResistanceMilliOhms(),
+            batMonitor.getNominalRintMilliOhms());
+    assertTrue(
+        absentRint >= 15.0 && absentRint <= 17.0,
+        "Absent BFG must use nominal batteries.csv R_int (got " + absentRint + " mOhm)");
+
+    // Connected weak battery (> 22 mOhm, < 75% SoC -> isHealthy() == false): MUST still derate!
+    batSim.simulateReading("FLUX-BAT-2026-B01", 12.1, 55.0, 70.0, 30.0);
+    batMonitor.periodic();
+    assertTrue(batMonitor.isConnected());
+    assertFalse(batMonitor.isHealthy(), "Weak battery (30 mOhm, 55% SoC) must report unhealthy");
+
+    double weakRint =
+        RobotContainer.selectEffectiveRintMilliOhms(
+            batMonitor.isConnected(),
+            batMonitor.getInternalResistanceMilliOhms(),
+            batMonitor.getNominalRintMilliOhms());
+    assertEquals(
+        30.0,
+        weakRint,
+        1e-6,
+        "Connected weak battery must feed its real 30 mOhm R_int even when isHealthy() is false");
+
+    double statorLimitA = container.getFaultSupervisor().updateBatteryProtection(12.1, weakRint);
+    container.getDrive().applyBatteryProtection(container.getFaultSupervisor());
+    assertTrue(
+        statorLimitA < FaultSupervisor.NOMINAL_DRIVE_STATOR_LIMIT_AMPS,
+        "Weak 30 mOhm battery must derate drive stator limit below 60 A (got " + statorLimitA + ")");
+    assertTrue(
+        container.getDrive().getBrownoutDemandScale() < 1.0,
+        "Weak 30 mOhm battery must derate Drive/BrownoutDemandScale below 1.0 (got "
+            + container.getDrive().getBrownoutDemandScale()
+            + ")");
+  }
+
+  @Test
+  public void testBatteryVoltageStepHysteresisChangesScaleAtMostOncePerSecond() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+    Drive drive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    FaultSupervisor sup = new FaultSupervisor(3);
+
+    // Step voltage across 9.6 V every 0.20 s (10 loops) over 3.0 seconds (150 loops @ 20 ms)
+    int scaleChanges = 0;
+    double prevScale = drive.getBrownoutDemandScale();
+    for (int loop = 0; loop < 150; loop++) {
+      double vBat = ((loop / 10) % 2 == 0) ? 9.1 : 10.6;
+      sup.updateBatteryProtection(vBat, 16.0, 0.020);
+      drive.applyBatteryProtection(sup);
+      double scale = drive.getBrownoutDemandScale();
+      if (Math.abs(scale - prevScale) > 1e-6) {
+        scaleChanges++;
+        prevScale = scale;
+      }
+    }
+    assertTrue(
+        scaleChanges >= 1 && scaleChanges <= 3,
+        "Stepping battery voltage across 9.6 V over 3.0 s must change scale at most once/sec (got "
+            + scaleChanges
+            + " changes)");
+
+    // Shallow jitter between 9.4 V and 9.8 V stays inside hysteresis band (9.6..10.2 V) with no surge
+    sup.reset();
+    int hysteresisChanges = 0;
+    double lastScale = 1.0;
+    for (int loop = 0; loop < 150; loop++) {
+      double vBat = ((loop / 5) % 2 == 0) ? 9.3 : 9.8;
+      sup.updateBatteryProtection(vBat, 16.0, 0.020);
+      drive.applyBatteryProtection(sup);
+      double scale = drive.getBrownoutDemandScale();
+      if (Math.abs(scale - lastScale) > 1e-6) {
+        hysteresisChanges++;
+        lastScale = scale;
+      }
+    }
+    assertTrue(
+        hysteresisChanges <= 3,
+        "Jitter across 9.6 V inside hysteresis band must stay damped <= 1/sec (got "
+            + hysteresisChanges
+            + ")");
+  }
+
+  @Test
+  public void testManualShortShotUses2026ShortValues() {
+    assertEquals(33.33, Superstructure.DEFAULT_SHORT_SHOOTER_RPS, 1e-6);
+    assertEquals(0.0, Superstructure.DEFAULT_SHORT_HOOD_ROT, 1e-6);
+    assertEquals(12.5, Superstructure.HOOD_MAX_ROT, 1e-6);
+
+    RobotContainer container =
+        new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    container.resetMechanismEncoders();
+    Command manualShort = container.createManualShortShotCommand();
+    manualShort.initialize();
+    manualShort.execute();
+    assertEquals(
+        33.33,
+        container.getShooter().getTargetVelocity(),
+        1e-4,
+        "Manual short shot must target 33.33 RPS");
+    assertEquals(
+        0.0,
+        container.getHood().getTargetPosition(),
+        1e-4,
+        "Manual short shot must target 0.0 hood rotations");
+    manualShort.end(false);
+  }
+
+  @Test
+  public void testThreeCameraConsensusQuarantinesOnlyBentCameraAndRecovers() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    CameraSpec[] cams = fig.getCamerasForRobot("FUEL").toArray(new CameraSpec[0]);
+    assertEquals(3, cams.length);
+
+    FaultSupervisor sup = new FaultSupervisor(3);
+    Pose2d truePose = new Pose2d(4.0, 4.0, Rotation2d.kZero);
+    VisionIOSim[] ios = new VisionIOSim[3];
+    for (int i = 0; i < 3; i++) {
+      ios[i] = new VisionIOSim(cams[i], () -> truePose);
+      ios[i].setFramesPerCycle(1);
+    }
+    Vision vision = new Vision((pose, ts, std) -> {}, sup, cams, ios);
+
+    // Offset camera #1 by +20 cm: ONLY camera #1 may be quarantined; healthy cameras #0 & #2 stay clear
+    ios[1].setMountErrorPerturbation(
+        new Transform3d(new Translation3d(0.20, 0.0, 0.0), Rotation3d.kZero));
+    for (int loop = 0; loop < FaultSupervisor.CAMERA_OUTLIER_CONSECUTIVE_FRAMES + 3; loop++) {
+      vision.periodic();
+    }
+    assertTrue(sup.isCameraQuarantined(1), "Bent camera #1 (+20 cm) must be quarantined");
+    assertFalse(
+        sup.isCameraQuarantined(0),
+        "Healthy camera #0 must NOT be quarantined by single bent camera #1");
+    assertFalse(
+        sup.isCameraQuarantined(2),
+        "Healthy camera #2 must NOT be quarantined by single bent camera #1");
+
+    // Realign camera #1: after consecutive agreeing frames it must un-quarantine cleanly
+    ios[1].setMountErrorPerturbation(new Transform3d());
+    for (int loop = 0; loop < FaultSupervisor.CAMERA_RECOVERY_CONSECUTIVE_FRAMES + 2; loop++) {
+      vision.periodic();
+    }
+    assertFalse(
+        sup.isCameraQuarantined(1),
+        "Realigned camera #1 must recover from quarantine after consecutive good frames");
+    assertFalse(sup.isCameraQuarantined(0));
+    assertFalse(sup.isCameraQuarantined(2));
+
+    // Rejected high-ambiguity frame must never poison latestCameraPose or trigger false quarantine
+    VisionIO[] rejectedTestIos = new VisionIO[3];
+    for (int i = 0; i < 3; i++) {
+      final int camIdx = i;
+      rejectedTestIos[i] =
+          new VisionIO() {
+            @Override
+            public void updateInputs(VisionIOInputs inputs) {
+              inputs.connected = true;
+              inputs.framesDrainedThisCycle = 1;
+              inputs.tagIds = new int[] {7};
+              double ts = Timer.getFPGATimestamp();
+              PoseObservation good =
+                  new PoseObservation(
+                      ts,
+                      new Pose3d(4.0, 4.0, 0.0, Rotation3d.kZero),
+                      0.05,
+                      2,
+                      2.0,
+                      ObservationType.PHOTONVISION);
+              if (camIdx == 1) {
+                PoseObservation badAmbiguity =
+                    new PoseObservation(
+                        ts,
+                        new Pose3d(4.50, 4.0, 0.0, Rotation3d.kZero),
+                        0.85,
+                        1,
+                        3.5,
+                        ObservationType.PHOTONVISION);
+                inputs.poseObservations = new PoseObservation[] {good, badAmbiguity};
+              } else {
+                inputs.poseObservations = new PoseObservation[] {good};
+              }
+            }
+          };
+    }
+    FaultSupervisor supFiltered = new FaultSupervisor(3);
+    Vision filteredVision = new Vision((pose, ts, std) -> {}, supFiltered, cams, rejectedTestIos);
+    for (int loop = 0; loop < 10; loop++) {
+      filteredVision.periodic();
+    }
+    assertFalse(
+        supFiltered.isCameraQuarantined(1),
+        "Rejected high-ambiguity observation must never overwrite latestCameraPose");
+  }
+
+  @Test
+  public void testPreMatchCalibratorIgnoresSingleTagPhotonVisionAndBimodalCancellation() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+    Drive drive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    drive.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
+
+    CameraSpec camSpec = fig.getCamerasForRobot("FUEL").get(0);
+    VisionIO singleTagPvIo =
+        new VisionIO() {
+          @Override
+          public void updateInputs(VisionIOInputs inputs) {
+            inputs.connected = true;
+            inputs.framesDrainedThisCycle = 1;
+            inputs.tagIds = new int[] {7};
+            inputs.poseObservations =
+                new PoseObservation[] {
+                  new PoseObservation(
+                      Timer.getFPGATimestamp(),
+                      new Pose3d(3.0, 4.0, 0.0, new Rotation3d(0.0, 0.0, Math.toRadians(45.0))),
+                      0.05,
+                      1,
+                      2.0,
+                      ObservationType.PHOTONVISION)
+                };
+          }
+        };
+    Vision vision =
+        new Vision(
+            drive::addVisionMeasurement,
+            new FaultSupervisor(1),
+            new CameraSpec[] {camSpec},
+            singleTagPvIo);
+    PreMatchCalibrator calibrator = new PreMatchCalibrator(drive, vision);
+
+    // Feed 60 Disabled loops of single-tag PHOTONVISION with 45 deg yaw error: heading must NOT shift
+    for (int i = 0; i < PreMatchCalibrator.REQUIRED_SAMPLES + 10; i++) {
+      vision.periodic();
+      calibrator.updateDisabled();
+    }
+    assertFalse(
+        calibrator.isGyroSeeded(),
+        "Single-tag PHOTONVISION observations must never seed PreMatchCalibrator gyro");
+    assertEquals(
+        0.0,
+        drive.getPose().getRotation().getDegrees(),
+        1e-3,
+        "Drive heading must not shift from single-tag PHOTONVISION poses while Disabled");
+
+    // Feed 50 alternating 0 deg / 180 deg flips: circular-mean cancellation must be rejected
+    PreMatchCalibrator bimodalCal = new PreMatchCalibrator(drive, vision);
+    for (int i = 0; i < PreMatchCalibrator.REQUIRED_SAMPLES; i++) {
+      Rotation2d flip = (i % 2 == 0) ? Rotation2d.kZero : Rotation2d.kPi;
+      bimodalCal.addObservation(new Pose2d(3.0, 4.0, flip));
+    }
+    assertFalse(
+        bimodalCal.isGyroSeeded(),
+        "Symmetric 180-deg bimodal yaw flips must be rejected instead of cancelling to 0 deg");
+  }
+
+  @Test
+  public void testAngularVelocityClampedAcrossDriveAndCommands() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+    double maxOmega = cfg.maxAngularSpeedRadPerSec();
+    assertEquals(4.71, maxOmega, 1e-6);
+
+    Drive drive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    drive.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
+
+    // Direct Drive.runVelocity(omega = 9.0) must clamp commanded omega <= 4.71 rad/s
+    drive.runVelocity(new ChassisSpeeds(0.0, 0.0, 9.0));
+    assertTrue(
+        Math.abs(drive.getLastCommandedSpeeds().omegaRadiansPerSecond) <= maxOmega + 1e-6,
+        "Drive.runVelocity must clamp omega <= 4.71 rad/s (got "
+            + drive.getLastCommandedSpeeds().omegaRadiansPerSecond
+            + ")");
+    for (int i = 0; i < 15; i++) {
+      drive.runVelocity(new ChassisSpeeds(0.0, 0.0, 9.0));
+      drive.periodic();
+      assertTrue(
+          Math.abs(drive.getChassisSpeeds().omegaRadiansPerSecond) <= maxOmega + 0.15,
+          "Simulated chassis omega must respect 4.71 rad/s ceiling");
+    }
+
+    // DriveCommands.joystickDriveAtAngle with 180 deg error + full 4.5 m/s translation + feedforward
+    drive.setPose(new Pose2d(3.0, 4.0, Rotation2d.kZero));
+    PiecewiseSensitivity sens =
+        new PiecewiseSensitivity("Test/AimCurve", 0.09, 0.60, 0.10, 0.30, 0.80);
+    Command aimCmd =
+        DriveCommands.joystickDriveAtAngle(
+            drive,
+            sens,
+            () -> 1.0,
+            () -> 0.0,
+            () -> Rotation2d.kPi,
+            () -> 5.0,
+            () -> true);
+    aimCmd.initialize();
+    for (int i = 0; i < 20; i++) {
+      aimCmd.execute();
+      assertTrue(
+          Math.abs(drive.getLastCommandedSpeeds().omegaRadiansPerSecond) <= maxOmega + 1e-6,
+          "joystickDriveAtAngle must clamp total omega <= 4.71 rad/s (got "
+              + drive.getLastCommandedSpeeds().omegaRadiansPerSecond
+              + ")");
+      drive.periodic();
+    }
+    aimCmd.end(false);
+  }
+
+  @Test
+  public void testHardStopHomingGraceWindowAndFailedResetPosition() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    MechanismSpec hoodSpec = fig.getMechanismSpec("FUEL", "Hood");
+
+    // Case A: Tick-1..4 startup inrush spike at rest followed by normal motion must NOT false-zero
+    double[] currentA = {24.0};
+    double[] velRps = {0.0};
+    boolean[] resetSucceeds = {true};
+    MechanismIO scriptedIo =
+        new MechanismIO() {
+          @Override
+          public void updateInputs(MechanismIOInputs inputs) {
+            inputs.motorConnected = true;
+            inputs.statorCurrentA = currentA[0];
+            inputs.velocityRPS = velRps[0];
+          }
+
+          @Override
+          public boolean resetPosition() {
+            return resetSucceeds[0];
+          }
+        };
+
+    PositionMechanism hoodA = new PositionMechanism(scriptedIo, hoodSpec);
+    HardStopHomingCmd graceCmd = new HardStopHomingCmd(hoodA);
+    graceCmd.initialize();
+    // Loops 1..6: heavy startup inrush at zero velocity (within 8-loop breakaway grace window)
+    for (int i = 0; i < 6; i++) {
+      hoodA.periodic();
+      graceCmd.execute();
+      assertFalse(
+          graceCmd.isFinished(),
+          "Tick-" + (i + 1) + " startup inrush at rest must not false-zero mid-travel");
+    }
+    // Loops 7..15: mechanism breaks away and moves freely (low current, moving)
+    currentA[0] = 6.0;
+    velRps[0] = -3.0;
+    for (int i = 0; i < 9; i++) {
+      hoodA.periodic();
+      graceCmd.execute();
+      assertFalse(graceCmd.isFinished(), "Free-moving mechanism must not finish homing");
+    }
+    graceCmd.end(true);
+    assertFalse(graceCmd.isHomed());
+    assertFalse(hoodA.isZeroConfirmed());
+
+    // Case B: Hard stop reached after grace window, but resetPosition() fails -> Homed/ZeroConfirmed stay false
+    PositionMechanism hoodB = new PositionMechanism(scriptedIo, hoodSpec);
+    resetSucceeds[0] = false;
+    currentA[0] = 24.0;
+    velRps[0] = 0.0;
+    HardStopHomingCmd failedResetCmd = new HardStopHomingCmd(hoodB);
+    failedResetCmd.initialize();
+    int totalRequiredLoops =
+        HardStopHomingCmd.DEFAULT_BREAKAWAY_GRACE_LOOPS
+            + HardStopHomingCmd.DEFAULT_REQUIRED_STALL_LOOPS;
+    for (int i = 0; i < totalRequiredLoops + 2 && !failedResetCmd.isFinished(); i++) {
+      hoodB.periodic();
+      failedResetCmd.execute();
+    }
+    assertTrue(failedResetCmd.isFinished(), "Homing should finish once stall is confirmed");
+    failedResetCmd.end(false);
+    assertFalse(
+        failedResetCmd.isHomed(),
+        "HardStopHomingCmd must NOT mark Homed=true when resetPosition() returns false");
+    assertFalse(
+        hoodB.isZeroConfirmed(),
+        "PositionMechanism must NOT mark ZeroConfirmed=true when resetPosition() returns false");
+  }
+
+  @Test
+  public void testPitSystemCheckFailsInvertedPositionAndReboundingVelocity() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    RobotContainer container =
+        new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    MechanismSpec tilterSpec = fig.getMechanismSpec("FUEL", "Tilter");
+    MechanismSpec hoodSpec = fig.getMechanismSpec("FUEL", "Hood");
+    MechanismSpec intakeSpec = fig.getMechanismSpec("FUEL", "Intake");
+
+    // Backwards-moving Tilter & Hood (move opposite to commanded delta) must FAIL PitSystemCheckCmd
+    MechanismIO invertedPosIo =
+        new MechanismIO() {
+          private double pos = 0.0;
+          private double vel = 0.0;
+
+          @Override
+          public void setPosition(double targetPos) {
+            double dir = Math.signum(targetPos - pos);
+            vel = -dir * 4.0;
+            pos += vel * 0.020;
+          }
+
+          @Override
+          public void stop() {
+            vel = 0.0;
+          }
+
+          @Override
+          public void updateInputs(MechanismIOInputs inputs) {
+            inputs.motorConnected = true;
+            inputs.positionRotations = pos;
+            inputs.velocityRPS = vel;
+            inputs.leaderStatorCurrentA = 8.0;
+            inputs.statorCurrentA = 8.0;
+          }
+        };
+    PositionMechanism invertedHood = new PositionMechanism(invertedPosIo, hoodSpec);
+    invertedHood.resetPosition();
+    MechanismIO invertedTilterIo =
+        new MechanismIO() {
+          private double pos = 0.0;
+          private double vel = 0.0;
+
+          @Override
+          public void setPosition(double targetPos) {
+            double dir = Math.signum(targetPos - pos);
+            vel = -dir * 4.0;
+            pos += vel * 0.020;
+          }
+
+          @Override
+          public void stop() {
+            vel = 0.0;
+          }
+
+          @Override
+          public void updateInputs(MechanismIOInputs inputs) {
+            inputs.motorConnected = true;
+            inputs.positionRotations = pos;
+            inputs.velocityRPS = vel;
+            inputs.leaderStatorCurrentA = 8.0;
+            inputs.statorCurrentA = 8.0;
+          }
+        };
+    PositionMechanism invertedTilter = new PositionMechanism(invertedTilterIo, tilterSpec);
+    invertedTilter.resetPosition();
+
+    // Rebounding inverted velocity mechanism: spins backwards (-15 RPS) then rebounds forwards (+15 RPS)
+    MechanismIO reboundingVelIo =
+        new MechanismIO() {
+          private int activeTick = 0;
+          private double currentVel = 0.0;
+
+          @Override
+          public void setVelocity(double velocityRPS) {
+            activeTick++;
+            currentVel = (activeTick <= 5) ? -15.0 : 15.0;
+          }
+
+          @Override
+          public void stop() {
+            currentVel = 0.0;
+          }
+
+          @Override
+          public void updateInputs(MechanismIOInputs inputs) {
+            inputs.motorConnected = true;
+            inputs.velocityRPS = currentVel;
+            inputs.leaderStatorCurrentA = 10.0;
+            inputs.statorCurrentA = 10.0;
+          }
+        };
+    VelocityMechanism reboundingIntake = new VelocityMechanism(reboundingVelIo, intakeSpec);
+
+    PitSystemCheckCmd check =
+        new PitSystemCheckCmd(
+            container.getDrive(),
+            List.of(
+                new PositionCheckTarget(invertedTilter, -2.0, 0.0),
+                new PositionCheckTarget(invertedHood, 2.0, 0.0)),
+            List.of(new VelocityCheckTarget(reboundingIntake, 20.0)),
+            10,
+            4,
+            () -> {});
+    check.initialize();
+    while (!check.isFinished()) {
+      check.execute();
+      container.getDrive().periodic();
+      invertedTilter.periodic();
+      invertedHood.periodic();
+      reboundingIntake.periodic();
+    }
+    check.end(false);
+
+    assertFalse(
+        check.hasPassed(),
+        "PitSystemCheckCmd must FAIL inverted Tilter/Hood and rebounding inverted velocity mechanism");
+    assertTrue(
+        check.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("Tilter") && s.contains("inverted-direction")),
+        "Failed actuators must flag Tilter inverted-direction: " + check.getFailedActuators());
+    assertTrue(
+        check.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("Hood") && s.contains("inverted-direction")),
+        "Failed actuators must flag Hood inverted-direction: " + check.getFailedActuators());
+    assertTrue(
+        check.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("Intake") && s.contains("inverted-direction")),
+        "Failed actuators must flag rebounding Intake inverted-direction: "
+            + check.getFailedActuators());
+
+    // Unzeroed PositionMechanism must fail PitSystemCheckCmd with explicit not-zeroed reason.
+    PositionMechanism unzeroedTilter = new PositionMechanism(new MechanismIOSim(tilterSpec), tilterSpec);
+    PositionMechanism unzeroedHood = new PositionMechanism(new MechanismIOSim(hoodSpec), hoodSpec);
+    PitSystemCheckCmd unzeroedCheck =
+        new PitSystemCheckCmd(
+            container.getDrive(),
+            List.of(
+                new PositionCheckTarget(unzeroedTilter, -2.0, 0.0),
+                new PositionCheckTarget(unzeroedHood, 2.0, 0.0)),
+            List.of(),
+            6,
+            2,
+            () -> {});
+    unzeroedCheck.initialize();
+    while (!unzeroedCheck.isFinished()) {
+      unzeroedCheck.execute();
+      container.getDrive().periodic();
+      unzeroedTilter.periodic();
+      unzeroedHood.periodic();
+    }
+    unzeroedCheck.end(false);
+    assertFalse(
+        unzeroedCheck.hasPassed(),
+        "PitSystemCheckCmd must fail clearly when Tilter/Hood have not been zeroed since boot");
+    assertTrue(
+        unzeroedCheck.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("Tilter") && s.contains("not-zeroed")),
+        "Expected explicit not-zeroed reason for Tilter: " + unzeroedCheck.getFailedActuators());
+    assertTrue(
+        unzeroedCheck.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("Hood") && s.contains("not-zeroed")),
+        "Expected explicit not-zeroed reason for Hood: " + unzeroedCheck.getFailedActuators());
+  }
+
+  @Test
+  public void testM129BareDrivetrainZeroCamerasAutoRateOdometryFourCornerPitCheckAndDefaultSplit()
+      throws Exception {
+    CommandScheduler.getInstance().cancelAll();
+    CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+
+    RobotContainer chassis3 =
+        new RobotContainer(RobotIdentity.CHASSIS_3, Paths.get("src/main/deploy/configs"), true);
+    try {
+      assertTrue(chassis3.isGhostSuperstructureActive());
+      assertEquals(0, chassis3.getCameraCount(), "CHASSIS_3 has 0 rows in cameras.csv");
+      assertEquals(0, chassis3.getVision().getCameraCount(), "Vision must instantiate 0 cameras");
+
+      // Ghost PitSystemCheckCmd on bare chassis runs strictly the 4 swerve corners (~6.8 s)
+      // and passes without Port 1 Operator controller or mechanism encoder zeroing.
+      PitSystemCheckCmd pitCheck = chassis3.createPitSystemCheckCommand();
+      assertEquals(
+          4 * (PitSystemCheckCmd.DEFAULT_STEP_LOOPS + PitSystemCheckCmd.DEFAULT_SETTLE_LOOPS),
+          pitCheck.getTotalLoops(),
+          "Bare-chassis PitSystemCheckCmd must run exactly 4 swerve corner steps");
+      pitCheck.initialize();
+      while (!pitCheck.isFinished()) {
+        pitCheck.execute();
+        chassis3.getDrive().periodic();
+      }
+      pitCheck.end(false);
+      assertTrue(
+          pitCheck.hasPassed(),
+          "Bare-chassis 4-corner PitSystemCheckCmd must pass without Operator Back zeroing: "
+              + pitCheck.getSummary());
+
+      // Guarded Driver A (0 cameras) and Driver RT (Ghost chassis) must not fire blind moves or shooting.
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.setFmsAttached(false);
+      XboxControllerSim driverSim = new XboxControllerSim(0);
+      driverSim.setLeftY(0.0);
+      driverSim.setLeftX(0.0);
+      driverSim.setRightX(0.0);
+      driverSim.setAButton(true);
+      driverSim.setRightTriggerAxis(1.0);
+      driverSim.notifyNewData();
+      DriverStationSim.notifyNewData();
+
+      chassis3.getDrive().setPose(new Pose2d(0.0, 0.0, Rotation2d.kZero));
+      for (int i = 0; i < 10; i++) {
+        CommandScheduler.getInstance().run();
+        chassis3.periodicUpdate();
+      }
+      assertEquals(
+          0.0,
+          chassis3.getDrive().getPose().getTranslation().getNorm(),
+          1e-4,
+          "Driver A must remain inactive on 0-camera CHASSIS_3");
+      assertEquals(
+          State.IDLE,
+          chassis3.getSuperstructure().getState(),
+          "Driver RT must remain inactive on bare-drivetrain CHASSIS_3");
+
+      driverSim.setAButton(false);
+      driverSim.setRightTriggerAxis(0.0);
+      driverSim.notifyNewData();
+    } finally {
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      chassis3.close();
+    }
+
+    // Auto-rate selection: 100 Hz on CAN 2.0 ("rio" / "can_s*") vs 250 Hz on CANivore FD.
+    assertEquals(100.0, PhoenixOdometryThread.resolveFrequencyHz("rio", 0.0), 1e-6);
+    assertEquals(100.0, PhoenixOdometryThread.resolveFrequencyHz("can_s0", 0.0), 1e-6);
+    assertEquals(100.0, PhoenixOdometryThread.resolveFrequencyHz("can_s2", 0.0), 1e-6);
+    assertEquals(250.0, PhoenixOdometryThread.resolveFrequencyHz("Drivetrain", 0.0), 1e-6);
+    assertEquals(250.0, PhoenixOdometryThread.resolveFrequencyHz("CANdace", 0.0), 1e-6);
+    assertEquals(125.0, PhoenixOdometryThread.resolveFrequencyHz("rio", 125.0), 1e-6);
+
+    // Editing DEFAULT behavioral limits updates FUEL, CORAL, and CHASSIS_3 identically while
+    // keeping hardware columns robot-specific and rio CAN bus at 100 Hz.
+    Path tmpDir = Files.createTempDirectory("flux-m129-default-split-");
+    try {
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(src, tmpDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      Path paramsPath = tmpDir.resolve("parameters.csv");
+      String paramsCsv = Files.readString(paramsPath);
+      paramsCsv =
+          paramsCsv
+              .replace("maxLinearSpeedMps,4.5,", "maxLinearSpeedMps,3.25,")
+              .replace(
+                  "swerveCanBus,Drivetrain,can_s0,Drivetrain,can_s0,Drivetrain,,CANdace,Drivetrain",
+                  "swerveCanBus,Drivetrain,can_s0,Drivetrain,can_s0,Drivetrain,,CANdace,rio");
+      Files.writeString(paramsPath, paramsCsv);
+
+      FluxFig fig = new FluxFig(tmpDir);
+      assertEquals(0, fig.validateStrict().size(), "Modified parameters.csv must validate strictly");
+      for (String robot : List.of("FUEL", "CORAL", "CHASSIS_3")) {
+        fig.setActiveProfile(robot);
+        assertEquals(3.25, fig.getDouble("maxLinearSpeedMps"), 1e-6, "DEFAULT must govern " + robot);
+        assertEquals(4.71, fig.getDouble("maxAngularSpeedRadPerSec"), 1e-6);
+        assertEquals(60.0, fig.getDouble("driveStatorLimitAmps"), 1e-6);
+        assertEquals(40.0, fig.getDouble("driveSupplyLimitAmps"), 1e-6);
+        assertEquals(7.5, fig.getDouble("brownoutShedThresholdVolts"), 1e-6);
+      }
+      fig.setActiveProfile("FUEL:snappy");
+      assertEquals(4.8, fig.getDouble("maxLinearSpeedMps"), 1e-6, "Overlay must still override DEFAULT");
+
+      SwerveConfig fuelCfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+      SwerveConfig chassis3RioCfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+      assertEquals("Drivetrain", fuelCfg.canBus());
+      assertEquals(250.0, fuelCfg.odometryFrequencyHz(), 1e-6);
+      assertEquals("rio", chassis3RioCfg.canBus());
+      assertEquals(100.0, chassis3RioCfg.odometryFrequencyHz(), 1e-6);
+    } finally {
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testM130LiveNt4TuningUpdatesDrivetrainWritesTmpSnapshotAndRevertsOnFms()
+      throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-m130-nt4-tuning-");
+    NetworkTableInstance ntInst = NetworkTableInstance.create();
+    Nt4FluxFigTuningBackend ntBackend = new Nt4FluxFigTuningBackend(ntInst);
+    RobotContainer container = null;
+    try {
+      Path cfgDir = tmpDir.resolve("configs");
+      Files.createDirectories(cfgDir);
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(src, cfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      String originalParamsCsv = Files.readString(cfgDir.resolve("parameters.csv"));
+      String originalMechsCsv = Files.readString(cfgDir.resolve("mechanisms.csv"));
+      Files.writeString(
+          cfgDir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
+          FluxFig.formatActiveProfileDirective(
+              "CHASSIS_3", FluxFig.Mode.TUNING, "v3", "EXPERIMENTAL", "live-tuning"));
+
+      Path tmpSnapshot = tmpDir.resolve("fluxfig-tuned-snapshot.txt");
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.notifyNewData();
+
+      container =
+          new RobotContainer(RobotIdentity.CHASSIS_3, cfgDir, null, true, ntBackend, tmpSnapshot);
+      assertEquals("EXPERIMENTAL", container.getBootConfigChannel());
+      assertEquals("live-tuning", container.getBootConfigPreset());
+      assertEquals(RobotContainer.OperatingMode.TRAINING, container.getOperatingMode());
+      assertTrue(container.isLiveTuningBackendEnabled());
+      assertEquals(5, ntBackend.getPublishedTopicCount());
+      assertEquals(4.5, container.getDrive().getMaxLinearSpeedMps(), 1e-6);
+      assertEquals(4.71, container.getDrive().getMaxAngularSpeedRadPerSec(), 1e-6);
+      assertEquals(0.80, container.getJoystickSensitivity().getMaxScale(), 1e-6);
+      assertEquals(1.00, container.getRotationSensitivity().getMaxScale(), 1e-6);
+      assertEquals(0.90, container.getDrive().getRuntimeDriveKp(), 1e-6);
+
+      RobotContainer finalContainer = container;
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> finalContainer.getFluxFig().registerTunableParameters("swerveCanBus"));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> finalContainer.getFluxFig().registerTunableParameters("driveStatorLimitAmps"));
+
+      try (DoublePublisher linPub =
+              ntInst.getDoubleTopic("/FluxFig/Tuning/parameters/maxLinearSpeedMps").publish();
+          DoublePublisher angPub =
+              ntInst.getDoubleTopic("/FluxFig/Tuning/parameters/maxAngularSpeedRadPerSec").publish();
+          DoublePublisher joyPub =
+              ntInst.getDoubleTopic("/FluxFig/Tuning/parameters/joystickSensitivity").publish();
+          DoublePublisher rotPub =
+              ntInst.getDoubleTopic("/FluxFig/Tuning/parameters/rotationSensitivity").publish();
+          DoublePublisher kpPub =
+              ntInst.getDoubleTopic("/FluxFig/Tuning/mechanisms/SwerveDriveFL/kP").publish()) {
+        linPub.set(2.2);
+        angPub.set(3.0);
+        joyPub.set(0.65);
+        rotPub.set(0.85);
+        kpPub.set(1.35);
+        ntInst.flushLocal();
+
+        container.periodicUpdate();
+      }
+
+      assertEquals(2.2, container.getDrive().getMaxLinearSpeedMps(), 1e-6);
+      assertEquals(3.0, container.getDrive().getMaxAngularSpeedRadPerSec(), 1e-6);
+      assertEquals(0.65, container.getJoystickSensitivity().getMaxScale(), 1e-6);
+      assertEquals(0.85, container.getRotationSensitivity().getMaxScale(), 1e-6);
+      assertEquals(1.35, container.getDrive().getRuntimeDriveKp(), 1e-6);
+      assertTrue(Files.exists(tmpSnapshot), "Live tuning must write /tmp tuned snapshot file");
+      String snap = Files.readString(tmpSnapshot);
+      assertTrue(snap.contains("CHASSIS_3.maxLinearSpeedMps: 4.5 -> 2.2"), snap);
+      assertTrue(snap.contains("mechanisms[CHASSIS_3:SwerveDriveFL].kP: 0.90 -> 1.35"), snap);
+      FluxFig parsedSnap = FluxFig.fromEffectiveSnapshot(snap);
+      assertEquals(2.2, parsedSnap.getDouble("maxLinearSpeedMps"), 1e-6);
+      assertEquals(1.35, parsedSnap.getMechanismSpec("CHASSIS_3", "SwerveDriveFL").kP(), 1e-6);
+      assertEquals(
+          originalParamsCsv,
+          Files.readString(cfgDir.resolve("parameters.csv")),
+          "Live tuning must never modify deploy/configs/parameters.csv");
+      assertEquals(
+          originalMechsCsv,
+          Files.readString(cfgDir.resolve("mechanisms.csv")),
+          "Live tuning must never modify deploy/configs/mechanisms.csv");
+
+      // FMS lockout immediately switches back to PRODUCTION and reverts all live overrides.
+      DriverStationSim.setFmsAttached(true);
+      DriverStationSim.notifyNewData();
+      container.periodicUpdate();
+
+      assertEquals(RobotContainer.OperatingMode.COMPETITION, container.getOperatingMode());
+      assertEquals(FluxFig.Mode.PRODUCTION, container.getFluxFig().getMode());
+      assertFalse(container.getFluxFig().isModified());
+      assertEquals(4.5, container.getDrive().getMaxLinearSpeedMps(), 1e-6);
+      assertEquals(4.71, container.getDrive().getMaxAngularSpeedRadPerSec(), 1e-6);
+      assertEquals(0.80, container.getJoystickSensitivity().getMaxScale(), 1e-6);
+      assertEquals(1.00, container.getRotationSensitivity().getMaxScale(), 1e-6);
+      assertEquals(0.90, container.getDrive().getRuntimeDriveKp(), 1e-6);
+    } finally {
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.notifyNewData();
+      if (container != null) {
+        container.close();
+      }
+      ntBackend.close();
+      ntInst.close();
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testM22DriveReplayInputsOnlyAndZeroPhoenixThreadCoupling() throws Exception {
+    String driveSrc =
+        Files.readString(
+            Paths.get("src/main/java/frc/lib/drive/Drive.java"), StandardCharsets.UTF_8);
+    assertFalse(
+        driveSrc.contains("PhoenixOdometryThread"),
+        "RC-6: Drive.java must have zero references to PhoenixOdometryThread");
+
+    String batterySrc =
+        Files.readString(
+            Paths.get("src/main/java/frc/lib/safety/BatteryIO.java"), StandardCharsets.UTF_8);
+    assertTrue(
+        batterySrc.contains("public interface BatteryIO"),
+        "RC-5: BatteryIO must be a pure port interface");
+
+    String elasticComp =
+        Files.readString(Paths.get("elastic-competition.json"), StandardCharsets.UTF_8);
+    assertTrue(
+        elasticComp.contains("/AdvantageKit/RealOutputs/Drive/ActiveStatorLimitAmps")
+            && elasticComp.contains("/AdvantageKit/RealOutputs/Superstructure/ReadyToFire")
+            && !elasticComp.contains("/AdvantageKit/RealOutputs/FaultSupervisor/ActiveDriveStatorLimitAmps")
+            && !elasticComp.contains("/AdvantageKit/RealOutputs/Superstructure/AtTarget"),
+        "M2.3: elastic-competition.json must bind to live Drive/ActiveStatorLimitAmps and Superstructure/ReadyToFire");
+
+    // Verify RobotContainer.Mode.REPLAY constructs pure no-op IOs without crashing or spawning sim.
+    RobotContainer replayContainer =
+        new RobotContainer(
+            RobotIdentity.CHASSIS_3,
+            Paths.get("src/main/deploy/configs"),
+            null,
+            frc.robot.Robot.Mode.REPLAY);
+    assertEquals(frc.robot.Robot.Mode.REPLAY, replayContainer.getRobotMode());
+    replayContainer.getDrive().periodic();
+    replayContainer.periodicUpdate();
+    replayContainer.close();
+  }
+
+  @Test
+  public void testM24WheelRadiusCharacterizationUnwrappedGyroAndSysIdCommands() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+    assertEquals(4.5, cfg.couplingRatio(), 1e-6, "CHASSIS_3 swerveCouplingRatio must default/load 4.5");
+
+    VirtualBatterySim batSim = new VirtualBatterySim(12.6, 0.015);
+    ModuleIOSim[] simMods = new ModuleIOSim[4];
+    for (int i = 0; i < 4; i++) {
+      simMods[i] = new ModuleIOSim(cfg, batSim::terminalVoltageV);
+    }
+    GyroIOSim gyroSim = new GyroIOSim(cfg, simMods, batSim::terminalVoltageV);
+    Drive drive = new Drive(cfg, gyroSim, simMods);
+    drive.setPose(Pose2d.kZero);
+
+    // Run wheelRadiusCharacterization across > 2 full revolutions (past +/-pi wrap boundaries).
+    Command spinCmd = DriveCommands.wheelRadiusCharacterization(drive);
+    spinCmd.initialize();
+    for (int i = 0; i < 750; i++) {
+      spinCmd.execute();
+      drive.periodic();
+      batSim.update(drive.getTotalSupplyCurrentAmps(), 0.0);
+    }
+    spinCmd.end(false);
+
+    double unwrappedYaw = Math.abs(drive.getUnwrappedGyroYawRad());
+    assertTrue(
+        unwrappedYaw > 2.0 * Math.PI,
+        "Unwrapped gyro yaw must exceed 1 full turn (> 2*pi rad) without wrapping (got "
+            + unwrappedYaw
+            + ")");
+    double[] wheelPos = drive.getWheelRadiusCharacterizationPositionsRad();
+    double meanWheelRad = 0.0;
+    for (double p : wheelPos) {
+      meanWheelRad += Math.abs(p);
+    }
+    meanWheelRad /= wheelPos.length;
+    double baseRadius = cfg.corners()[0].moduleTranslation().getNorm();
+    double recoveredRadius = (unwrappedYaw * baseRadius) / meanWheelRad;
+    assertEquals(
+        cfg.wheelRadiusMeters(),
+        recoveredRadius,
+        0.0025,
+        "Unwrapped gyro vs wheel encoder radius must recover configured wheelRadiusMeters within 2.5 mm");
+
+    // Verify SysId translation, steer, and rotation commands drive the expected open-loop outputs.
+    Command transFwd =
+        DriveCommands.sysIdTranslationDynamic(drive, SysIdRoutine.Direction.kForward);
+    transFwd.initialize();
+    for (int i = 0; i < 15; i++) {
+      transFwd.execute();
+      drive.periodic();
+    }
+    assertTrue(
+        drive.getAverageDriveAppliedVolts() > 1.0 && drive.getAverageDriveVelocityRadPerSec() > 1.0,
+        "SysId translation dynamic forward must drive positive voltage and wheel velocity");
+    transFwd.end(false);
+
+    Command steerFwd = DriveCommands.sysIdSteerDynamic(drive, SysIdRoutine.Direction.kForward);
+    steerFwd.initialize();
+    for (int i = 0; i < 10; i++) {
+      steerFwd.execute();
+      drive.periodic();
+    }
+    assertTrue(
+        drive.getAverageTurnAppliedVolts() > 0.5,
+        "SysId steer dynamic forward must apply positive steer voltage");
+    steerFwd.end(false);
+
+    Command rotFwd = DriveCommands.sysIdRotationDynamic(drive, SysIdRoutine.Direction.kForward);
+    rotFwd.initialize();
+    for (int i = 0; i < 20; i++) {
+      rotFwd.execute();
+      drive.periodic();
+    }
+    assertTrue(
+        Math.abs(drive.getGyroYawVelocityRadPerSec()) > 0.5,
+        "SysId rotation dynamic forward must spin the chassis and measure gyro yaw rate");
+    rotFwd.end(false);
+  }
+
+  @Test
+  public void testM24ModuleIoSimStatorClampRailVoltageCouplingAndDtParameterization() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+    double[] railVolts = {12.4};
+    ModuleIOSim sim12V = new ModuleIOSim(cfg, () -> railVolts[0]);
+    sim12V.setLoopPeriodSeconds(0.010);
+    assertEquals(0.010, sim12V.getLoopPeriodSeconds(), 1e-9);
+
+    // At rest (backEmf=0), commanding 12 V must be clamped to stator limit (60 A * R_ohms) in physics.
+    ModuleIO.ModuleIOInputs in12 = new ModuleIO.ModuleIOInputs();
+    sim12V.setDriveOpenLoop(12.0);
+    sim12V.updateInputs(in12);
+    assertTrue(
+        in12.driveStatorCurrentAmps <= 60.05 && in12.driveAppliedVolts < 4.0,
+        "Stator current clamp must physically bound stall voltage before stepping DCMotorSim (V="
+            + in12.driveAppliedVolts
+            + ", I="
+            + in12.driveStatorCurrentAmps
+            + ")");
+    assertTrue(
+        in12.odometryTimestamps.length >= 2 && in12.odometryTimestamps.length <= 3,
+        "10 ms loop dt must generate ~2-3 substeps at 4 ms target (got "
+            + in12.odometryTimestamps.length
+            + ")");
+
+    // Lowering rail voltage to 8.0 V must reduce steady-state top speed compared to 12.4 V rail.
+    ModuleIOSim simSag = new ModuleIOSim(cfg, () -> 8.0);
+    ModuleIOSim simFull = new ModuleIOSim(cfg, () -> 12.4);
+    ModuleIO.ModuleIOInputs inSag = new ModuleIO.ModuleIOInputs();
+    ModuleIO.ModuleIOInputs inFull = new ModuleIO.ModuleIOInputs();
+    for (int i = 0; i < 60; i++) {
+      simSag.setDriveOpenLoop(12.0);
+      simFull.setDriveOpenLoop(12.0);
+      simSag.updateInputs(inSag);
+      simFull.updateInputs(inFull);
+    }
+    assertTrue(
+        inSag.driveVelocityRadPerSec < inFull.driveVelocityRadPerSec * 0.80,
+        "Sagging 8.0 V battery rail must physically slow ModuleIOSim top speed (sag="
+            + inSag.driveVelocityRadPerSec
+            + ", full="
+            + inFull.driveVelocityRadPerSec
+            + ")");
+
+    // Verify real steer turnKp/turnKd converges to 90 deg smoothly.
+    simFull.setTurnPosition(Rotation2d.fromDegrees(90.0));
+    for (int i = 0; i < 40; i++) {
+      simFull.updateInputs(inFull);
+    }
+    assertEquals(
+        90.0,
+        inFull.turnPosition.getDegrees(),
+        3.0,
+        "ModuleIOSim real turnKp/turnKd must converge steer to 90 deg");
+  }
+
+  @Test
+  public void testM24BatteryIoBfgCanDisconnectTimeoutAndMedianRintGlitchRejection() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    double[] clockSec = {5.0};
+    BatteryIOBfgCan bfg = new BatteryIOBfgCan("rio", 0, () -> clockSec[0]);
+    BatteryMonitor monitor = new BatteryMonitor(bfg, fig);
+    int powerArbId = BatteryIOBfgCan.buildBfgArbitrationId(BatteryIO.API_ID_POWER, 0);
+    int nickArbId = BatteryIOBfgCan.buildBfgArbitrationId(BatteryIO.API_ID_NICKNAME_1, 0);
+
+    bfg.processCanFrame(nickArbId, BatteryIOBfgCan.encodeNickname1Frame("2026-B02"), 8);
+    bfg.processCanFrame(powerArbId, BatteryIOBfgCan.encodePowerFrame(10.0, 12.60, 100.0), 8);
+    monitor.periodic();
+    assertTrue(monitor.isConnected());
+    assertEquals(15.8, monitor.getInternalResistanceMilliOhms(), 1e-3);
+
+    // Inject ONE noisy 50 mOhm glitch step: median-of-3 window MUST reject single-sample latch!
+    clockSec[0] += 0.1;
+    bfg.processCanFrame(powerArbId, BatteryIOBfgCan.encodePowerFrame(60.0, 10.10, 105.0), 8);
+    monitor.periodic();
+    assertEquals(
+        15.8,
+        monitor.getInternalResistanceMilliOhms(),
+        1e-3,
+        "Single noisy CAN voltage glitch must not overwrite filtered R_int");
+
+    // Advance clock past CAN_DISCONNECT_TIMEOUT_SEC (2.0 s) with no frames: connected must clear!
+    clockSec[0] += 2.5;
+    monitor.periodic();
+    assertFalse(
+        monitor.isConnected(),
+        "BatteryIOBfgCan must clear inputs.connected after CAN timeout > 2.0 s");
+
+    // Verify coupling compensation static helper directly.
+    double comp = ModuleIOTalonFX.compensateDriveRotationsForAzimuth(1.7037037, 1.0, 4.5, 6.3947368421);
+    assertEquals(1.0, comp, 1e-4, "Azimuth coupling compensation must remove 4.5/6.3947 phantom wheel rev");
   }
 
   private static void deleteTree(Path root) {
