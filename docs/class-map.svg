@@ -197,12 +197,12 @@
   <g transform="translate(24, 142)">
     <rect width="224" height="52" rx="7" fill="#254BA0" stroke="#2B7BFF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">Robot</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.robot · 416L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.robot · 437L</text>
   </g>
   <g transform="translate(24, 208)">
     <rect width="224" height="52" rx="7" fill="#254BA0" stroke="#2B7BFF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">RobotContainer</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.robot · 1195L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.robot · 1221L</text>
   </g>
   <g transform="translate(24, 274)">
     <rect width="224" height="52" rx="7" fill="#254BA0" stroke="#2B7BFF" stroke-width="1.6"/>
@@ -247,7 +247,7 @@
   <g transform="translate(24, 802)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">PitSystemCheckCmd</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.commands · 433L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.commands · 526L</text>
   </g>
   <g transform="translate(24, 868)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
@@ -272,12 +272,12 @@
   <g transform="translate(280, 76)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">Drive</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 552L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 566L</text>
   </g>
   <g transform="translate(280, 142)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">Module</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 157L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 161L</text>
   </g>
   <g transform="translate(280, 208)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
@@ -292,7 +292,7 @@
   <g transform="translate(280, 340)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">Vision</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.vision · 422L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.vision · 435L</text>
   </g>
   <g transform="translate(280, 406)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
@@ -342,17 +342,17 @@
   <g transform="translate(536, 76)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">ModuleIO</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 108L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 111L</text>
   </g>
   <g transform="translate(536, 142)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">ModuleIOTalonFX</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 447L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 457L</text>
   </g>
   <g transform="translate(536, 208)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">ModuleIOSim</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 284L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.drive · 298L</text>
   </g>
   <g transform="translate(536, 274)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
@@ -397,7 +397,7 @@
   <g transform="translate(536, 802)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>
     <text x="12" y="21" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">MechanismIOSim</text>
-    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.mechanism · 237L</text>
+    <text x="12" y="39" fill="#DEDEDE" font-family="system-ui, -apple-system, sans-serif" font-size="11">frc.lib.mechanism · 255L</text>
   </g>
   <g transform="translate(536, 868)">
     <rect width="224" height="52" rx="7" fill="#2B303A" stroke="#BFBFBF" stroke-width="1.6"/>

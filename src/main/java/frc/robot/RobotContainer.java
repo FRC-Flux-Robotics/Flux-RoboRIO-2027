@@ -71,7 +71,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -157,10 +159,13 @@ public class RobotContainer {
   private final Robot.Mode robotMode;
   private final boolean forceSimIo;
   private final LoggedDashboardChooser<Command> autoChooser;
+  private final Set<Command> pitTestChooserCommands =
+      Collections.newSetFromMap(new IdentityHashMap<>());
   private final FluxFig.TuningBackend externalTuningBackend;
   private Nt4FluxFigTuningBackend ownedNt4TuningBackend;
   private boolean tuningBackendEnabled = false;
   private boolean wasTrainingMode = false;
+  private Rotation2d lastSeededOperatorForward = Rotation2d.kZero;
 
   private final CommandXboxController driverController = new CommandXboxController(0);
   private final CommandXboxController operatorController = new CommandXboxController(1);
@@ -332,6 +337,11 @@ public class RobotContainer {
     }
     this.drive = new Drive(swerveConfig, gyroIo, moduleIos);
     this.drive.setLoopPeriodSeconds(loopPeriodSec);
+    this.lastSeededOperatorForward = FieldPositions.operatorForward();
+    if (this.robotMode != Robot.Mode.REPLAY) {
+      this.drive.setPose(
+          new Pose2d(this.drive.getPose().getTranslation(), this.lastSeededOperatorForward));
+    }
 
     VisionIO[] visionIos = new VisionIO[camConfigs.length];
     if (camConfigs.length > 0) {
@@ -491,48 +501,41 @@ public class RobotContainer {
         "Shop 5x3 Shuttle Path", drive.followPathCommand("Shop_Center_Shuttle"));
     autoChooser.addOption(
         "Pre-Kickoff 2-Piece Template", drive.followPathCommand("PreKickoff_2Piece_Template"));
-    autoChooser.addOption(
-        "Pit System Check (20s)",
-        createPitSystemCheckCommand().onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
-        "Wheel Radius Characterization (Spin)",
-        DriveCommands.wheelRadiusCharacterization(drive).onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
+    addPitTestChooserOption("Pit System Check (20s)", createPitSystemCheckCommand());
+    addPitTestChooserOption(
+        "Wheel Radius Characterization (Spin)", DriveCommands.wheelRadiusCharacterization(drive));
+    addPitTestChooserOption(
         "SysId Translation Quasistatic Fwd",
-        DriveCommands.sysIdTranslationQuasistatic(drive, SysIdRoutine.Direction.kForward)
-            .onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
+        DriveCommands.sysIdTranslationQuasistatic(drive, SysIdRoutine.Direction.kForward));
+    addPitTestChooserOption(
         "SysId Translation Quasistatic Rev",
-        DriveCommands.sysIdTranslationQuasistatic(drive, SysIdRoutine.Direction.kReverse)
-            .onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
+        DriveCommands.sysIdTranslationQuasistatic(drive, SysIdRoutine.Direction.kReverse));
+    addPitTestChooserOption(
         "SysId Translation Dynamic Fwd",
-        DriveCommands.sysIdTranslationDynamic(drive, SysIdRoutine.Direction.kForward)
-            .onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
+        DriveCommands.sysIdTranslationDynamic(drive, SysIdRoutine.Direction.kForward));
+    addPitTestChooserOption(
         "SysId Translation Dynamic Rev",
-        DriveCommands.sysIdTranslationDynamic(drive, SysIdRoutine.Direction.kReverse)
-            .onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
+        DriveCommands.sysIdTranslationDynamic(drive, SysIdRoutine.Direction.kReverse));
+    addPitTestChooserOption(
         "SysId Steer Quasistatic Fwd",
-        DriveCommands.sysIdSteerQuasistatic(drive, SysIdRoutine.Direction.kForward)
-            .onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
+        DriveCommands.sysIdSteerQuasistatic(drive, SysIdRoutine.Direction.kForward));
+    addPitTestChooserOption(
         "SysId Steer Dynamic Fwd",
-        DriveCommands.sysIdSteerDynamic(drive, SysIdRoutine.Direction.kForward)
-            .onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
+        DriveCommands.sysIdSteerDynamic(drive, SysIdRoutine.Direction.kForward));
+    addPitTestChooserOption(
         "SysId Rotation Quasistatic Fwd",
-        DriveCommands.sysIdRotationQuasistatic(drive, SysIdRoutine.Direction.kForward)
-            .onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
+        DriveCommands.sysIdRotationQuasistatic(drive, SysIdRoutine.Direction.kForward));
+    addPitTestChooserOption(
         "SysId Rotation Dynamic Fwd",
-        DriveCommands.sysIdRotationDynamic(drive, SysIdRoutine.Direction.kForward)
-            .onlyIf(RobotContainer::isPitTestAllowed));
-    autoChooser.addOption(
-        "15-Min Floor Blitz",
-        createBlitz15MinCommand(Blitz15MinCmd.DEFAULT_CHECKPOINT_PATH)
-            .onlyIf(RobotContainer::isPitTestAllowed));
+        DriveCommands.sysIdRotationDynamic(drive, SysIdRoutine.Direction.kForward));
+    addPitTestChooserOption(
+        "15-Min Floor Blitz", createBlitz15MinCommand(Blitz15MinCmd.DEFAULT_CHECKPOINT_PATH));
+  }
+
+  private void addPitTestChooserOption(String name, Command command) {
+    Command gated = command.onlyIf(RobotContainer::isPitTestAllowed);
+    pitTestChooserCommands.add(gated);
+    autoChooser.addOption(name, gated);
   }
 
   private MechanismIO createMechanismIo(
@@ -568,7 +571,9 @@ public class RobotContainer {
 
   /** Resets field-oriented heading to alliance forward while preserving current X/Y translation. */
   public void resetFieldHeading() {
-    drive.setPose(new Pose2d(drive.getPose().getTranslation(), FieldPositions.operatorForward()));
+    Rotation2d opForward = FieldPositions.operatorForward();
+    drive.setPose(new Pose2d(drive.getPose().getTranslation(), opForward));
+    lastSeededOperatorForward = opForward;
     if (preMatchCalibrator != null) {
       preMatchCalibrator.onManualHeadingReset();
     }
@@ -812,6 +817,16 @@ public class RobotContainer {
     Logger.recordOutput("FluxFig/EffectiveVersion", bootEffectiveVersion);
     Logger.recordOutput("FluxFig/EffectiveSnapshot", bootEffectiveSnapshot);
     Logger.recordOutput("FluxFig/RestartRequired", configRestartRequired);
+    if (robotMode != Robot.Mode.REPLAY
+        && DriverStation.isDisabled()
+        && (!preMatchCalibrator.isGyroSeeded()
+            || preMatchCalibrator.isManualHeadingOverrideActive())) {
+      Rotation2d opForward = FieldPositions.operatorForward();
+      if (!opForward.equals(lastSeededOperatorForward)) {
+        drive.setPose(new Pose2d(drive.getPose().getTranslation(), opForward));
+        lastSeededOperatorForward = opForward;
+      }
+    }
     preMatchCalibrator.updateDisabled();
   }
 
@@ -945,6 +960,18 @@ public class RobotContainer {
   public Command getAutonomousCommand() {
     Command selected = autoChooser.get();
     return (selected != null) ? selected : Commands.none().withName(SAFE_DEFAULT_AUTO_NAME);
+  }
+
+  /**
+   * Returns the selected {@code Auto/Chooser} entry when it is one of the pit/characterization test
+   * routines and non-FMS WPILib Test mode is active; otherwise {@code null}.
+   */
+  public Command getSelectedPitTestCommand() {
+    if (!isPitTestAllowed()) {
+      return null;
+    }
+    Command selected = autoChooser.get();
+    return (selected != null && pitTestChooserCommands.contains(selected)) ? selected : null;
   }
 
   /**

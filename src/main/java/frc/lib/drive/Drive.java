@@ -420,6 +420,18 @@ public class Drive extends SubsystemBase {
     return moduleIndex >= 0 && moduleIndex < modules.length && modules[moduleIndex].isConnected();
   }
 
+  public Rotation2d getModuleAngle(int moduleIndex) {
+    return (moduleIndex >= 0 && moduleIndex < modules.length)
+        ? modules[moduleIndex].getAngle()
+        : Rotation2d.kZero;
+  }
+
+  public boolean isModuleTurnMagnetHealthy(int moduleIndex) {
+    return moduleIndex >= 0
+        && moduleIndex < modules.length
+        && modules[moduleIndex].isTurnEncoderMagnetHealthy();
+  }
+
   public double getModuleVelocityMps(int moduleIndex) {
     return (moduleIndex >= 0 && moduleIndex < modules.length)
         ? modules[moduleIndex].getVelocityMetersPerSec()

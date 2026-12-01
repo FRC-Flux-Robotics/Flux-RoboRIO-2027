@@ -65,6 +65,7 @@ public class Robot extends LoggedRobot {
   private RobotIdentity identity;
   private RobotContainer robotContainer;
   private Command autonomousCommand;
+  private Command testCommand;
   private String logDir;
   private String deployedGitSha = "unknown";
   private String bootTimestampIso = "";
@@ -310,6 +311,10 @@ public class Robot extends LoggedRobot {
 
   @Override
   public void disabledInit() {
+    if (testCommand != null) {
+      testCommand.cancel();
+      testCommand = null;
+    }
     if (mode != Mode.REPLAY) {
       writeRobotStateHeartbeat(true);
     }
@@ -332,6 +337,10 @@ public class Robot extends LoggedRobot {
     if (mode != Mode.REPLAY) {
       writeRobotStateHeartbeat(true);
     }
+    if (testCommand != null) {
+      testCommand.cancel();
+      testCommand = null;
+    }
     if (autonomousCommand != null) {
       autonomousCommand.cancel();
     }
@@ -350,6 +359,10 @@ public class Robot extends LoggedRobot {
   public void teleopInit() {
     if (mode != Mode.REPLAY) {
       writeRobotStateHeartbeat(true);
+    }
+    if (testCommand != null) {
+      testCommand.cancel();
+      testCommand = null;
     }
     if (autonomousCommand != null) {
       autonomousCommand.cancel();
@@ -370,8 +383,16 @@ public class Robot extends LoggedRobot {
       autonomousCommand.cancel();
       autonomousCommand = null;
     }
+    if (testCommand != null) {
+      testCommand.cancel();
+      testCommand = null;
+    }
     if (robotContainer != null) {
       robotContainer.resetSuperstructureToIdle();
+      testCommand = robotContainer.getSelectedPitTestCommand();
+      if (testCommand != null) {
+        CommandScheduler.getInstance().schedule(testCommand);
+      }
     }
     if (mode != Mode.REPLAY) {
       writeRobotStateHeartbeat(true);

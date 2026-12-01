@@ -1,6 +1,7 @@
 package frc.simharness;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,6 +13,7 @@ import com.ctre.phoenix6.configs.TalonFXConfiguration;
 import com.ctre.phoenix6.hardware.Pigeon2;
 import com.ctre.phoenix6.hardware.TalonFX;
 import com.ctre.phoenix6.signals.InvertedValue;
+import com.ctre.phoenix6.signals.MagnetHealthValue;
 import com.ctre.phoenix6.signals.NeutralModeValue;
 import com.ctre.phoenix6.sim.TalonFXSimState;
 import com.ctre.phoenix6.unmanaged.Unmanaged;
@@ -718,6 +720,31 @@ public class Tier3CtreSimHardwareTest {
           gyroInputs.odometryYawTimestamps.length,
           gyroInputs.odometryYawPositions.length,
           "GyroIOPigeon2 odometryYawTimestamps length must match yaw position samples");
+
+      // RC-13: Verify ModuleIOTalonFX propagates CANcoder magnet health (Green/Orange OK, Red fails).
+      modFl.getCancoder().getSimState().setMagnetHealth(MagnetHealthValue.Magnet_Green);
+      Thread.sleep(30);
+      PhoenixSignals.refreshAll();
+      modFl.updateInputs(modInputs);
+      assertTrue(
+          modInputs.turnEncoderMagnetHealthy,
+          "CANcoder Magnet_Green must report turnEncoderMagnetHealthy=true");
+
+      modFl.getCancoder().getSimState().setMagnetHealth(MagnetHealthValue.Magnet_Orange);
+      Thread.sleep(30);
+      PhoenixSignals.refreshAll();
+      modFl.updateInputs(modInputs);
+      assertTrue(
+          modInputs.turnEncoderMagnetHealthy,
+          "CANcoder Magnet_Orange must report turnEncoderMagnetHealthy=true");
+
+      modFl.getCancoder().getSimState().setMagnetHealth(MagnetHealthValue.Magnet_Red);
+      Thread.sleep(30);
+      PhoenixSignals.refreshAll();
+      modFl.updateInputs(modInputs);
+      assertFalse(
+          modInputs.turnEncoderMagnetHealthy,
+          "CANcoder Magnet_Red must report turnEncoderMagnetHealthy=false");
 
       // HB-01: Assert ZERO StatusSignal objects are registered in both PhoenixSignals and
       // PhoenixOdometryThread across all 4 swerve corners + Pigeon 2 (18 odometry signals).

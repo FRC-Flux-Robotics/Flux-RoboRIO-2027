@@ -16,6 +16,7 @@ import com.ctre.phoenix6.hardware.ParentDevice;
 import com.ctre.phoenix6.hardware.TalonFX;
 import com.ctre.phoenix6.signals.FeedbackSensorSourceValue;
 import com.ctre.phoenix6.signals.InvertedValue;
+import com.ctre.phoenix6.signals.MagnetHealthValue;
 import com.ctre.phoenix6.signals.NeutralModeValue;
 import com.ctre.phoenix6.signals.StaticFeedforwardSignValue;
 import com.ctre.phoenix6.sim.ChassisReference;
@@ -66,6 +67,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
   private final StatusSignal<Current> driveSupplyCurrent;
 
   private final StatusSignal<Angle> turnAbsolutePosition;
+  private final StatusSignal<MagnetHealthValue> turnMagnetHealth;
   private final StatusSignal<Angle> turnPosition;
   private final StatusSignal<AngularVelocity> turnVelocity;
   private final StatusSignal<Voltage> turnAppliedVolts;
@@ -216,6 +218,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     driveSupplyCurrent = driveTalon.getSupplyCurrent();
 
     turnAbsolutePosition = cancoder.getAbsolutePosition();
+    turnMagnetHealth = cancoder.getMagnetHealth();
     turnPosition = turnTalon.getPosition();
     turnVelocity = turnTalon.getVelocity();
     turnAppliedVolts = turnTalon.getMotorVoltage();
@@ -228,6 +231,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
         driveStatorCurrent,
         driveSupplyCurrent,
         turnAbsolutePosition,
+        turnMagnetHealth,
         turnAppliedVolts,
         turnStatorCurrent,
         turnSupplyCurrent);
@@ -244,6 +248,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
         PhoenixSignals.register(
             swerveConfig.canBus(),
             turnAbsolutePosition,
+            turnMagnetHealth,
             turnAppliedVolts,
             turnStatorCurrent,
             turnSupplyCurrent);
@@ -367,6 +372,11 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
 
     inputs.usingFusedCancoder = usingFusedCancoder;
     inputs.turnAbsolutePosition = Rotation2d.fromRotations(turnAbsolutePosition.getValueAsDouble());
+    MagnetHealthValue magnetHealth = turnMagnetHealth.getValue();
+    inputs.turnEncoderMagnetHealthy =
+        turnMagnetHealth.getStatus().isOK()
+            && (magnetHealth == MagnetHealthValue.Magnet_Green
+                || magnetHealth == MagnetHealthValue.Magnet_Orange);
     inputs.turnAppliedVolts = turnAppliedVolts.getValueAsDouble();
     inputs.turnStatorCurrentAmps = turnStatorCurrent.getValueAsDouble();
     inputs.turnSupplyCurrentAmps = turnSupplyCurrent.getValueAsDouble();

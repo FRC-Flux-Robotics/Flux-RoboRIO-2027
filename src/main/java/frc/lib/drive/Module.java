@@ -154,4 +154,8 @@ public class Module {
   public boolean isConnected() {
     return inputs.driveConnected && inputs.turnConnected;
   }
+
+  public boolean isTurnEncoderMagnetHealthy() {
+    return inputs.turnEncoderMagnetHealthy;
+  }
 }

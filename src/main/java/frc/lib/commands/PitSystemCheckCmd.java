@@ -1,5 +1,6 @@
 package frc.lib.commands;
 
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.wpilibj2.command.Command;
@@ -18,9 +19,10 @@ import org.littletonrobotics.junction.Logger;
  * 17-Second "One-Button Pre-Flight" Pit System Check ({@code PitSystemCheckCmd}).
  *
  * <p>Steps all 4 swerve corners and every registered {@link PositionMechanism} and {@link
- * VelocityMechanism} sequentially with real settling windows, asserting connection health,
- * non-zero motion/velocity in the commanded safe direction, and peak stator current {@code <= 60 A}
- * on every checked actuator.
+ * VelocityMechanism} sequentially with real settling windows, asserting connection health, CANcoder
+ * magnet health, dual-target steer convergence (within {@code 5 deg} of {@code +45 deg} and {@code
+ * -30 deg}), non-zero motion/velocity in the commanded safe direction, and peak stator current
+ * {@code <= 60 A} on every checked actuator.
  */
 public class PitSystemCheckCmd extends Command {
   public static final int DEFAULT_STEP_LOOPS = 60; // 1.20 s active window per actuator at 50 Hz
@@ -30,6 +32,9 @@ public class PitSystemCheckCmd extends Command {
   public static final double MIN_SWERVE_SPEED_MPS = 0.25;
   public static final double MIN_POSITION_DELTA_ROT = 0.15;
   public static final double MIN_POSITION_VELOCITY_RPS = 0.25;
+  public static final Rotation2d STEER_TARGET_1 = Rotation2d.fromDegrees(45.0);
+  public static final Rotation2d STEER_TARGET_2 = Rotation2d.fromDegrees(-30.0);
+  public static final double MAX_STEER_ERROR_DEG = 5.0;
 
   private static final String[] CORNER_NAMES = {"DriveFL", "DriveFR", "DriveBL", "DriveBR"};
 
@@ -59,6 +64,13 @@ public class PitSystemCheckCmd extends Command {
   private boolean stepConnected = false;
   private boolean stepEverDisconnected = false;
   private boolean stepNotZeroed = false;
+  private boolean stepMagnetUnhealthy = false;
+  private boolean stepTarget1PenultimateOk = false;
+  private boolean stepTarget1FinalOk = false;
+  private boolean stepTarget2PenultimateOk = false;
+  private boolean stepTarget2FinalOk = false;
+  private double stepMinSteerErr1Deg = 180.0;
+  private double stepMinSteerErr2Deg = 180.0;
   private double stepPeakSpeed = 0.0;
   private double stepReverseSpeed = 0.0;
   private double stepPeakStatorAmps = 0.0;
@@ -204,8 +216,28 @@ public class PitSystemCheckCmd extends Command {
     if (stepIdx < cornerCount) {
       String label = (stepIdx < CORNER_NAMES.length) ? CORNER_NAMES[stepIdx] : "Drive" + stepIdx;
       Logger.recordOutput("PitCheck/ActiveStep", label);
+      int target1Loops = Math.max(2, activeStepLoops / 2);
+      Rotation2d actualAngle = drive.getModuleAngle(stepIdx);
+      if (localLoop >= 2 && localLoop <= target1Loops + 1) {
+        double err1Deg = steerErrorDeg(actualAngle, STEER_TARGET_1);
+        stepMinSteerErr1Deg = Math.min(stepMinSteerErr1Deg, err1Deg);
+        if (localLoop == target1Loops) {
+          stepTarget1PenultimateOk = err1Deg <= MAX_STEER_ERROR_DEG;
+        } else if (localLoop == target1Loops + 1) {
+          stepTarget1FinalOk = err1Deg <= MAX_STEER_ERROR_DEG;
+        }
+      } else if (localLoop >= target1Loops + 2 && localLoop <= activeStepLoops + 1) {
+        double err2Deg = steerErrorDeg(actualAngle, STEER_TARGET_2);
+        stepMinSteerErr2Deg = Math.min(stepMinSteerErr2Deg, err2Deg);
+        if (localLoop == activeStepLoops) {
+          stepTarget2PenultimateOk = err2Deg <= MAX_STEER_ERROR_DEG;
+        } else if (localLoop == activeStepLoops + 1) {
+          stepTarget2FinalOk = err2Deg <= MAX_STEER_ERROR_DEG;
+        }
+      }
       if (activePhase) {
-        SwerveModuleState cmd = new SwerveModuleState(1.2, Rotation2d.fromDegrees(45.0));
+        Rotation2d steerTarget = (localLoop <= target1Loops) ? STEER_TARGET_1 : STEER_TARGET_2;
+        SwerveModuleState cmd = new SwerveModuleState(1.2, steerTarget);
         drive.runModuleTest(stepIdx, cmd);
         if (Math.abs(cmd.speedMetersPerSecond) >= 0.05) {
           double signedSpeed =
@@ -222,6 +254,9 @@ public class PitSystemCheckCmd extends Command {
         if (!connected) {
           stepEverDisconnected = true;
         }
+        if (!drive.isModuleTurnMagnetHealthy(stepIdx)) {
+          stepMagnetUnhealthy = true;
+        }
       }
       double cornerStator =
           Math.max(
@@ -231,11 +266,26 @@ public class PitSystemCheckCmd extends Command {
 
       if (localLoop == loopsPerStep) {
         drive.stop();
+        boolean steerOk =
+            stepTarget1PenultimateOk
+                && stepTarget1FinalOk
+                && stepTarget2PenultimateOk
+                && stepTarget2FinalOk;
+        boolean magnetOk = !stepMagnetUnhealthy;
+        Logger.recordOutput("PitCheck/Actuator/" + label + "/SteerOk", steerOk);
+        Logger.recordOutput("PitCheck/Actuator/" + label + "/MagnetHealthy", magnetOk);
+        Logger.recordOutput(
+            "PitCheck/Actuator/" + label + "/SteerTarget1MinErrDeg", stepMinSteerErr1Deg);
+        Logger.recordOutput(
+            "PitCheck/Actuator/" + label + "/SteerTarget2MinErrDeg", stepMinSteerErr2Deg);
         evaluateStep(
             label,
             stepConnected && !stepEverDisconnected,
             stepPeakSpeed >= MIN_SWERVE_SPEED_MPS,
             stepReverseSpeed >= MIN_SWERVE_SPEED_MPS,
+            false,
+            steerOk,
+            magnetOk,
             stepPeakStatorAmps);
       }
     } else if (stepIdx < cornerCount + posCount) {
@@ -326,13 +376,23 @@ public class PitSystemCheckCmd extends Command {
     }
   }
 
+  /**
+   * Computes steer alignment error in degrees modulo 180 deg so 180-deg optimized wheels aligned
+   * along the target axis report 0 deg error while off-axis or frozen wheels fail.
+   */
+  public static double steerErrorDeg(Rotation2d actual, Rotation2d target) {
+    double errDeg =
+        Math.abs(MathUtil.inputModulus(actual.minus(target).getDegrees(), -180.0, 180.0));
+    return Math.min(errDeg, Math.abs(180.0 - errDeg));
+  }
+
   private void evaluateStep(
       String label,
       boolean connectedOk,
       boolean motionOk,
       boolean invertedMotion,
       double peakStatorAmps) {
-    evaluateStep(label, connectedOk, motionOk, invertedMotion, false, peakStatorAmps);
+    evaluateStep(label, connectedOk, motionOk, invertedMotion, false, true, true, peakStatorAmps);
   }
 
   private void evaluateStep(
@@ -342,9 +402,23 @@ public class PitSystemCheckCmd extends Command {
       boolean invertedMotion,
       boolean notZeroed,
       double peakStatorAmps) {
+    evaluateStep(
+        label, connectedOk, motionOk, invertedMotion, notZeroed, true, true, peakStatorAmps);
+  }
+
+  private void evaluateStep(
+      String label,
+      boolean connectedOk,
+      boolean motionOk,
+      boolean invertedMotion,
+      boolean notZeroed,
+      boolean steerOk,
+      boolean magnetOk,
+      double peakStatorAmps) {
     completedSteps++;
     boolean currentOk = peakStatorAmps <= MAX_SAFE_STATOR_AMPS;
-    boolean stepPassed = connectedOk && motionOk && currentOk && !invertedMotion && !notZeroed;
+    boolean stepPassed =
+        connectedOk && motionOk && currentOk && !invertedMotion && !notZeroed && steerOk && magnetOk;
 
     Logger.recordOutput("PitCheck/Actuator/" + label + "/Passed", stepPassed);
     Logger.recordOutput("PitCheck/Actuator/" + label + "/Connected", connectedOk);
@@ -354,6 +428,17 @@ public class PitSystemCheckCmd extends Command {
       List<String> reasons = new ArrayList<>();
       if (!connectedOk) {
         reasons.add("disconnected");
+      }
+      if (!magnetOk) {
+        reasons.add("bad-cancoder-magnet");
+      }
+      if (!steerOk) {
+        reasons.add(
+            String.format(
+                Locale.US,
+                "steer-tracking(e1=%.1fdeg,e2=%.1fdeg)",
+                stepMinSteerErr1Deg,
+                stepMinSteerErr2Deg));
       }
       if (notZeroed) {
         reasons.add("not-zeroed(press-Op-Back)");
@@ -373,6 +458,13 @@ public class PitSystemCheckCmd extends Command {
     stepConnected = false;
     stepEverDisconnected = false;
     stepNotZeroed = false;
+    stepMagnetUnhealthy = false;
+    stepTarget1PenultimateOk = false;
+    stepTarget1FinalOk = false;
+    stepTarget2PenultimateOk = false;
+    stepTarget2FinalOk = false;
+    stepMinSteerErr1Deg = 180.0;
+    stepMinSteerErr2Deg = 180.0;
     stepPeakSpeed = 0.0;
     stepReverseSpeed = 0.0;
     stepPeakStatorAmps = 0.0;
@@ -413,6 +505,7 @@ public class PitSystemCheckCmd extends Command {
     Logger.recordOutput("PitCheck/Summary", summary);
     Logger.recordOutput("PitCheck/ActiveStep", "DONE");
     Logger.recordOutput("PitCheck/FailedActuators", String.join("; ", failedActuators));
+    Logger.recordOutput("PitCheck/GyroConnected", drive.isGyroConnected());
   }
 
   public boolean hasPassed() {

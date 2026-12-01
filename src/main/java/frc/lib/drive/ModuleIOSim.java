@@ -280,6 +280,7 @@ public class ModuleIOSim implements ModuleIO {
             inputs.driveStatorCurrentAmps * (Math.abs(lastDriveClampedVolts) / railVolts));
 
     inputs.turnConnected = true;
+    inputs.turnEncoderMagnetHealthy = true;
     inputs.turnPosition = new Rotation2d(turnSim.getAngularPositionRad());
     inputs.turnAbsolutePosition = inputs.turnPosition;
     inputs.turnVelocityRadPerSec = turnSim.getAngularVelocityRadPerSec();

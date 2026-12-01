@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.ctre.phoenix6.StatusCode;
+import edu.wpi.first.hal.AllianceStationID;
 import edu.wpi.first.hal.HAL;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
@@ -19,6 +20,7 @@ import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.networktables.DoublePublisher;
 import edu.wpi.first.networktables.NetworkTableInstance;
+import edu.wpi.first.networktables.StringPublisher;
 import edu.wpi.first.wpilibj.RobotController;
 import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.simulation.DriverStationSim;
@@ -1558,7 +1560,7 @@ public class Tier2DeterministicSolversTest {
                 new VelocityCheckTarget(container.getIndexer(), 20.0),
                 new VelocityCheckTarget(container.getFeeder(), -20.0),
                 new VelocityCheckTarget(container.getShooter(), 25.0)),
-            10,
+            50,
             4,
             container::resetSuperstructureToIdle,
             container.getSuperstructure());
@@ -2157,7 +2159,7 @@ public class Tier2DeterministicSolversTest {
             container.getDrive(),
             List.of(),
             List.of(new VelocityCheckTarget(healthyDualShooter, 25.0)),
-            10,
+            50,
             4,
             () -> {});
     dualPassCheck.initialize();
@@ -2265,7 +2267,7 @@ public class Tier2DeterministicSolversTest {
             new ModuleIOSim(cfg),
             new ModuleIOSim(cfg));
     PitSystemCheckCmd invertedDriveCheck =
-        new PitSystemCheckCmd(invertedDrive, List.of(), List.of(), 10, 4, () -> {});
+        new PitSystemCheckCmd(invertedDrive, List.of(), List.of(), 50, 4, () -> {});
     invertedDriveCheck.initialize();
     while (!invertedDriveCheck.isFinished()) {
       invertedDriveCheck.execute();
@@ -3869,6 +3871,405 @@ public class Tier2DeterministicSolversTest {
     // Verify coupling compensation static helper directly.
     double comp = ModuleIOTalonFX.compensateDriveRotationsForAzimuth(1.7037037, 1.0, 4.5, 6.3947368421);
     assertEquals(1.0, comp, 1e-4, "Azimuth coupling compensation must remove 4.5/6.3947 phantom wheel rev");
+  }
+
+  @Test
+  public void testPitSystemCheckFailsWhenSteerNeverReachesTarget() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+
+    double[] frozenAnglesDeg = {0.0, 45.0, 75.0, 105.0};
+    for (double frozenDeg : frozenAnglesDeg) {
+      Rotation2d stuckAngle = Rotation2d.fromDegrees(frozenDeg);
+      ModuleIO frozenSteerFl =
+          new ModuleIO() {
+            private double cmdVelRadPerSec = 0.0;
+
+            @Override
+            public void setDriveVelocity(double velocityRadPerSec) {
+              cmdVelRadPerSec = velocityRadPerSec;
+            }
+
+            @Override
+            public void stop() {
+              cmdVelRadPerSec = 0.0;
+            }
+
+            @Override
+            public void updateInputs(ModuleIOInputs inputs) {
+              inputs.driveConnected = true;
+              inputs.turnConnected = true;
+              inputs.turnPosition = stuckAngle;
+              inputs.turnAbsolutePosition = stuckAngle;
+              inputs.driveVelocityRadPerSec = cmdVelRadPerSec;
+              inputs.driveStatorCurrentAmps = Math.abs(cmdVelRadPerSec) > 0.1 ? 12.0 : 0.0;
+              inputs.turnStatorCurrentAmps = 2.0;
+              inputs.odometryTimestamps = new double[] {0.02};
+              inputs.odometryDrivePositionsRad = new double[] {0.0};
+              inputs.odometryTurnPositions = new Rotation2d[] {stuckAngle};
+            }
+          };
+
+      Drive stuckDrive =
+          new Drive(
+              cfg,
+              new GyroIO() {},
+              frozenSteerFl,
+              new ModuleIOSim(cfg),
+              new ModuleIOSim(cfg),
+              new ModuleIOSim(cfg));
+      PitSystemCheckCmd check = new PitSystemCheckCmd(stuckDrive, List.of(), List.of(), () -> {});
+      check.initialize();
+      while (!check.isFinished()) {
+        check.execute();
+        stuckDrive.periodic();
+      }
+      check.end(false);
+      assertFalse(
+          check.hasPassed(),
+          "Frozen FL steer at "
+              + frozenDeg
+              + " deg must FAIL PitSystemCheckCmd (got: "
+              + check.getSummary()
+              + ")");
+      assertTrue(
+          check.getFailedActuators().stream()
+              .anyMatch(s -> s.contains("DriveFL") && s.contains("steer-tracking")),
+          "Frozen FL steer at "
+              + frozenDeg
+              + " deg must report DriveFL steer-tracking failure: "
+              + check.getFailedActuators());
+    }
+
+    // Runaway spinning steer (+37 deg/loop) must also report steer-tracking failure.
+    ModuleIO runawaySteerFl =
+        new ModuleIO() {
+          private double cmdVelRadPerSec = 0.0;
+          private double angleDeg = 0.0;
+
+          @Override
+          public void setDriveVelocity(double velocityRadPerSec) {
+            cmdVelRadPerSec = velocityRadPerSec;
+          }
+
+          @Override
+          public void stop() {
+            cmdVelRadPerSec = 0.0;
+          }
+
+          @Override
+          public void updateInputs(ModuleIOInputs inputs) {
+            angleDeg += 37.0;
+            Rotation2d cur = Rotation2d.fromDegrees(angleDeg);
+            inputs.driveConnected = true;
+            inputs.turnConnected = true;
+            inputs.turnPosition = cur;
+            inputs.turnAbsolutePosition = cur;
+            inputs.driveVelocityRadPerSec = cmdVelRadPerSec;
+            inputs.driveStatorCurrentAmps = Math.abs(cmdVelRadPerSec) > 0.1 ? 12.0 : 0.0;
+            inputs.turnStatorCurrentAmps = 2.0;
+            inputs.odometryTimestamps = new double[] {0.02};
+            inputs.odometryDrivePositionsRad = new double[] {0.0};
+            inputs.odometryTurnPositions = new Rotation2d[] {cur};
+          }
+        };
+    Drive runawayDrive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            runawaySteerFl,
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    PitSystemCheckCmd runawayCheck =
+        new PitSystemCheckCmd(runawayDrive, List.of(), List.of(), () -> {});
+    runawayCheck.initialize();
+    while (!runawayCheck.isFinished()) {
+      runawayCheck.execute();
+      runawayDrive.periodic();
+    }
+    runawayCheck.end(false);
+    assertFalse(runawayCheck.hasPassed(), "Runaway spinning steer must FAIL PitSystemCheckCmd");
+    assertTrue(
+        runawayCheck.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("DriveFL") && s.contains("steer-tracking")),
+        "Runaway steer failure must include steer-tracking: " + runawayCheck.getFailedActuators());
+
+    // Unhealthy CANcoder magnet must FAIL PitSystemCheckCmd even when drive & steer track cleanly.
+    ModuleIO badMagnetFl =
+        new ModuleIO() {
+          private final ModuleIOSim delegate = new ModuleIOSim(cfg);
+
+          @Override
+          public void setDriveVelocity(double velocityRadPerSec) {
+            delegate.setDriveVelocity(velocityRadPerSec);
+          }
+
+          @Override
+          public void setTurnPosition(Rotation2d angle) {
+            delegate.setTurnPosition(angle);
+          }
+
+          @Override
+          public void stop() {
+            delegate.stop();
+          }
+
+          @Override
+          public void updateInputs(ModuleIOInputs inputs) {
+            delegate.updateInputs(inputs);
+            inputs.turnEncoderMagnetHealthy = false;
+          }
+        };
+    Drive badMagnetDrive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            badMagnetFl,
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    PitSystemCheckCmd badMagnetCheck =
+        new PitSystemCheckCmd(badMagnetDrive, List.of(), List.of(), () -> {});
+    badMagnetCheck.initialize();
+    while (!badMagnetCheck.isFinished()) {
+      badMagnetCheck.execute();
+      badMagnetDrive.periodic();
+    }
+    badMagnetCheck.end(false);
+    assertFalse(
+        badMagnetCheck.hasPassed(), "Unhealthy CANcoder magnet must FAIL PitSystemCheckCmd");
+    assertTrue(
+        badMagnetCheck.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("DriveFL") && s.contains("bad-cancoder-magnet")),
+        "Unhealthy magnet failure must cite DriveFL bad-cancoder-magnet: "
+            + badMagnetCheck.getFailedActuators());
+  }
+
+  @Test
+  public void testRedStationBootForwardStickDrivesNoseFirst() {
+    Path configDir = Paths.get("src/main/deploy/configs");
+    FieldPositions.setAllianceOverride(null);
+    try {
+      // Boot on Red1 with zero cameras: forward stick (+1.0) must command nose-first (+X robot-rel)
+      // immediately without pressing Y.
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+
+      RobotContainer redBoot = new RobotContainer(RobotIdentity.CHASSIS_3, configDir, true);
+      try {
+        Command forwardStick =
+            DriveCommands.joystickDrive(
+                redBoot.getDrive(),
+                redBoot.getJoystickSensitivity(),
+                redBoot.getRotationSensitivity(),
+                () -> 1.0,
+                () -> 0.0,
+                () -> 0.0,
+                () -> false);
+        DriverStationSim.setEnabled(true);
+        DriverStationSim.notifyNewData();
+        forwardStick.initialize();
+        for (int i = 0; i < 10; i++) {
+          forwardStick.execute();
+          redBoot.getDrive().periodic();
+        }
+        double cmdVx = redBoot.getDrive().getLastCommandedSpeeds().vxMetersPerSecond;
+        assertTrue(
+            cmdVx > 2.5,
+            "Red1 boot forward stick must drive nose-first (+vx robot-relative, got "
+                + cmdVx
+                + " m/s)");
+        forwardStick.end(false);
+      } finally {
+        redBoot.close();
+      }
+
+      // Boot on Blue1 then switch DS station to Red1 while Disabled: heading must re-seed so
+      // forward stick still drives nose-first.
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      RobotContainer blueThenRed = new RobotContainer(RobotIdentity.CHASSIS_3, configDir, true);
+      try {
+        DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
+        DriverStationSim.notifyNewData();
+        blueThenRed.disabledPeriodic();
+
+        Command forwardStick =
+            DriveCommands.joystickDrive(
+                blueThenRed.getDrive(),
+                blueThenRed.getJoystickSensitivity(),
+                blueThenRed.getRotationSensitivity(),
+                () -> 1.0,
+                () -> 0.0,
+                () -> 0.0,
+                () -> false);
+        DriverStationSim.setEnabled(true);
+        DriverStationSim.notifyNewData();
+        forwardStick.initialize();
+        for (int i = 0; i < 10; i++) {
+          forwardStick.execute();
+          blueThenRed.getDrive().periodic();
+        }
+        double cmdVx = blueThenRed.getDrive().getLastCommandedSpeeds().vxMetersPerSecond;
+        assertTrue(
+            cmdVx > 2.5,
+            "Disabled Blue1->Red1 station switch must re-seed heading for nose-first drive (got "
+                + cmdVx
+                + " m/s)");
+        forwardStick.end(false);
+      } finally {
+        blueThenRed.close();
+      }
+    } finally {
+      FieldPositions.setAllianceOverride(null);
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.notifyNewData();
+    }
+  }
+
+  @Test
+  public void testPitGatedChooserEntryRunsInTestMode() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-rc17-test");
+    Path stateFile = tmpDir.resolve("flux-robot-state");
+    String prevLogDir = System.getProperty("flux.logDir");
+    String prevWriteWpilog = System.getProperty("flux.simWriteWpilog");
+    System.setProperty("flux.logDir", tmpDir.resolve("logs").toString());
+    System.setProperty("flux.simWriteWpilog", "false");
+    CommandScheduler.getInstance().cancelAll();
+
+    StringPublisher selectedPub =
+        NetworkTableInstance.getDefault()
+            .getStringTopic("/SmartDashboard/Auto/Chooser/selected")
+            .publish();
+    try (Robot robot = new Robot(stateFile)) {
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+
+      robot.robotInit();
+      selectedPub.set("SysId Translation Dynamic Fwd");
+      NetworkTableInstance.getDefault().flushLocal();
+      edu.wpi.first.wpilibj.smartdashboard.SmartDashboard.updateValues();
+      robot.getRobotContainer().getAutoChooser().periodic();
+
+      // In Autonomous mode, pit-gated SysId entry must remain blocked at 0.0 V.
+      DriverStationSim.setTest(false);
+      DriverStationSim.setAutonomous(true);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      robot.autonomousInit();
+      for (int i = 0; i < 6; i++) {
+        robot.robotPeriodic();
+      }
+      assertEquals(
+          0.0,
+          robot.getRobotContainer().getDrive().getAverageDriveAppliedVolts(),
+          0.05,
+          "Pit-gated SysId entry must stay blocked (0 V) in Autonomous mode");
+
+      // In Test mode off-FMS, the same chooser entry must start and apply SysId step voltage.
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setTest(true);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      edu.wpi.first.wpilibj.smartdashboard.SmartDashboard.updateValues();
+      robot.getRobotContainer().getAutoChooser().periodic();
+      Command selectedPitCmd = robot.getRobotContainer().getSelectedPitTestCommand();
+      assertNotNull(selectedPitCmd, "Selected SysId entry must resolve in Test mode");
+      robot.testInit();
+      assertTrue(
+          CommandScheduler.getInstance().isScheduled(selectedPitCmd),
+          "Robot.testInit() must schedule the selected pit-gated chooser command");
+      double peakVolts = 0.0;
+      for (int i = 0; i < 12; i++) {
+        robot.robotPeriodic();
+        peakVolts =
+            Math.max(
+                peakVolts,
+                Math.abs(robot.getRobotContainer().getDrive().getAverageDriveAppliedVolts()));
+      }
+      assertTrue(
+          peakVolts > 1.0,
+          "Selected pit-gated SysId chooser entry must execute in Test mode (peakVolts="
+              + peakVolts
+              + " V)");
+
+      // Leaving Test mode via disabledInit() must cancel the test command cleanly and decelerate to 0.
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      robot.disabledInit();
+      for (int i = 0; i < 30; i++) {
+        robot.robotPeriodic();
+      }
+      assertFalse(
+          CommandScheduler.getInstance().isScheduled(selectedPitCmd),
+          "disabledInit() must cancel active Test-mode chooser command");
+      assertEquals(
+          0.0,
+          robot.getRobotContainer().getDrive().getLastCommandedSpeeds().vxMetersPerSecond,
+          1e-6,
+          "Canceling Test-mode SysId command must command zero drive speed");
+      assertEquals(
+          0.0,
+          robot.getRobotContainer().getDrive().getAverageDriveAppliedVolts(),
+          0.15,
+          "Canceling Test-mode SysId command must bring drive applied volts to zero");
+
+      // Match auto selected in Auto/Chooser must NOT start when entering Test mode.
+      selectedPub.set("Hub to Depot PathPlanner Path");
+      NetworkTableInstance.getDefault().flushLocal();
+      DriverStationSim.setTest(true);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.notifyNewData();
+      edu.wpi.first.wpilibj.smartdashboard.SmartDashboard.updateValues();
+      robot.getRobotContainer().getAutoChooser().periodic();
+      assertEquals(
+          null,
+          robot.getRobotContainer().getSelectedPitTestCommand(),
+          "Non-pit match Auto entry must never launch in Test mode");
+
+      // On FMS, even a pit-gated chooser entry must stay blocked in Test mode.
+      selectedPub.set("SysId Translation Dynamic Fwd");
+      NetworkTableInstance.getDefault().flushLocal();
+      DriverStationSim.setFmsAttached(true);
+      DriverStationSim.notifyNewData();
+      edu.wpi.first.wpilibj.smartdashboard.SmartDashboard.updateValues();
+      robot.getRobotContainer().getAutoChooser().periodic();
+      assertEquals(
+          null,
+          robot.getRobotContainer().getSelectedPitTestCommand(),
+          "Pit-gated chooser entries must stay blocked on FMS");
+    } finally {
+      selectedPub.set(RobotContainer.SAFE_DEFAULT_AUTO_NAME);
+      selectedPub.close();
+      CommandScheduler.getInstance().cancelAll();
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      if (prevLogDir == null) {
+        System.clearProperty("flux.logDir");
+      } else {
+        System.setProperty("flux.logDir", prevLogDir);
+      }
+      if (prevWriteWpilog == null) {
+        System.clearProperty("flux.simWriteWpilog");
+      } else {
+        System.setProperty("flux.simWriteWpilog", prevWriteWpilog);
+      }
+      deleteTree(tmpDir);
+    }
   }
 
   private static void deleteTree(Path root) {
