@@ -2,6 +2,7 @@ package frc.robot;
 
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Filesystem;
+import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj.RobotController;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -81,6 +82,14 @@ public enum RobotIdentity {
    * #FUEL}.
    */
   public static RobotIdentity detect() {
+    if (RobotBase.isSimulation()) {
+      Optional<RobotIdentity> fromProp =
+          parseExplicitToken(System.getProperty("flux.robotIdentity"));
+      if (fromProp.isPresent()) {
+        recordMatch("SYSTEM_PROPERTY");
+        return fromProp.get();
+      }
+    }
     String halSerial = RobotController.getSerialNumber();
     String comments = readHalCommentsSafe();
     Path deployTag = Filesystem.getDeployDirectory().toPath().resolve(DEPLOY_TAG_FILENAME);

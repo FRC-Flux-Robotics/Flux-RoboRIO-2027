@@ -101,7 +101,8 @@ public final class DriveCommands {
               deadManHeldSupplier.getAsBoolean(),
               drive.getLastVisionSightAgeSec());
         },
-        drive);
+        drive)
+        .finallyDo(drive::stopOutputs);
   }
 
   /**

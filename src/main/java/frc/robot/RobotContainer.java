@@ -1,9 +1,11 @@
 package frc.robot;
 
+import com.ctre.phoenix6.CANBus;
 import com.ctre.phoenix6.signals.NeutralModeValue;
 import com.pathplanner.lib.auto.NamedCommands;
 import edu.wpi.first.apriltag.AprilTagFieldLayout;
 import edu.wpi.first.apriltag.AprilTagFields;
+import edu.wpi.first.hal.can.CANStatus;
 import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
@@ -125,6 +127,7 @@ public class RobotContainer {
   public static final double MANUAL_JOG_VOLTS = 1.8;
 
   private static final int CONFIG_DISK_POLL_INTERVAL_LOOPS = 25;
+  private static final int CAN_STATUS_POLL_INTERVAL_LOOPS = 25;
 
   private final RobotIdentity identity;
   private final Path configDir;
@@ -144,8 +147,10 @@ public class RobotContainer {
   private final PiecewiseSensitivity rotationSensitivity;
 
   private final Drive drive;
+  private final CANBus swerveCanBus;
   private final Vision vision;
   private final int cameraCount;
+  private int canStatusPollCounter = 0;
   private final PreMatchCalibrator preMatchCalibrator;
 
   private final VelocityMechanism intake;
@@ -272,24 +277,14 @@ public class RobotContainer {
             || identity == RobotIdentity.CORAL
             || identity == RobotIdentity.CHASSIS_3;
 
-    double loopPeriodSec = Math.max(0.002, fluxFig.getInt("loopPeriodMs") / 1000.0);
+    double loopPeriodSec = Math.max(0.002, parseLoopPeriodMs(fluxFig) / 1000.0);
     CameraSpec[] camConfigs =
         fluxFig.getCamerasForRobot(identity.name()).toArray(new CameraSpec[0]);
     this.cameraCount = camConfigs.length;
     this.faultSupervisor = new FaultSupervisor(Math.max(1, camConfigs.length));
     this.virtualBatterySim = new VirtualBatterySim(12.6, 0.015);
     String auxCanBus = fluxFig.getString("auxCanBus");
-    this.batteryIo =
-        switch (this.robotMode) {
-          case REAL -> new BatteryIOBfgCan(auxCanBus);
-          case SIM -> new BatteryIOSim(auxCanBus, this.virtualBatterySim);
-          case REPLAY -> new BatteryIO() {
-            @Override
-            public String getAuxCanBus() {
-              return auxCanBus;
-            }
-          };
-        };
+    this.batteryIo = createSafeBatteryIo(this.robotMode, auxCanBus, this.virtualBatterySim);
     this.batteryMonitor = new BatteryMonitor(this.batteryIo, fluxFig);
     this.shotCalculator = ShotCalculator.fromFluxFig(fluxFig);
     double initialJoystickScale =
@@ -308,6 +303,7 @@ public class RobotContainer {
             "Drive/RotationCurve", 0.09, 0.60, 0.10, 0.50, initialRotationScale);
 
     SwerveConfig swerveConfig = SwerveConfig.fromFluxFig(fluxFig, identity.name());
+    this.swerveCanBus = createCanBusSafe(this.robotMode, swerveConfig.canBus());
     GyroIO gyroIo = new GyroIO() {};
     ModuleIO[] moduleIos = new ModuleIO[4];
     switch (this.robotMode) {
@@ -487,20 +483,23 @@ public class RobotContainer {
   private void configureAutoChooser() {
     autoChooser.addDefaultOption(
         SAFE_DEFAULT_AUTO_NAME, Commands.none().withName(SAFE_DEFAULT_AUTO_NAME));
-    var namedAutos = StudentAutoRoutines.createNamedAutos(drive, superstructure, shotCalculator);
-    for (var entry : namedAutos.entrySet()) {
-      autoChooser.addOption(entry.getKey(), entry.getValue());
+    if (cameraCount > 0) {
+      var namedAutos = StudentAutoRoutines.createNamedAutos(drive, superstructure, shotCalculator);
+      for (var entry : namedAutos.entrySet()) {
+        autoChooser.addOption(entry.getKey(), entry.getValue());
+      }
+      autoChooser.addOption(
+          "Hub to Depot PathPlanner Path", drive.followPathCommand("Hub to Depot"));
+      autoChooser.addOption(
+          "Hub DriveToPose (2.5m, 4.1m)",
+          Commands.defer(
+              () -> new DriveToPose(drive, getHubAlignTargetPose(FieldPositions.isRedAlliance())),
+              Set.of(drive)));
+      autoChooser.addOption(
+          "Shop 5x3 Shuttle Path", drive.followPathCommand("Shop_Center_Shuttle"));
+      autoChooser.addOption(
+          "Pre-Kickoff 2-Piece Template", drive.followPathCommand("PreKickoff_2Piece_Template"));
     }
-    autoChooser.addOption("Hub to Depot PathPlanner Path", drive.followPathCommand("Hub to Depot"));
-    autoChooser.addOption(
-        "Hub DriveToPose (2.5m, 4.1m)",
-        Commands.defer(
-            () -> new DriveToPose(drive, getHubAlignTargetPose(FieldPositions.isRedAlliance())),
-            Set.of(drive)));
-    autoChooser.addOption(
-        "Shop 5x3 Shuttle Path", drive.followPathCommand("Shop_Center_Shuttle"));
-    autoChooser.addOption(
-        "Pre-Kickoff 2-Piece Template", drive.followPathCommand("PreKickoff_2Piece_Template"));
     addPitTestChooserOption("Pit System Check (20s)", createPitSystemCheckCommand());
     addPitTestChooserOption(
         "Wheel Radius Characterization (Spin)", DriveCommands.wheelRadiusCharacterization(drive));
@@ -577,6 +576,11 @@ public class RobotContainer {
     if (preMatchCalibrator != null) {
       preMatchCalibrator.onManualHeadingReset();
     }
+  }
+
+  /** Cuts drive and steer outputs across Disabled and mode exit transitions without steer snap. */
+  public void stopDrive() {
+    drive.stopOutputs();
   }
 
   /** Resets the 6-mechanism superstructure to {@link State#IDLE} across mode transitions. */
@@ -788,6 +792,18 @@ public class RobotContainer {
   private void applyFieldAndArenaConfig() {
     double shopLen = fluxFig.hasParameter("shopLengthMeters") ? fluxFig.getDouble("shopLengthMeters") : 5.0;
     double shopWid = fluxFig.hasParameter("shopWidthMeters") ? fluxFig.getDouble("shopWidthMeters") : 3.0;
+    if (!Double.isFinite(shopLen)
+        || !Double.isFinite(shopWid)
+        || shopLen <= 1.0
+        || shopWid <= 1.0) {
+      DriverStation.reportWarning(
+          String.format(
+              "Invalid FluxFig shop dimensions (%.2fm x %.2fm <= 1.0m); falling back to 5.0m x 3.0m.",
+              shopLen, shopWid),
+          false);
+      shopLen = 5.0;
+      shopWid = 3.0;
+    }
     FieldPositions.setShopDimensions(shopLen, shopWid);
     if (fluxFig.hasParameter("fieldProfile")) {
       try {
@@ -936,6 +952,13 @@ public class RobotContainer {
     faultSupervisor.updateBatteryProtection(
         effectiveVBat, effectiveRintMohm, drive.getLoopPeriodSeconds());
     drive.applyBatteryProtection(faultSupervisor);
+
+    if (robotMode != Robot.Mode.REPLAY) {
+      if (canStatusPollCounter == 0) {
+        recordCanBusUtilization();
+      }
+      canStatusPollCounter = (canStatusPollCounter + 1) % CAN_STATUS_POLL_INTERVAL_LOOPS;
+    }
 
     Logger.recordOutput("Superstructure/GhostModeActive", ghostSuperstructureActive);
   }
@@ -1142,14 +1165,149 @@ public class RobotContainer {
     tuningBackendEnabled = true;
   }
 
+  /**
+   * Parses {@code loopPeriodMs} safely, accepting integral doubles like {@code "20.0"} and
+   * falling back to {@code 20 ms} with a warning on non-integral or invalid inputs.
+   */
+  public static int parseLoopPeriodMs(FluxFig config) {
+    if (config == null || !config.hasParameter("loopPeriodMs")) {
+      return 20;
+    }
+    String raw = "";
+    try {
+      raw = config.getString("loopPeriodMs").trim();
+      int parsed = Integer.parseInt(raw);
+      if (parsed >= 2 && parsed <= 1000) {
+        return parsed;
+      }
+    } catch (NumberFormatException ignored) {
+      try {
+        double asDouble = Double.parseDouble(raw);
+        if (Double.isFinite(asDouble)
+            && asDouble >= 2.0
+            && asDouble <= 1000.0
+            && Math.abs(asDouble - Math.rint(asDouble)) < 1e-9) {
+          return (int) Math.round(asDouble);
+        }
+      } catch (NumberFormatException doubleIgnored) {
+      }
+    } catch (Exception ignored) {
+    }
+    DriverStation.reportWarning(
+        "Invalid FluxFig loopPeriodMs='" + raw + "'; falling back to 20 ms.", false);
+    return 20;
+  }
+
+  private static BatteryIO createSafeBatteryIo(
+      Robot.Mode mode, String auxCanBus, VirtualBatterySim batterySim) {
+    switch (mode) {
+      case REAL -> {
+        try {
+          return new BatteryIOBfgCan(auxCanBus);
+        } catch (RuntimeException ex) {
+          DriverStation.reportError(
+              "Invalid auxCanBus='"
+                  + auxCanBus
+                  + "' ("
+                  + ex.getMessage()
+                  + "); falling back to disconnected voltage-only BatteryIO.",
+              false);
+          return createDisconnectedBatteryIo("rio");
+        }
+      }
+      case SIM -> {
+        try {
+          return new BatteryIOSim(auxCanBus, batterySim);
+        } catch (RuntimeException ex) {
+          DriverStation.reportError(
+              "Invalid auxCanBus='"
+                  + auxCanBus
+                  + "' in SIM ("
+                  + ex.getMessage()
+                  + "); falling back to disconnected voltage-only BatteryIO.",
+              false);
+          return createDisconnectedBatteryIo("rio");
+        }
+      }
+      default -> {
+        return createDisconnectedBatteryIo(auxCanBus);
+      }
+    }
+  }
+
+  private static BatteryIO createDisconnectedBatteryIo(String auxCanBus) {
+    String safeBus = (auxCanBus == null || auxCanBus.isBlank()) ? "rio" : auxCanBus.trim();
+    return new BatteryIO() {
+      @Override
+      public String getAuxCanBus() {
+        return safeBus;
+      }
+    };
+  }
+
+  private static CANBus createCanBusSafe(Robot.Mode mode, String canBusName) {
+    if (mode == Robot.Mode.REPLAY || canBusName == null || canBusName.isBlank()) {
+      return null;
+    }
+    try {
+      return new CANBus(canBusName);
+    } catch (RuntimeException | LinkageError ex) {
+      DriverStation.reportWarning(
+          "CANBus status handle unavailable for '" + canBusName + "': " + ex.getMessage(), false);
+      return null;
+    }
+  }
+
+  private void recordCanBusUtilization() {
+    if (swerveCanBus != null) {
+      try {
+        CANBus.CANBusStatus swerveStatus = swerveCanBus.getStatus();
+        double busPct =
+            Double.isFinite(swerveStatus.BusUtilization)
+                ? MathUtil.clamp(swerveStatus.BusUtilization * 100.0, 0.0, 100.0)
+                : 0.0;
+        Logger.recordOutput("Drive/CanBusUtilizationPct", busPct);
+        Logger.recordOutput("Drive/CanBusOffCount", swerveStatus.BusOffCount);
+        Logger.recordOutput("Drive/CanBusTxFullCount", swerveStatus.TxFullCount);
+      } catch (RuntimeException | LinkageError ignored) {
+      }
+    }
+    try {
+      CANStatus rioStatus = RobotController.getCANStatus();
+      double rioPct =
+          Double.isFinite(rioStatus.percentBusUtilization)
+              ? MathUtil.clamp(rioStatus.percentBusUtilization * 100.0, 0.0, 100.0)
+              : 0.0;
+      Logger.recordOutput("Drive/RioCanUtilizationPct", rioPct);
+    } catch (RuntimeException | LinkageError ignored) {
+    }
+  }
+
   private void applyLiveTunedDrivetrainParameters() {
-    double linearMps =
-        MathUtil.clamp(safeReadDouble("maxLinearSpeedMps", drive.getMaxLinearSpeedMps()), 0.25, 6.0);
-    double angularRadPerSec =
-        MathUtil.clamp(
-            safeReadDouble("maxAngularSpeedRadPerSec", drive.getMaxAngularSpeedRadPerSec()),
-            0.5,
-            12.0);
+    double rawLinear = safeReadDouble("maxLinearSpeedMps", drive.getMaxLinearSpeedMps());
+    double linearMps;
+    if (rawLinear > 0.0) {
+      linearMps =
+          MathUtil.clamp(rawLinear, Drive.MIN_LINEAR_SPEED_MPS, Drive.MAX_LINEAR_SPEED_MPS);
+    } else {
+      linearMps = drive.getMaxLinearSpeedMps();
+      DriverStation.reportWarning(
+          "Ignoring non-positive live-tuned maxLinearSpeedMps=" + rawLinear, false);
+    }
+    double rawAngular =
+        safeReadDouble("maxAngularSpeedRadPerSec", drive.getMaxAngularSpeedRadPerSec());
+    double angularRadPerSec;
+    if (rawAngular > 0.0) {
+      angularRadPerSec =
+          MathUtil.clamp(
+              rawAngular,
+              Drive.MIN_ANGULAR_SPEED_RAD_PER_SEC,
+              Drive.MAX_ANGULAR_SPEED_RAD_PER_SEC);
+    } else {
+      angularRadPerSec = drive.getMaxAngularSpeedRadPerSec();
+      DriverStation.reportWarning(
+          "Ignoring non-positive live-tuned maxAngularSpeedRadPerSec=" + rawAngular, false);
+    }
     drive.setRuntimeSpeedLimits(linearMps, angularRadPerSec);
     if (fluxFig.hasParameter("joystickSensitivity")) {
       joystickSensitivity.setMaxScale(

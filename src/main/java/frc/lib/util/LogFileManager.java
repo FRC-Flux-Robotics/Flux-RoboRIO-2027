@@ -12,7 +12,9 @@ import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * OS-agnostic AdvantageKit & CTRE log storage manager (`/U/logs` -> operating directory `logs`),
@@ -23,10 +25,13 @@ import java.util.List;
 public final class LogFileManager {
   public static final long MAX_EXTERNAL_STORAGE_BYTES = 500L * 1024 * 1024; // 500 MB (/U/logs)
   public static final long MAX_INTERNAL_STORAGE_BYTES = 120L * 1024 * 1024; // 120 MB (internal)
+  public static final double PERIODIC_PRUNE_INTERVAL_SEC = 60.0;
+  private static final long MIN_VALID_RTC_EPOCH_MS = 1_735_689_600_000L; // 2025-01-01T00:00:00Z
   private static final String WRITE_PROBE_PREFIX = ".flux-rw-probe";
   private static final Path DEFAULT_USB_MOUNT = Path.of("/U");
   private static final Path DEFAULT_ROOT_PATH = Path.of("/");
   private static final Path PROC_MOUNTS = Path.of("/proc/mounts");
+  private static double lastPeriodicPruneSec = Double.NEGATIVE_INFINITY;
 
   private LogFileManager() {}
 
@@ -368,12 +373,119 @@ public final class LogFileManager {
    * prunes empty subdirectories left behind.
    */
   public static void cleanOldLogs(File logDir, long maxBytes) {
+    cleanOldLogs(logDir, maxBytes, null);
+  }
+
+  /**
+   * Snapshots normalized path keys of pre-existing `.wpilog` / `.hoot` files in {@code logDir}
+   * before {@code WPILOGWriter} opens the current boot's log so live session logs stay identifiable
+   * even when the roboRIO RTC is stuck at 1970.
+   */
+  public static Set<String> snapshotExistingLogNames(File logDir) {
+    if (logDir == null || !logDir.isDirectory()) {
+      return Set.of();
+    }
+    List<File> existing = new ArrayList<>();
+    collectLogFiles(logDir, existing);
+    if (existing.isEmpty()) {
+      return Set.of();
+    }
+    Set<String> keys = new HashSet<>(existing.size());
+    for (File f : existing) {
+      keys.add(pathKey(f));
+    }
+    return Set.copyOf(keys);
+  }
+
+  /**
+   * Recursively deletes oldest `.wpilog` and `.hoot` files until total size <= maxBytes while
+   * never deleting {@code activeLogFile}, then prunes empty subdirectories left behind.
+   */
+  public static void cleanOldLogs(File logDir, long maxBytes, File activeLogFile) {
+    if (logDir == null || !logDir.exists()) {
+      return;
+    }
+    List<File> logFiles = new ArrayList<>();
+    collectLogFiles(logDir, logFiles);
+    pruneCollectedLogs(logDir, logFiles, maxBytes, normalizePath(activeLogFile), Set.of());
+  }
+
+  /**
+   * Throttled periodic retention sweep (max once per {@link #PERIODIC_PRUNE_INTERVAL_SEC}) for
+   * long disabled sessions while protecting {@code activeLogFile}.
+   */
+  public static boolean pruneIfNeeded(
+      File logDir, long maxBytes, File activeLogFile, double nowSec) {
+    if (logDir == null || !Double.isFinite(nowSec)) {
+      return false;
+    }
+    if (Double.isFinite(lastPeriodicPruneSec)
+        && nowSec >= lastPeriodicPruneSec
+        && (nowSec - lastPeriodicPruneSec) < PERIODIC_PRUNE_INTERVAL_SEC) {
+      return false;
+    }
+    lastPeriodicPruneSec = nowSec;
+    cleanOldLogs(logDir, maxBytes, activeLogFile);
+    return true;
+  }
+
+  /**
+   * Throttled periodic retention sweep that checks the 60 s cooldown BEFORE scanning {@code
+   * logDir}, then scans once and protects any post-boot `.wpilog` outside {@code preBootLogNames}
+   * regardless of 1970 RTC timestamps.
+   */
+  public static boolean pruneIfNeeded(
+      File logDir, long maxBytes, Set<String> preBootLogNames, double nowSec) {
+    if (logDir == null || !Double.isFinite(nowSec)) {
+      return false;
+    }
+    if (Double.isFinite(lastPeriodicPruneSec)
+        && nowSec >= lastPeriodicPruneSec
+        && (nowSec - lastPeriodicPruneSec) < PERIODIC_PRUNE_INTERVAL_SEC) {
+      return false;
+    }
+    lastPeriodicPruneSec = nowSec;
+    if (!logDir.exists()) {
+      return false;
+    }
     List<File> logFiles = new ArrayList<>();
     collectLogFiles(logDir, logFiles);
     if (logFiles.isEmpty()) {
-      return;
+      return true;
     }
 
+    Set<String> preBoot = (preBootLogNames != null) ? preBootLogNames : Set.of();
+    Set<String> protectedKeys = new HashSet<>();
+    for (File f : logFiles) {
+      if (f.getName().endsWith(".wpilog")) {
+        String key = pathKey(f);
+        if (!preBoot.contains(key)) {
+          protectedKeys.add(key);
+        }
+      }
+    }
+    if (protectedKeys.isEmpty()) {
+      if (System.currentTimeMillis() < MIN_VALID_RTC_EPOCH_MS) {
+        return false;
+      }
+      File newest = findNewestWpilogInList(logFiles);
+      if (newest != null) {
+        protectedKeys.add(pathKey(newest));
+      }
+    }
+    pruneCollectedLogs(logDir, logFiles, maxBytes, null, protectedKeys);
+    return true;
+  }
+
+  private static void pruneCollectedLogs(
+      File logDir,
+      List<File> logFiles,
+      long maxBytes,
+      Path activePath,
+      Set<String> protectedKeys) {
+    if (logFiles.isEmpty()) {
+      return;
+    }
     logFiles.sort(Comparator.comparingLong(File::lastModified));
     long totalSize = 0;
     for (File f : logFiles) {
@@ -383,6 +495,13 @@ public final class LogFileManager {
     int i = 0;
     while (totalSize > maxBytes && i < logFiles.size()) {
       File target = logFiles.get(i);
+      if ((activePath != null && isSameLogFile(target, activePath))
+          || (protectedKeys != null
+              && !protectedKeys.isEmpty()
+              && protectedKeys.contains(pathKey(target)))) {
+        i++;
+        continue;
+      }
       long fileSize = target.length();
       if (target.delete()) {
         totalSize -= fileSize;
@@ -390,6 +509,92 @@ public final class LogFileManager {
       i++;
     }
     pruneEmptySubdirectories(logDir, true);
+  }
+
+  private static File findNewestWpilogInList(List<File> logFiles) {
+    File newest = null;
+    long newestTime = Long.MIN_VALUE;
+    for (File f : logFiles) {
+      if (!f.getName().endsWith(".wpilog")) {
+        continue;
+      }
+      long mod = f.lastModified();
+      if (newest == null || mod >= newestTime) {
+        newest = f;
+        newestTime = mod;
+      }
+    }
+    return newest;
+  }
+
+  private static String pathKey(File file) {
+    Path normalized = normalizePath(file);
+    return normalized != null ? normalized.toString() : file.getAbsolutePath();
+  }
+
+  /** Resets the throttled periodic prune timer (intended strictly for deterministic unit tests). */
+  public static void resetPruneTimerForTest() {
+    lastPeriodicPruneSec = Double.NEGATIVE_INFINITY;
+  }
+
+  /** Returns the active retention cap (500 MB on mounted USB `/U`, else 120 MB internal flash). */
+  public static long resolveRetentionCapBytes(File logDir) {
+    if (logDir == null) {
+      return MAX_INTERNAL_STORAGE_BYTES;
+    }
+    Path normalized = logDir.toPath().toAbsolutePath().normalize();
+    if (normalized.startsWith(DEFAULT_USB_MOUNT)
+        && isMountedWritableDirectory(DEFAULT_USB_MOUNT, DEFAULT_ROOT_PATH, PROC_MOUNTS)) {
+      return MAX_EXTERNAL_STORAGE_BYTES;
+    }
+    return MAX_INTERNAL_STORAGE_BYTES;
+  }
+
+  /** Returns the newest `.wpilog` file in {@code logDir}, or {@code null} if none exist. */
+  public static File findNewestWpilog(File logDir) {
+    if (logDir == null || !logDir.isDirectory()) {
+      return null;
+    }
+    List<File> logFiles = new ArrayList<>();
+    collectLogFiles(logDir, logFiles);
+    File newest = null;
+    long newestTime = Long.MIN_VALUE;
+    for (File f : logFiles) {
+      if (!f.getName().endsWith(".wpilog")) {
+        continue;
+      }
+      long mod = f.lastModified();
+      if (newest == null || mod >= newestTime) {
+        newest = f;
+        newestTime = mod;
+      }
+    }
+    return newest;
+  }
+
+  private static Path normalizePath(File file) {
+    if (file == null) {
+      return null;
+    }
+    try {
+      return file.toPath().toRealPath();
+    } catch (IOException ignored) {
+      return file.toPath().toAbsolutePath().normalize();
+    }
+  }
+
+  private static boolean isSameLogFile(File candidate, Path activeNormalized) {
+    Path candidatePath = normalizePath(candidate);
+    if (candidatePath != null && candidatePath.equals(activeNormalized)) {
+      return true;
+    }
+    try {
+      return Files.exists(candidate.toPath())
+          && Files.exists(activeNormalized)
+          && Files.isSameFile(candidate.toPath(), activeNormalized);
+    } catch (IOException ignored) {
+      return false;
+    }
   }
 
   private static void collectLogFiles(File dir, List<File> out) {

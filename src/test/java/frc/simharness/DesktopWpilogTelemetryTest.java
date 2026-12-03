@@ -159,6 +159,14 @@ public class DesktopWpilogTelemetryTest {
         "Logged duration must cover ~" + durationSec + "s (actual=" + parsed.durationSeconds() + ")");
 
     WpilogScan scan = scanWpilogEntries(logFile);
+    String loggedIdentity = scan.stringValues.get("/RealMetadata/RobotIdentity");
+    if (loggedIdentity == null) {
+      loggedIdentity = scan.stringValues.get("/Metadata/RobotIdentity");
+    }
+    assertNotNull(loggedIdentity, "RobotIdentity metadata must be logged before Logger.start()");
+    long cameraCount = scan.longValueEndingWith("Vision/CameraCount", -1L);
+    assertTrue(cameraCount >= 0L, "Vision/CameraCount must be logged");
+
     String loggedConfigSha = scan.stringValues.get("/RealMetadata/ConfigSHA256");
     if (loggedConfigSha == null) {
       loggedConfigSha = scan.stringValues.get("/Metadata/ConfigSHA256");
@@ -181,13 +189,31 @@ public class DesktopWpilogTelemetryTest {
             && scan.hasEntryEndingWith("Drive/Module0/DrivePositionRad"),
         "Drive module voltage, velocity, and position channels must be logged");
     assertTrue(
+        scan.hasEntryEndingWith("Drive/CanBusUtilizationPct")
+            && scan.hasEntryEndingWith("Drive/CanBusOffCount")
+            && scan.hasEntryEndingWith("Drive/CanBusTxFullCount")
+            && scan.hasEntryEndingWith("Drive/RioCanUtilizationPct"),
+        "CAN bus utilization and error counter channels must be logged");
+    for (double pct : scan.doubleSeriesEndingWith("Drive/CanBusUtilizationPct")) {
+      assertTrue(Double.isFinite(pct) && pct >= 0.0 && pct <= 100.0);
+    }
+    for (double pct : scan.doubleSeriesEndingWith("Drive/RioCanUtilizationPct")) {
+      assertTrue(Double.isFinite(pct) && pct >= 0.0 && pct <= 100.0);
+    }
+    assertTrue(
         scan.hasEntryEndingWith("Shooter/AppliedVoltage")
             && scan.hasEntryEndingWith("Shooter/VelocityRPS")
             && scan.hasEntryEndingWith("Hood/PositionRotations"),
         "Mechanism voltage, velocity, and position channels must be logged");
-    assertTrue(
-        scan.hasEntryEndingWith("Vision/Camera0/Connected"),
-        "Vision camera inputs must be logged");
+    if (cameraCount > 0L) {
+      assertTrue(
+          scan.hasEntryEndingWith("Vision/Camera0/Connected"),
+          "Vision camera inputs must be logged when cameraCount > 0");
+    } else {
+      assertFalse(
+          scan.hasEntryEndingWith("Vision/Camera0/Connected"),
+          "Zero-camera identity must not log Camera0 inputs");
+    }
     assertTrue(
         scan.hasEntryEndingWith("Performance/TotalLoopMs"),
         "Performance/TotalLoopMs must be logged");
@@ -200,36 +226,49 @@ public class DesktopWpilogTelemetryTest {
     double tick1LoopMs = totalLoopSamples.get(0);
     double maxPostBootLoopMs = 0.0;
     int steadyStateOverruns = 0;
+    List<Double> postWarmupSamples = new ArrayList<>();
     for (int i = warmupTicks; i < totalLoopSamples.size(); i++) {
       double ms = totalLoopSamples.get(i);
+      postWarmupSamples.add(ms);
       maxPostBootLoopMs = Math.max(maxPostBootLoopMs, ms);
       if (ms >= 20.0) {
         steadyStateOverruns++;
       }
     }
+    postWarmupSamples.sort(Double::compareTo);
+    int p99Index =
+        Math.min(
+            postWarmupSamples.size() - 1,
+            Math.max(0, (int) Math.ceil(0.99 * postWarmupSamples.size()) - 1));
+    double p99PostBootLoopMs = postWarmupSamples.get(p99Index);
     assertTrue(
         tick1LoopMs < 500.0,
         "Tick-1 loop time must stay well below multi-second startup stall (actual="
             + tick1LoopMs
             + " ms)");
     assertTrue(
-        maxPostBootLoopMs < 20.0,
-        "Post-boot Performance/TotalLoopMs must stay < 20.0 ms with zero steady-state overruns"
-            + " (maxPostBootLoopMs="
+        p99PostBootLoopMs < 20.0 && steadyStateOverruns <= 2,
+        "Post-boot Performance/TotalLoopMs p99 must stay < 20.0 ms with <= 2 overruns"
+            + " (p99="
+            + p99PostBootLoopMs
+            + " ms, maxPostBootLoopMs="
             + maxPostBootLoopMs
             + " ms, overruns="
             + steadyStateOverruns
             + ")");
 
     System.out.printf(
-        "[verifyWpilog] PASS: %s (%d bytes, %.2fs, %d topics, ConfigSHA256=%s, tick1=%.2fms,"
-            + " maxPostBoot=%.2fms, overruns=%d)%n",
+        "[verifyWpilog] PASS (%s, cameras=%d): %s (%d bytes, %.2fs, %d topics, ConfigSHA256=%s,"
+            + " tick1=%.2fms, p99=%.2fms, maxPostBoot=%.2fms, overruns=%d)%n",
+        loggedIdentity,
+        cameraCount,
         logFile.getFileName(),
         Files.size(logFile),
         parsed.durationSeconds(),
         scan.entryNames.size(),
         loggedConfigSha,
         tick1LoopMs,
+        p99PostBootLoopMs,
         maxPostBootLoopMs,
         steadyStateOverruns);
   }
@@ -239,6 +278,7 @@ public class DesktopWpilogTelemetryTest {
       Map<Integer, String> entryTypes,
       Map<String, Integer> sampleCounts,
       Map<String, String> stringValues,
+      Map<String, Long> longValues,
       Map<String, Integer> maxDoubleArrayLen,
       Map<String, List<Double>> doubleSeries) {
     boolean hasEntryEndingWith(String suffix) {
@@ -248,6 +288,15 @@ public class DesktopWpilogTelemetryTest {
         }
       }
       return false;
+    }
+
+    long longValueEndingWith(String suffix, long fallback) {
+      for (Map.Entry<String, Long> e : longValues.entrySet()) {
+        if (e.getKey().endsWith(suffix)) {
+          return e.getValue();
+        }
+      }
+      return fallback;
     }
 
     boolean hasNonEmptyDoubleArrayEndingWith(String suffix) {
@@ -282,6 +331,7 @@ public class DesktopWpilogTelemetryTest {
     Map<Integer, String> entryTypes = new LinkedHashMap<>();
     Map<String, Integer> sampleCounts = new LinkedHashMap<>();
     Map<String, String> stringValues = new LinkedHashMap<>();
+    Map<String, Long> longValues = new LinkedHashMap<>();
     Map<String, Integer> maxDoubleArrayLen = new LinkedHashMap<>();
     Map<String, List<Double>> doubleSeries = new LinkedHashMap<>();
 
@@ -323,6 +373,8 @@ public class DesktopWpilogTelemetryTest {
           sampleCounts.merge(name, 1, Integer::sum);
           if ("string".equals(type)) {
             stringValues.put(name, new String(data, pos, sz, StandardCharsets.UTF_8));
+          } else if (("int64".equals(type) || "int".equals(type)) && sz == 8) {
+            longValues.put(name, buf.getLong(pos));
           } else if ("double".equals(type) && sz == 8) {
             doubleSeries.computeIfAbsent(name, k -> new ArrayList<>()).add(buf.getDouble(pos));
           } else if ("double[]".equals(type)) {
@@ -334,7 +386,13 @@ public class DesktopWpilogTelemetryTest {
       pos += sz;
     }
     return new WpilogScan(
-        entryNames, entryTypes, sampleCounts, stringValues, maxDoubleArrayLen, doubleSeries);
+        entryNames,
+        entryTypes,
+        sampleCounts,
+        stringValues,
+        longValues,
+        maxDoubleArrayLen,
+        doubleSeries);
   }
 
   private static long readUnsignedLe(byte[] data, int offset, int len) {

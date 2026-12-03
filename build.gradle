@@ -384,6 +384,10 @@ tasks.register('verifyWpilog', Test) {
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
     systemProperty 'flux.wpilogDurationSec', (project.findProperty('durationSec') ?: '30')
+    def requestedIdentity = System.getProperty('flux.robotIdentity') ?: project.findProperty('robotIdentity')
+    if (requestedIdentity != null && !requestedIdentity.toString().isBlank()) {
+        systemProperty 'flux.robotIdentity', requestedIdentity.toString().trim()
+    }
     filter {
         includeTestsMatching "frc.simharness.DesktopWpilogTelemetryTest.*"
     }
@@ -404,6 +408,14 @@ tasks.register('verifyReplay', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
+    def requestedReplayFixture = System.getProperty('flux.replayFixture') ?: project.findProperty('replayFixture')
+    if (requestedReplayFixture != null && !requestedReplayFixture.toString().isBlank()) {
+        systemProperty 'flux.replayFixture', requestedReplayFixture.toString().trim()
+    }
+    def requestedIdentity = System.getProperty('flux.robotIdentity') ?: project.findProperty('robotIdentity')
+    if (requestedIdentity != null && !requestedIdentity.toString().isBlank()) {
+        systemProperty 'flux.robotIdentity', requestedIdentity.toString().trim()
+    }
     filter {
         includeTestsMatching "frc.simharness.DesktopReplayVerificationTest.*"
     }

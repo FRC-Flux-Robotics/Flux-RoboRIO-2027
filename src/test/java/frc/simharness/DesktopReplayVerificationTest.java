@@ -72,6 +72,10 @@ public class DesktopReplayVerificationTest {
     if (libPath != null && !libPath.isBlank()) {
       cmd.add("-Djava.library.path=" + libPath);
     }
+    String robotIdentity = System.getProperty("flux.robotIdentity");
+    if (robotIdentity != null && !robotIdentity.isBlank()) {
+      cmd.add("-Dflux.robotIdentity=" + robotIdentity.trim());
+    }
     cmd.add("-cp");
     cmd.add(System.getProperty("java.class.path"));
     cmd.add(DesktopReplayVerificationTest.class.getName());

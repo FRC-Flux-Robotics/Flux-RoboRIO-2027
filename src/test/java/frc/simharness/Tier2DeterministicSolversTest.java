@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.ctre.phoenix6.StatusCode;
 import edu.wpi.first.hal.AllianceStationID;
 import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
@@ -97,10 +98,12 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.photonvision.EstimatedRobotPose;
@@ -3488,6 +3491,67 @@ public class Tier2DeterministicSolversTest {
       driverSim.setAButton(false);
       driverSim.setRightTriggerAxis(0.0);
       driverSim.notifyNewData();
+
+      // RC-15: 0-camera CHASSIS_3 hides blind vision/PathPlanner autos while keeping safe default & pit checks.
+      edu.wpi.first.wpilibj.smartdashboard.SmartDashboard.updateValues();
+      NetworkTableInstance.getDefault().flushLocal();
+      try (var optionsSub =
+              NetworkTableInstance.getDefault()
+                  .getStringArrayTopic("/SmartDashboard/Auto/Chooser/options")
+                  .subscribe(new String[0]);
+          StringPublisher selectedPub =
+              NetworkTableInstance.getDefault()
+                  .getStringTopic("/SmartDashboard/Auto/Chooser/selected")
+                  .publish()) {
+        List<String> options = Arrays.asList(optionsSub.get());
+        assertTrue(
+            options.contains(RobotContainer.SAFE_DEFAULT_AUTO_NAME),
+            "Safe default auto must always remain registered");
+        assertTrue(
+            options.contains("Pit System Check (20s)"),
+            "Pit System Check must remain registered on CHASSIS_3");
+        assertTrue(
+            options.contains("Wheel Radius Characterization (Spin)"),
+            "Wheel Radius Characterization must remain registered on CHASSIS_3");
+        assertTrue(
+            options.contains("SysId Translation Dynamic Fwd"),
+            "SysId routines must remain registered on CHASSIS_3");
+        assertTrue(
+            options.contains("15-Min Floor Blitz"),
+            "15-Min Floor Blitz must remain registered on CHASSIS_3");
+        assertFalse(
+            options.contains("Hub to Depot PathPlanner Path"),
+            "Blind PathPlanner autos must stay hidden on 0-camera CHASSIS_3: " + options);
+        assertFalse(
+            options.contains("Hub DriveToPose (2.5m, 4.1m)"),
+            "Blind Hub DriveToPose must stay hidden on 0-camera CHASSIS_3: " + options);
+        assertFalse(
+            options.contains("Shop 5x3 Shuttle Path"),
+            "Blind Shop 5x3 Shuttle Path must stay hidden on 0-camera CHASSIS_3: " + options);
+        assertFalse(
+            options.contains("Pre-Kickoff 2-Piece Template"),
+            "Blind Pre-Kickoff template must stay hidden on 0-camera CHASSIS_3: " + options);
+        assertTrue(
+            options.stream()
+                .noneMatch(
+                    opt ->
+                        opt.contains("Square")
+                            || opt.contains("Intake & Score")
+                            || opt.contains("3-Volley")),
+            "StudentAutoRoutines vision/shooter autos must stay hidden on 0-camera CHASSIS_3: "
+                + options);
+
+        selectedPub.set("Hub to Depot PathPlanner Path");
+        NetworkTableInstance.getDefault().flushLocal();
+        edu.wpi.first.wpilibj.smartdashboard.SmartDashboard.updateValues();
+        chassis3.getAutoChooser().periodic();
+        assertEquals(
+            RobotContainer.SAFE_DEFAULT_AUTO_NAME,
+            chassis3.getAutonomousCommand().getName(),
+            "Selecting a hidden auto on CHASSIS_3 must fall back to Safe Default");
+        selectedPub.set(RobotContainer.SAFE_DEFAULT_AUTO_NAME);
+        NetworkTableInstance.getDefault().flushLocal();
+      }
     } finally {
       DriverStationSim.setEnabled(false);
       DriverStationSim.notifyNewData();
@@ -4269,6 +4333,619 @@ public class Tier2DeterministicSolversTest {
         System.setProperty("flux.simWriteWpilog", prevWriteWpilog);
       }
       deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testDisableSendsDriveZero() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-rc24-disable-stop-");
+    Path stateFile = tmpDir.resolve("flux-robot-state");
+    String prevLogDir = System.getProperty("flux.logDir");
+    String prevWriteWpilog = System.getProperty("flux.simWriteWpilog");
+    String prevIdentity = System.getProperty("flux.robotIdentity");
+    System.setProperty("flux.logDir", tmpDir.resolve("logs").toString());
+    System.setProperty("flux.simWriteWpilog", "false");
+    System.setProperty("flux.robotIdentity", "CHASSIS_3");
+    CommandScheduler.getInstance().cancelAll();
+    CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+
+    XboxControllerSim driverSim = new XboxControllerSim(0);
+    try (Robot robot = new Robot(stateFile)) {
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      robot.robotInit();
+
+      driverSim.setLeftY(-0.8);
+      driverSim.setLeftX(-0.5);
+      driverSim.setRightX(-0.3);
+      driverSim.setLeftTriggerAxis(0.0);
+      driverSim.notifyNewData();
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      robot.teleopInit();
+
+      Drive drive = robot.getRobotContainer().getDrive();
+      for (int i = 0; i < 10; i++) {
+        robot.robotPeriodic();
+      }
+      assertTrue(
+          Math.abs(drive.getLastCommandedSpeeds().vxMetersPerSecond) > 1.0,
+          "Teleop stick input must drive forward before Disable (vx="
+              + drive.getLastCommandedSpeeds().vxMetersPerSecond
+              + ")");
+      assertTrue(
+          Math.abs(drive.getAverageDriveAppliedVolts()) > 0.5,
+          "Drive motors must be powered before Disable");
+      Rotation2d preDisableAngle0 = drive.getModuleAngle(0);
+      assertTrue(
+          Math.abs(MathUtil.inputModulus(preDisableAngle0.getDegrees(), -180.0, 180.0)) > 5.0,
+          "Expected non-zero steer angle before Disable (got "
+              + preDisableAngle0.getDegrees()
+              + " deg)");
+
+      // Disable while stick is still held forward: disabledInit() must immediately cut outputs
+      // without snapping steer modules back to 0 deg.
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      robot.disabledInit();
+      assertEquals(0.0, drive.getLastCommandedSpeeds().vxMetersPerSecond, 1e-6);
+      assertEquals(0.0, drive.getLastCommandedSpeeds().vyMetersPerSecond, 1e-6);
+      assertEquals(0.0, drive.getLastCommandedSpeeds().omegaRadiansPerSecond, 1e-6);
+
+      driverSim.setLeftY(0.0);
+      driverSim.setLeftX(0.0);
+      driverSim.setRightX(0.0);
+      driverSim.notifyNewData();
+      for (int i = 0; i < 10; i++) {
+        robot.robotPeriodic();
+      }
+      assertEquals(0.0, drive.getLastCommandedSpeeds().vxMetersPerSecond, 1e-6);
+      assertTrue(
+          Math.abs(drive.getAverageDriveAppliedVolts()) < 0.20,
+          "Drive applied volts must stay near 0 V while Disabled");
+      assertTrue(
+          Math.abs(drive.getModuleAngle(0).minus(preDisableAngle0).getDegrees()) < 1.0,
+          "Disable must preserve pre-disable steer angle rather than snapping to 0 deg (before="
+              + preDisableAngle0.getDegrees()
+              + ", after="
+              + drive.getModuleAngle(0).getDegrees()
+              + ")");
+
+      // Re-enabling with centered stick must not stay latched to pre-disable demand.
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      robot.teleopInit();
+      for (int i = 0; i < 5; i++) {
+        robot.robotPeriodic();
+      }
+      assertEquals(0.0, drive.getLastCommandedSpeeds().vxMetersPerSecond, 1e-6);
+      assertEquals(0.0, drive.getLastCommandedSpeeds().omegaRadiansPerSecond, 1e-6);
+
+      // Direct cancel of DriveCommands.joystickDrive(...) must invoke drive.stopOutputs() via
+      // finallyDo.
+      Command directJoy =
+          DriveCommands.joystickDrive(
+              drive,
+              robot.getRobotContainer().getJoystickSensitivity(),
+              robot.getRobotContainer().getRotationSensitivity(),
+              () -> 0.85,
+              () -> 0.25,
+              () -> 0.40,
+              () -> false);
+      CommandScheduler.getInstance().schedule(directJoy);
+      for (int i = 0; i < 5; i++) {
+        CommandScheduler.getInstance().run();
+      }
+      assertTrue(Math.abs(drive.getLastCommandedSpeeds().vxMetersPerSecond) > 1.0);
+      directJoy.cancel();
+      CommandScheduler.getInstance().run();
+      assertEquals(0.0, drive.getLastCommandedSpeeds().vxMetersPerSecond, 1e-6);
+      assertEquals(0.0, drive.getLastCommandedSpeeds().vyMetersPerSecond, 1e-6);
+      assertEquals(0.0, drive.getLastCommandedSpeeds().omegaRadiansPerSecond, 1e-6);
+
+      // Verify ModuleIO spy sees stop() on cancel with zero post-stop setTurnPosition(0 deg) snap.
+      FluxFig spyFig = new FluxFig(Paths.get("src/main/deploy/configs"));
+      SwerveConfig spyCfg = SwerveConfig.fromFluxFig(spyFig, "CHASSIS_3");
+      int[] stopCalls = new int[4];
+      int[] turnCmdsAfterStop = new int[4];
+      boolean[] stopped = new boolean[4];
+      ModuleIO[] spyModules = new ModuleIO[4];
+      for (int i = 0; i < 4; i++) {
+        final int idx = i;
+        spyModules[i] =
+            new ModuleIOSim(spyCfg) {
+              @Override
+              public void setTurnPosition(Rotation2d angle) {
+                if (stopped[idx]) {
+                  turnCmdsAfterStop[idx]++;
+                }
+                super.setTurnPosition(angle);
+              }
+
+              @Override
+              public void stop() {
+                stopped[idx] = true;
+                stopCalls[idx]++;
+                super.stop();
+              }
+            };
+      }
+      Drive spyDrive = new Drive(spyCfg, new GyroIO() {}, spyModules);
+      Command spyJoy =
+          DriveCommands.joystickDrive(
+              spyDrive,
+              robot.getRobotContainer().getJoystickSensitivity(),
+              robot.getRobotContainer().getRotationSensitivity(),
+              () -> 0.0,
+              () -> 0.85,
+              () -> 0.0,
+              () -> false);
+      CommandScheduler.getInstance().schedule(spyJoy);
+      for (int i = 0; i < 6; i++) {
+        CommandScheduler.getInstance().run();
+      }
+      Rotation2d preCancelSpyAngle = spyDrive.getModuleAngle(0);
+      assertTrue(
+          Math.abs(MathUtil.inputModulus(preCancelSpyAngle.getDegrees(), -180.0, 180.0)) > 30.0,
+          "Pure lateral strafe should turn steer angle well away from 0 deg");
+      spyJoy.cancel();
+      CommandScheduler.getInstance().run();
+      for (int i = 0; i < 4; i++) {
+        assertEquals(1, stopCalls[i], "joystickDrive cancel must call ModuleIO.stop() on corner " + i);
+        assertEquals(
+            0,
+            turnCmdsAfterStop[i],
+            "stopOutputs must not command steer turn setpoint after stop() on corner " + i);
+      }
+      assertTrue(
+          Math.abs(spyDrive.getModuleAngle(0).minus(preCancelSpyAngle).getDegrees()) < 1.0,
+          "Cancel must not snap steer angle back to 0 deg");
+    } finally {
+      driverSim.setLeftY(0.0);
+      driverSim.setLeftX(0.0);
+      driverSim.setRightX(0.0);
+      driverSim.notifyNewData();
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      if (prevLogDir == null) {
+        System.clearProperty("flux.logDir");
+      } else {
+        System.setProperty("flux.logDir", prevLogDir);
+      }
+      if (prevWriteWpilog == null) {
+        System.clearProperty("flux.simWriteWpilog");
+      } else {
+        System.setProperty("flux.simWriteWpilog", prevWriteWpilog);
+      }
+      if (prevIdentity == null) {
+        System.clearProperty("flux.robotIdentity");
+      } else {
+        System.setProperty("flux.robotIdentity", prevIdentity);
+      }
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testBootSpeedCapsClampedToLiveTuningBounds() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-rc20-boot-speed-clamp-");
+    try {
+      Path highCfgDir = tmpDir.resolve("high");
+      Files.createDirectories(highCfgDir);
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(src, highCfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      Path highParams = highCfgDir.resolve("parameters.csv");
+      String paramsText = Files.readString(highParams);
+      paramsText =
+          paramsText
+              .replace("maxLinearSpeedMps,4.5,", "maxLinearSpeedMps,35.0,")
+              .replace("maxAngularSpeedRadPerSec,4.71,", "maxAngularSpeedRadPerSec,50.0,");
+      Files.writeString(highParams, paramsText);
+
+      FluxFig highFig = new FluxFig(highCfgDir);
+      SwerveConfig highCfg = SwerveConfig.fromFluxFig(highFig, "CHASSIS_3");
+      Drive highDrive =
+          new Drive(
+              highCfg,
+              new GyroIO() {},
+              new ModuleIOSim(highCfg),
+              new ModuleIOSim(highCfg),
+              new ModuleIOSim(highCfg),
+              new ModuleIOSim(highCfg));
+      assertEquals(Drive.MAX_LINEAR_SPEED_MPS, highDrive.getMaxLinearSpeedMps(), 1e-6);
+      assertEquals(
+          Drive.MAX_ANGULAR_SPEED_RAD_PER_SEC, highDrive.getMaxAngularSpeedRadPerSec(), 1e-6);
+      highDrive.runVelocity(new ChassisSpeeds(25.0, 0.0, 30.0));
+      assertTrue(
+          Math.abs(highDrive.getLastCommandedSpeeds().omegaRadiansPerSecond)
+              <= Drive.MAX_ANGULAR_SPEED_RAD_PER_SEC + 1e-6);
+
+      // Lower bound clamping [0.25 m/s, 0.5 rad/s]
+      Path lowCfgDir = tmpDir.resolve("low");
+      Files.createDirectories(lowCfgDir);
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(src, lowCfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      Path lowParams = lowCfgDir.resolve("parameters.csv");
+      String lowText =
+          Files.readString(lowParams)
+              .replace("maxLinearSpeedMps,4.5,", "maxLinearSpeedMps,0.05,")
+              .replace("maxAngularSpeedRadPerSec,4.71,", "maxAngularSpeedRadPerSec,0.1,");
+      Files.writeString(lowParams, lowText);
+      SwerveConfig lowCfg = SwerveConfig.fromFluxFig(new FluxFig(lowCfgDir), "CHASSIS_3");
+      Drive lowDrive =
+          new Drive(
+              lowCfg,
+              new GyroIO() {},
+              new ModuleIOSim(lowCfg),
+              new ModuleIOSim(lowCfg),
+              new ModuleIOSim(lowCfg),
+              new ModuleIOSim(lowCfg));
+      assertEquals(Drive.MIN_LINEAR_SPEED_MPS, lowDrive.getMaxLinearSpeedMps(), 1e-6);
+      assertEquals(
+          Drive.MIN_ANGULAR_SPEED_RAD_PER_SEC, lowDrive.getMaxAngularSpeedRadPerSec(), 1e-6);
+
+      // Hard safety cap: > 60A stator limit must still throw IllegalArgumentException.
+      Path unsafeCfgDir = tmpDir.resolve("unsafe-current");
+      Files.createDirectories(unsafeCfgDir);
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(
+              src, unsafeCfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      Path unsafeParams = unsafeCfgDir.resolve("parameters.csv");
+      String unsafeText =
+          Files.readString(unsafeParams)
+              .replace("driveStatorLimitAmps,60.0,", "driveStatorLimitAmps,65.0,");
+      Files.writeString(unsafeParams, unsafeText);
+      FluxFig unsafeFig = new FluxFig(unsafeCfgDir);
+      assertThrows(
+          IllegalArgumentException.class, () -> SwerveConfig.fromFluxFig(unsafeFig, "CHASSIS_3"));
+    } finally {
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testBootSurvivesValidatorAcceptedValues() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-rc22-boot-survival-");
+    RobotContainer container = null;
+    try {
+      Path cfgDir = tmpDir.resolve("configs");
+      Files.createDirectories(cfgDir);
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(src, cfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      Path paramsPath = cfgDir.resolve("parameters.csv");
+      String csv = Files.readString(paramsPath);
+      csv =
+          csv.replace(
+                  "loopPeriodMs,20,20,20,20,20,,20,20",
+                  "loopPeriodMs,20.0,20.0,20.0,20.0,20.0,,20.0,20.0")
+              .replace(
+                  "auxCanBus,rio,can_s4,rio,can_s4,rio,,rio,rio",
+                  "auxCanBus,rio,can_s4,rio,can_s4,rio,,rio,Drivetrain")
+              .replace(
+                  "shopLengthMeters,5.0,5.0,5.0,5.0,5.0,,5.0,5.0",
+                  "shopLengthMeters,0.5,5.0,5.0,5.0,5.0,,5.0,0.5")
+              .replace(
+                  "shopWidthMeters,3.0,3.0,3.0,3.0,3.0,,3.0,3.0",
+                  "shopWidthMeters,0.8,3.0,3.0,3.0,3.0,,3.0,0.8");
+      Files.writeString(paramsPath, csv);
+
+      container = new RobotContainer(RobotIdentity.CHASSIS_3, cfgDir, true);
+      assertEquals(5.0, FieldPositions.getShopMaxX() - FieldPositions.getShopMinX(), 1e-6);
+      assertEquals(3.0, FieldPositions.getShopMaxY() - FieldPositions.getShopMinY(), 1e-6);
+      assertEquals(0.020, container.getDrive().getLoopPeriodSeconds(), 1e-6);
+      assertEquals("rio", container.getBatteryIo().getAuxCanBus());
+
+      // Run > 25 periodicUpdate() loops to cover multiple 0.5s CAN status polling cycles cleanly.
+      for (int i = 0; i < 30; i++) {
+        container.periodicUpdate();
+      }
+      container.close();
+      container = null;
+
+      // Single-axis shop fallback tests: invalid shopLengthMeters alone and invalid shopWidthMeters
+      // alone must each fall back independently.
+      Path shopLenOnlyDir = tmpDir.resolve("shop-len-only");
+      Files.createDirectories(shopLenOnlyDir);
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(
+              src, shopLenOnlyDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      Path shopLenParams = shopLenOnlyDir.resolve("parameters.csv");
+      Files.writeString(
+          shopLenParams,
+          Files.readString(shopLenParams)
+              .replace(
+                  "shopLengthMeters,5.0,5.0,5.0,5.0,5.0,,5.0,5.0",
+                  "shopLengthMeters,0.5,5.0,5.0,5.0,5.0,,5.0,0.5"));
+      container = new RobotContainer(RobotIdentity.CHASSIS_3, shopLenOnlyDir, true);
+      assertEquals(5.0, FieldPositions.getShopMaxX() - FieldPositions.getShopMinX(), 1e-6);
+      assertEquals(3.0, FieldPositions.getShopMaxY() - FieldPositions.getShopMinY(), 1e-6);
+      container.close();
+      container = null;
+
+      Path shopWidOnlyDir = tmpDir.resolve("shop-wid-only");
+      Files.createDirectories(shopWidOnlyDir);
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(
+              src, shopWidOnlyDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      Path shopWidParams = shopWidOnlyDir.resolve("parameters.csv");
+      Files.writeString(
+          shopWidParams,
+          Files.readString(shopWidParams)
+              .replace(
+                  "shopWidthMeters,3.0,3.0,3.0,3.0,3.0,,3.0,3.0",
+                  "shopWidthMeters,0.8,3.0,3.0,3.0,3.0,,3.0,0.8"));
+      container = new RobotContainer(RobotIdentity.CHASSIS_3, shopWidOnlyDir, true);
+      assertEquals(5.0, FieldPositions.getShopMaxX() - FieldPositions.getShopMinX(), 1e-6);
+      assertEquals(3.0, FieldPositions.getShopMaxY() - FieldPositions.getShopMinY(), 1e-6);
+      container.close();
+      container = null;
+
+      // Non-integral loopPeriodMs fallback must warn and fall back to 20 ms without throwing.
+      Path badLoopDir = tmpDir.resolve("bad-loop");
+      Files.createDirectories(badLoopDir);
+      try (var stream = Files.list(cfgDir)) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(src, badLoopDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      Path badParams = badLoopDir.resolve("parameters.csv");
+      Files.writeString(
+          badParams,
+          Files.readString(badParams)
+              .replace(
+                  "loopPeriodMs,20.0,20.0,20.0,20.0,20.0,,20.0,20.0",
+                  "loopPeriodMs,20.5,20.0,20.0,20.0,20.0,,20.0,20.5"));
+      assertEquals(20, RobotContainer.parseLoopPeriodMs(FluxFig.load(badLoopDir, "CHASSIS_3")));
+    } finally {
+      if (container != null) {
+        container.close();
+      }
+      FieldPositions.resetShopDimensions();
+      FieldPositions.setFieldProfile(FieldProfile.FULL_FIELD);
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testLiveTuningSpeedLimitsClampAtCeiling() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-tg16-live-speed-clamp-");
+    NetworkTableInstance ntInst = NetworkTableInstance.create();
+    Nt4FluxFigTuningBackend ntBackend = new Nt4FluxFigTuningBackend(ntInst);
+    RobotContainer container = null;
+    try {
+      Path cfgDir = tmpDir.resolve("configs");
+      Files.createDirectories(cfgDir);
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(src, cfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      Files.writeString(
+          cfgDir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
+          FluxFig.formatActiveProfileDirective(
+              "CHASSIS_3", FluxFig.Mode.TUNING, "v3", "EXPERIMENTAL", "live-tuning"));
+
+      Path tmpSnapshot = tmpDir.resolve("fluxfig-tuned-snapshot.txt");
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.notifyNewData();
+
+      container =
+          new RobotContainer(RobotIdentity.CHASSIS_3, cfgDir, null, true, ntBackend, tmpSnapshot);
+      try (DoublePublisher linPub =
+              ntInst.getDoubleTopic("/FluxFig/Tuning/parameters/maxLinearSpeedMps").publish();
+          DoublePublisher angPub =
+              ntInst.getDoubleTopic("/FluxFig/Tuning/parameters/maxAngularSpeedRadPerSec")
+                  .publish()) {
+        linPub.set(99.0);
+        angPub.set(99.0);
+        ntInst.flushLocal();
+        container.periodicUpdate();
+        assertEquals(
+            Drive.MAX_LINEAR_SPEED_MPS, container.getDrive().getMaxLinearSpeedMps(), 1e-6);
+        assertEquals(
+            Drive.MAX_ANGULAR_SPEED_RAD_PER_SEC,
+            container.getDrive().getMaxAngularSpeedRadPerSec(),
+            1e-6);
+
+        linPub.set(-1.0);
+        angPub.set(-1.0);
+        ntInst.flushLocal();
+        container.periodicUpdate();
+        assertTrue(
+            container.getDrive().getMaxLinearSpeedMps() > 0.0,
+            "Negative live-tuned linear speed must never apply");
+        assertTrue(
+            container.getDrive().getMaxAngularSpeedRadPerSec() > 0.0,
+            "Negative live-tuned angular speed must never apply");
+        assertEquals(
+            Drive.MAX_LINEAR_SPEED_MPS, container.getDrive().getMaxLinearSpeedMps(), 1e-6);
+        assertEquals(
+            Drive.MAX_ANGULAR_SPEED_RAD_PER_SEC,
+            container.getDrive().getMaxAngularSpeedRadPerSec(),
+            1e-6);
+      }
+      container.getDrive().setRuntimeSpeedLimits(-2.0, -5.0);
+      assertEquals(Drive.MAX_LINEAR_SPEED_MPS, container.getDrive().getMaxLinearSpeedMps(), 1e-6);
+      assertEquals(
+          Drive.MAX_ANGULAR_SPEED_RAD_PER_SEC,
+          container.getDrive().getMaxAngularSpeedRadPerSec(),
+          1e-6);
+      container.getDrive().setRuntimeSpeedLimits(99.0, 99.0);
+      assertEquals(6.0, container.getDrive().getMaxLinearSpeedMps(), 1e-6);
+      assertEquals(12.0, container.getDrive().getMaxAngularSpeedRadPerSec(), 1e-6);
+    } finally {
+      if (container != null) {
+        container.close();
+      }
+      ntInst.close();
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testLogCapEnforcedWhileRunning() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-rc21-running-logcap-");
+    try {
+      LogFileManager.resetPruneTimerForTest();
+      Path old1 = tmpDir.resolve("akit_001.wpilog");
+      Path old2 = tmpDir.resolve("akit_002.wpilog");
+      Path active = tmpDir.resolve("akit_active.wpilog");
+      Files.write(old1, new byte[60_000]);
+      Files.write(old2, new byte[60_000]);
+      Files.write(active, new byte[60_000]);
+      old1.toFile().setLastModified(1_000_000L);
+      old2.toFile().setLastModified(2_000_000L);
+      active.toFile().setLastModified(3_000_000L);
+
+      boolean firstPruned =
+          LogFileManager.pruneIfNeeded(tmpDir.toFile(), 130_000L, active.toFile(), 100.0);
+      assertTrue(firstPruned, "First periodic prune must execute immediately");
+      assertFalse(Files.exists(old1), "Oldest log must be deleted to enforce retention cap");
+      assertTrue(Files.exists(old2), "Second log fits inside 130 KB cap after deleting old1");
+      assertTrue(Files.exists(active), "Active .wpilog must never be deleted");
+
+      // Throttled inside 60 s window
+      Path old3 = tmpDir.resolve("akit_003.wpilog");
+      Files.write(old3, new byte[40_000]);
+      old3.toFile().setLastModified(2_500_000L);
+      assertFalse(
+          LogFileManager.pruneIfNeeded(tmpDir.toFile(), 130_000L, active.toFile(), 120.0),
+          "Pruner must throttle calls inside 60s cooldown");
+      assertTrue(Files.exists(old2));
+
+      // Runs after >= 60 s elapsed while still protecting active file
+      assertTrue(
+          LogFileManager.pruneIfNeeded(tmpDir.toFile(), 130_000L, active.toFile(), 160.0),
+          "Pruner must run once >= 60s elapsed");
+      assertFalse(Files.exists(old2), "Old log exceeding cap must be pruned after cooldown");
+      assertTrue(Files.exists(old3), "Newer old3 + active (100 KB) fit within 130 KB cap");
+      assertTrue(Files.exists(active), "Active .wpilog must remain intact");
+
+      // Even if the active file alone exceeds maxBytes, cleanOldLogs must preserve activeLogFile.
+      LogFileManager.cleanOldLogs(tmpDir.toFile(), 10_000L, active.toFile());
+      assertFalse(Files.exists(old3), "Remaining inactive logs must be pruned when over tight cap");
+      assertTrue(Files.exists(active), "Active .wpilog must stay protected even when > cap");
+
+      // Post-boot active .wpilog with 1970 RTC mtime must be preserved over pre-boot 2026 logs,
+      // and calls inside the 60s throttle window must not walk or prune.
+      Path rtcDir = tmpDir.resolve("rtc-1970-postboot");
+      Files.createDirectories(rtcDir);
+      LogFileManager.resetPruneTimerForTest();
+      Path pre2026a = rtcDir.resolve("akit_2026_old1.wpilog");
+      Path pre2026b = rtcDir.resolve("akit_2026_old2.wpilog");
+      Files.write(pre2026a, new byte[60_000]);
+      Files.write(pre2026b, new byte[60_000]);
+      pre2026a.toFile().setLastModified(1_770_000_000_000L);
+      pre2026b.toFile().setLastModified(1_770_000_100_000L);
+      Set<String> preBootNames = LogFileManager.snapshotExistingLogNames(rtcDir.toFile());
+
+      Path live1970 = rtcDir.resolve("akit_live_1970.wpilog");
+      Files.write(live1970, new byte[60_000]);
+      live1970.toFile().setLastModified(1_000L);
+
+      assertTrue(
+          LogFileManager.pruneIfNeeded(rtcDir.toFile(), 130_000L, preBootNames, 100.0),
+          "First post-boot prune must execute immediately");
+      assertFalse(
+          Files.exists(pre2026a),
+          "Pre-boot 2026 log must be pruned before 1970-mtime post-boot active log");
+      assertTrue(Files.exists(pre2026b), "Second pre-boot 2026 log fits within 130 KB cap");
+      assertTrue(
+          Files.exists(live1970),
+          "Post-boot .wpilog outside preBootLogNames must stay protected despite 1970 mtime");
+      assertFalse(
+          LogFileManager.pruneIfNeeded(rtcDir.toFile(), 10_000L, preBootNames, 120.0),
+          "pruneIfNeeded must throttle before 60s elapses without deleting remaining logs");
+      assertTrue(Files.exists(pre2026b) && Files.exists(live1970));
+    } finally {
+      LogFileManager.resetPruneTimerForTest();
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testRunVelocityDesaturatesToRuntimeSpeedCap() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+    double[] lastWheelCmdMps = new double[4];
+    ModuleIO[] spyModules = new ModuleIO[4];
+    for (int i = 0; i < 4; i++) {
+      final int cornerIdx = i;
+      spyModules[i] =
+          new ModuleIOSim(cfg) {
+            @Override
+            public void setDriveVelocity(double velocityRadPerSec) {
+              lastWheelCmdMps[cornerIdx] = velocityRadPerSec * cfg.wheelRadiusMeters();
+              super.setDriveVelocity(velocityRadPerSec);
+            }
+          };
+    }
+    Drive drive = new Drive(cfg, new GyroIO() {}, spyModules);
+
+    for (double cap : new double[] {4.5, 1.5}) {
+      drive.setRuntimeSpeedLimits(cap, 12.0);
+      drive.runVelocity(new ChassisSpeeds(cap, cap, 6.0));
+      for (double wheelMps : lastWheelCmdMps) {
+        assertTrue(
+            Math.abs(wheelMps) <= cap + 1e-6,
+            "Desaturated wheel setpoint must not exceed runtime cap "
+                + cap
+                + " m/s (got "
+                + wheelMps
+                + ")");
+      }
+
+      for (int step = 0; step < 25; step++) {
+        drive.runVelocity(new ChassisSpeeds(cap, cap, 6.0));
+        drive.periodic();
+        for (int i = 0; i < 4; i++) {
+          assertTrue(
+              Math.abs(lastWheelCmdMps[i]) <= cap + 1e-6,
+              "Sustained diagonal command wheel speed must stay <= "
+                  + cap
+                  + " m/s (got "
+                  + lastWheelCmdMps[i]
+                  + ")");
+        }
+      }
+
+      double maxAlignedWheelCmd = 0.0;
+      for (double wheelMps : lastWheelCmdMps) {
+        maxAlignedWheelCmd = Math.max(maxAlignedWheelCmd, Math.abs(wheelMps));
+      }
+      assertTrue(
+          maxAlignedWheelCmd >= cap * 0.90,
+          "Diagonal+rotation saturation after steer alignment should approach cap="
+              + cap
+              + " (got "
+              + maxAlignedWheelCmd
+              + ")");
     }
   }
 

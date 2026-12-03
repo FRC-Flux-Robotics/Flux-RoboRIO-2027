@@ -20,6 +20,7 @@ import edu.wpi.first.math.kinematics.SwerveModuleState;
 import edu.wpi.first.math.numbers.N1;
 import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.math.system.plant.DCMotor;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
@@ -37,6 +38,11 @@ import org.littletonrobotics.junction.Logger;
  * acceleration scaling, and {@link FaultSupervisor} stator current throttling.
  */
 public class Drive extends SubsystemBase {
+  public static final double MIN_LINEAR_SPEED_MPS = 0.25;
+  public static final double MAX_LINEAR_SPEED_MPS = 6.0;
+  public static final double MIN_ANGULAR_SPEED_RAD_PER_SEC = 0.5;
+  public static final double MAX_ANGULAR_SPEED_RAD_PER_SEC = 12.0;
+
   private final SwerveConfig config;
   private final GyroIO gyroIo;
   private final GyroIOInputs gyroInputs = new GyroIOInputs();
@@ -73,8 +79,20 @@ public class Drive extends SubsystemBase {
     }
     this.config = config;
     this.gyroIo = gyroIo;
-    this.runtimeMaxLinearSpeedMps = config.maxLinearSpeedMps();
-    this.runtimeMaxAngularSpeedRadPerSec = config.maxAngularSpeedRadPerSec();
+    this.runtimeMaxLinearSpeedMps =
+        clampBootSpeed(
+            "maxLinearSpeedMps",
+            config.maxLinearSpeedMps(),
+            MIN_LINEAR_SPEED_MPS,
+            MAX_LINEAR_SPEED_MPS,
+            "m/s");
+    this.runtimeMaxAngularSpeedRadPerSec =
+        clampBootSpeed(
+            "maxAngularSpeedRadPerSec",
+            config.maxAngularSpeedRadPerSec(),
+            MIN_ANGULAR_SPEED_RAD_PER_SEC,
+            MAX_ANGULAR_SPEED_RAD_PER_SEC,
+            "rad/s");
     this.runtimeDriveKp = config.driveKp();
 
     Translation2d[] moduleTranslations = new Translation2d[4];
@@ -93,7 +111,7 @@ public class Drive extends SubsystemBase {
     ModuleConfig ppModuleConfig =
         new ModuleConfig(
             config.wheelRadiusMeters(),
-            config.maxLinearSpeedMps(),
+            runtimeMaxLinearSpeedMps,
             1.2,
             DCMotor.getKrakenX60(1),
             config.driveGearRatio(),
@@ -134,7 +152,7 @@ public class Drive extends SubsystemBase {
         this::getPose,
         this::getChassisSpeeds,
         this::runVelocity,
-        config.maxAngularSpeedRadPerSec());
+        runtimeMaxAngularSpeedRadPerSec);
   }
 
   public Optional<Pose2d> getPathStartingPose(String pathName) {
@@ -262,6 +280,14 @@ public class Drive extends SubsystemBase {
     runVelocity(new ChassisSpeeds());
   }
 
+  /** Cuts drive and steer motor outputs cleanly via {@link Module#stop()} without steer snap. */
+  public void stopOutputs() {
+    lastCommandedSpeeds = new ChassisSpeeds();
+    for (Module m : modules) {
+      m.stop();
+    }
+  }
+
   public void stopWithX() {
     Rotation2d[] headings =
         new Rotation2d[] {
@@ -361,13 +387,37 @@ public class Drive extends SubsystemBase {
     return runtimeDriveKp;
   }
 
+  private static double clampBootSpeed(
+      String key, double rawValue, double minValue, double maxValue, String units) {
+    if (!Double.isFinite(rawValue)) {
+      DriverStation.reportWarning(
+          "FluxFig " + key + "='" + rawValue + "' is non-finite; clamping to " + minValue + " " + units,
+          false);
+      return minValue;
+    }
+    double clamped = MathUtil.clamp(rawValue, minValue, maxValue);
+    if (Double.compare(clamped, rawValue) != 0) {
+      DriverStation.reportWarning(
+          String.format(
+              "FluxFig %s=%.3f %s outside safety bounds [%.2f, %.2f]; clamping to %.2f %s",
+              key, rawValue, units, minValue, maxValue, clamped, units),
+          false);
+    }
+    return clamped;
+  }
+
   /** Applies live practice speed limits in memory without touching deploy/configs CSVs. */
   public void setRuntimeSpeedLimits(double maxLinearSpeedMps, double maxAngularSpeedRadPerSec) {
     if (Double.isFinite(maxLinearSpeedMps) && maxLinearSpeedMps > 0.0) {
-      this.runtimeMaxLinearSpeedMps = MathUtil.clamp(maxLinearSpeedMps, 0.2, 6.0);
+      this.runtimeMaxLinearSpeedMps =
+          MathUtil.clamp(maxLinearSpeedMps, MIN_LINEAR_SPEED_MPS, MAX_LINEAR_SPEED_MPS);
     }
     if (Double.isFinite(maxAngularSpeedRadPerSec) && maxAngularSpeedRadPerSec > 0.0) {
-      this.runtimeMaxAngularSpeedRadPerSec = MathUtil.clamp(maxAngularSpeedRadPerSec, 0.5, 12.5);
+      this.runtimeMaxAngularSpeedRadPerSec =
+          MathUtil.clamp(
+              maxAngularSpeedRadPerSec,
+              MIN_ANGULAR_SPEED_RAD_PER_SEC,
+              MAX_ANGULAR_SPEED_RAD_PER_SEC);
     }
   }
 
@@ -551,7 +601,7 @@ public class Drive extends SubsystemBase {
     ChassisSpeeds zero = new ChassisSpeeds();
     ChassisSpeeds discrete = ChassisSpeeds.discretize(zero, loopPeriodSec);
     SwerveModuleState[] states = kinematics.toSwerveModuleStates(discrete);
-    SwerveDriveKinematics.desaturateWheelSpeeds(states, config.maxLinearSpeedMps());
+    SwerveDriveKinematics.desaturateWheelSpeeds(states, runtimeMaxLinearSpeedMps);
     kinematics.toTwist2d(lastModulePositions);
     SwerveDrivePoseEstimator warmupEstimator =
         new SwerveDrivePoseEstimator(

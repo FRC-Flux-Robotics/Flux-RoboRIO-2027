@@ -15,10 +15,12 @@ import frc.lib.util.LogFileManager;
 import frc.lib.util.LoggedTracer;
 import frc.lib.util.PhoenixSignals;
 import frc.lib.util.PhoenixUtil;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Set;
 import org.littletonrobotics.junction.LoggedPowerDistribution;
 import org.littletonrobotics.junction.LoggedRobot;
 import org.littletonrobotics.junction.Logger;
@@ -67,6 +69,9 @@ public class Robot extends LoggedRobot {
   private Command autonomousCommand;
   private Command testCommand;
   private String logDir;
+  private File activeLogDir;
+  private Set<String> preBootLogNames = Set.of();
+  private long logRetentionCapBytes = LogFileManager.MAX_INTERNAL_STORAGE_BYTES;
   private String deployedGitSha = "unknown";
   private String bootTimestampIso = "";
   private boolean lastHeartbeatEnabled = false;
@@ -135,7 +140,7 @@ public class Robot extends LoggedRobot {
       FluxFig fig =
           FluxFig.load(
               Filesystem.getDeployDirectory().toPath().resolve("configs"), bootId.name());
-      return Math.max(0.002, fig.getInt("loopPeriodMs") / 1000.0);
+      return Math.max(0.002, RobotContainer.parseLoopPeriodMs(fig) / 1000.0);
     } catch (Exception e) {
       return 0.020;
     }
@@ -152,6 +157,9 @@ public class Robot extends LoggedRobot {
     }
 
     logDir = LogFileManager.getLogPath();
+    activeLogDir = new File(logDir);
+    logRetentionCapBytes = LogFileManager.resolveRetentionCapBytes(activeLogDir);
+    preBootLogNames = LogFileManager.snapshotExistingLogNames(activeLogDir);
     bootTimestampIso = Instant.now().toString();
     Path deployDir = Filesystem.getDeployDirectory().toPath();
     Path configDir = deployDir.resolve("configs");
@@ -278,7 +286,7 @@ public class Robot extends LoggedRobot {
           robotContainer.getFluxFig().getActiveProfile(),
           robotContainer.getBootConfigSha256(),
           robotContainer.getBatteryMonitor().getResolvedBatteryName(),
-          robotContainer.getFluxFig().getInt("loopPeriodMs"),
+          RobotContainer.parseLoopPeriodMs(robotContainer.getFluxFig()),
           deployedGitSha,
           bootTimestampIso,
           robotContainer.getBootConfigChannel(),
@@ -319,6 +327,7 @@ public class Robot extends LoggedRobot {
       writeRobotStateHeartbeat(true);
     }
     if (robotContainer != null) {
+      robotContainer.stopDrive();
       robotContainer.resetSuperstructureToIdle();
       robotContainer.disabledPeriodic();
       refreshRunMetaJson();
@@ -329,6 +338,10 @@ public class Robot extends LoggedRobot {
   public void disabledPeriodic() {
     if (robotContainer != null) {
       robotContainer.disabledPeriodic();
+    }
+    if (mode != Mode.REPLAY && activeLogDir != null) {
+      LogFileManager.pruneIfNeeded(
+          activeLogDir, logRetentionCapBytes, preBootLogNames, Timer.getFPGATimestamp());
     }
   }
 
