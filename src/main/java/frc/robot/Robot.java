@@ -156,10 +156,17 @@ public class Robot extends LoggedRobot {
       updateJoystickWarningSilence();
     }
 
-    logDir = LogFileManager.getLogPath();
-    activeLogDir = new File(logDir);
-    logRetentionCapBytes = LogFileManager.resolveRetentionCapBytes(activeLogDir);
-    preBootLogNames = LogFileManager.snapshotExistingLogNames(activeLogDir);
+    if (mode != Mode.REPLAY) {
+      logDir = LogFileManager.getLogPath();
+      activeLogDir = new File(logDir);
+      logRetentionCapBytes = LogFileManager.resolveRetentionCapBytes(activeLogDir);
+      preBootLogNames = LogFileManager.snapshotExistingLogNames(activeLogDir);
+    } else {
+      logDir = "REPLAY";
+      activeLogDir = null;
+      logRetentionCapBytes = 0L;
+      preBootLogNames = Set.of();
+    }
     bootTimestampIso = Instant.now().toString();
     Path deployDir = Filesystem.getDeployDirectory().toPath();
     Path configDir = deployDir.resolve("configs");

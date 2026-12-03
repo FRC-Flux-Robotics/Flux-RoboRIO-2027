@@ -58,6 +58,19 @@ public class DesktopReplayVerificationTest {
     Files.createDirectories(outDir);
     Path outLog = outDir.resolve("replayed_sim.wpilog");
     Files.deleteIfExists(outLog);
+    Path unusedLogDir = outDir.resolve("must-not-create-replay-logs");
+    if (Files.exists(unusedLogDir)) {
+      try (var walk = Files.walk(unusedLogDir)) {
+        walk.sorted(java.util.Comparator.reverseOrder())
+            .forEach(
+                p -> {
+                  try {
+                    Files.deleteIfExists(p);
+                  } catch (Exception ignored) {
+                  }
+                });
+      }
+    }
     Path stateFile = outDir.resolve("replay-state");
     Files.deleteIfExists(stateFile);
 
@@ -76,6 +89,7 @@ public class DesktopReplayVerificationTest {
     if (robotIdentity != null && !robotIdentity.isBlank()) {
       cmd.add("-Dflux.robotIdentity=" + robotIdentity.trim());
     }
+    cmd.add("-Dflux.logDir=" + unusedLogDir);
     cmd.add("-cp");
     cmd.add(System.getProperty("java.class.path"));
     cmd.add(DesktopReplayVerificationTest.class.getName());
@@ -103,6 +117,9 @@ public class DesktopReplayVerificationTest {
 
     assertFalse(
         Files.exists(stateFile), "Mode.REPLAY must not write /tmp/flux-robot-state heartbeat");
+    assertFalse(
+        Files.exists(unusedLogDir),
+        "Mode.REPLAY must not probe, prune, or create -Dflux.logDir: " + unusedLogDir);
     assertTrue(
         Files.isRegularFile(outLog) && Files.size(outLog) > 10_000L,
         "Mode.REPLAY must flush a non-empty output .wpilog: " + outLog);

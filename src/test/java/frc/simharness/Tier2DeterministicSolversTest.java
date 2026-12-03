@@ -4949,6 +4949,279 @@ public class Tier2DeterministicSolversTest {
     }
   }
 
+  @Test
+  public void testVisionTwoCameraTieAndQuarantinedPreMatchIsolation() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+    List<CameraSpec> fuelCams = fig.getCamerasForRobot("FUEL");
+    assertTrue(fuelCams.size() >= 3);
+
+    // Part A: 2-camera disagreement tie must never quarantine cam0 or pollute PreMatchCalibrator.
+    Drive tieDrive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    tieDrive.setPose(new Pose2d(4.0, 4.0, Rotation2d.kZero));
+
+    FaultSupervisor tieSup = new FaultSupervisor(2);
+    CameraSpec[] twoCams = new CameraSpec[] {fuelCams.get(0), fuelCams.get(1)};
+    List<Double> tieStdDevs = new ArrayList<>();
+    VisionIO tieCam0 =
+        new VisionIO() {
+          @Override
+          public void updateInputs(VisionIOInputs inputs) {
+            inputs.connected = true;
+            inputs.framesDrainedThisCycle = 1;
+            inputs.tagIds = new int[] {7, 8};
+            inputs.poseObservations =
+                new PoseObservation[] {
+                  new PoseObservation(
+                      Timer.getFPGATimestamp(),
+                      new Pose3d(4.0, 4.0, 0.0, Rotation3d.kZero),
+                      0.05,
+                      2,
+                      2.0,
+                      ObservationType.PHOTONVISION)
+                };
+          }
+        };
+    VisionIO tieCam1 =
+        new VisionIO() {
+          @Override
+          public void updateInputs(VisionIOInputs inputs) {
+            inputs.connected = true;
+            inputs.framesDrainedThisCycle = 1;
+            inputs.tagIds = new int[] {7, 8};
+            inputs.poseObservations =
+                new PoseObservation[] {
+                  new PoseObservation(
+                      Timer.getFPGATimestamp(),
+                      new Pose3d(4.25, 4.0, 0.0, new Rotation3d(0.0, 0.0, Math.toRadians(15.0))),
+                      0.05,
+                      2,
+                      2.0,
+                      ObservationType.PHOTONVISION)
+                };
+          }
+        };
+    Vision tieVision =
+        new Vision(
+            (pose, ts, stdDevs) -> tieStdDevs.add(stdDevs.get(0, 0)),
+            tieSup,
+            twoCams,
+            tieCam0,
+            tieCam1);
+    PreMatchCalibrator tieCalibrator = new PreMatchCalibrator(tieDrive, tieVision);
+    for (int i = 0; i < FaultSupervisor.CAMERA_OUTLIER_CONSECUTIVE_FRAMES + 4; i++) {
+      tieVision.periodic();
+      tieCalibrator.updateDisabled();
+    }
+    assertFalse(
+        tieSup.isCameraQuarantined(0),
+        "2-camera disagreement tie must never quarantine healthy cam0");
+    assertFalse(
+        tieSup.isCameraQuarantined(1),
+        "2-camera disagreement tie must never quarantine cam1 without a 3rd tie-breaker");
+    assertFalse(tieStdDevs.isEmpty());
+    double minCamScalar = Math.min(twoCams[0].stdDevScalar(), twoCams[1].stdDevScalar());
+    double expectedMinTieStdDev =
+        Math.max(
+            Vision.MIN_LINEAR_STD_DEV_METERS,
+            Vision.LINEAR_STD_DEV_BASELINE * minCamScalar * Vision.QUARANTINE_STDDEV_MULTIPLIER);
+    for (double stdDev : tieStdDevs) {
+      assertTrue(
+          stdDev >= expectedMinTieStdDev - 1e-6
+              && stdDev > Vision.LINEAR_STD_DEV_BASELINE * minCamScalar * 2.0,
+          "2-camera disagreement must de-weight observations by QUARANTINE_STDDEV_MULTIPLIER (got "
+              + stdDev
+              + ", expected >= "
+              + expectedMinTieStdDev
+              + ")");
+    }
+    assertTrue(
+        tieVision.getLatestAcceptedPose().isEmpty(),
+        "2-camera disagreement must not overwrite latestAcceptedPose");
+    assertTrue(
+        tieVision.getLatestYawTrustedPose().isEmpty(),
+        "2-camera disagreement must not overwrite latestYawTrustedPose");
+    assertEquals(0, tieVision.getYawTrustedObservationCount());
+    assertFalse(tieCalibrator.isGyroSeeded());
+
+    // Part B: 3-camera consensus quarantines bent cam2; even after cam1 loses tags, quarantined
+    // cam2 must never quarantine cam0 or overwrite PreMatchCalibrator, and can still recover.
+    Drive calDrive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    calDrive.setPose(new Pose2d(2.0, 3.0, Rotation2d.kZero));
+
+    FaultSupervisor sup3 = new FaultSupervisor(3);
+    CameraSpec[] threeCams = new CameraSpec[] {fuelCams.get(0), fuelCams.get(1), fuelCams.get(2)};
+    final boolean[] cam1HasTags = {true};
+    final boolean[] cam2Bent = {true};
+    VisionIO[] ios3 = new VisionIO[3];
+    for (int idx = 0; idx < 3; idx++) {
+      final int camIdx = idx;
+      ios3[idx] =
+          new VisionIO() {
+            @Override
+            public void updateInputs(VisionIOInputs inputs) {
+              inputs.connected = true;
+              if (camIdx == 1 && !cam1HasTags[0]) {
+                inputs.framesDrainedThisCycle = 0;
+                inputs.tagIds = new int[0];
+                inputs.poseObservations = new PoseObservation[0];
+                return;
+              }
+              inputs.framesDrainedThisCycle = 1;
+              inputs.tagIds = new int[] {7, 8};
+              Pose3d pose =
+                  (camIdx == 2 && cam2Bent[0])
+                      ? new Pose3d(
+                          2.40, 3.0, 0.0, new Rotation3d(0.0, 0.0, Math.toRadians(30.0)))
+                      : new Pose3d(2.0, 3.0, 0.0, Rotation3d.kZero);
+              inputs.poseObservations =
+                  new PoseObservation[] {
+                    new PoseObservation(
+                        Timer.getFPGATimestamp(),
+                        pose,
+                        0.05,
+                        2,
+                        2.0,
+                        ObservationType.PHOTONVISION)
+                  };
+            }
+          };
+    }
+    Vision vision3 = new Vision(calDrive::addVisionMeasurement, sup3, threeCams, ios3);
+    for (int i = 0; i < FaultSupervisor.CAMERA_OUTLIER_CONSECUTIVE_FRAMES + 2; i++) {
+      vision3.periodic();
+    }
+    assertTrue(sup3.isCameraQuarantined(2), "Bent cam2 (+40 cm) must be quarantined");
+    assertFalse(sup3.isCameraQuarantined(0));
+    assertFalse(sup3.isCameraQuarantined(1));
+
+    // Drop cam1 tags so only healthy cam0 and quarantined cam2 (processed after cam0) remain.
+    cam1HasTags[0] = false;
+    PreMatchCalibrator cal3 = new PreMatchCalibrator(calDrive, vision3);
+    for (int i = 0; i < PreMatchCalibrator.REQUIRED_SAMPLES + 5; i++) {
+      vision3.periodic();
+      cal3.updateDisabled();
+    }
+    assertFalse(sup3.isCameraQuarantined(0), "Healthy cam0 must never be quarantined");
+    assertTrue(sup3.isCameraQuarantined(2), "Bent cam2 must stay quarantined");
+    assertEquals(
+        2.0,
+        vision3.getLatestAcceptedPose().orElseThrow().getX(),
+        1e-6,
+        "Quarantined cam2 must not overwrite latestAcceptedPose");
+    assertEquals(
+        0.0,
+        vision3.getLatestYawTrustedPose().orElseThrow().getRotation().getDegrees(),
+        1e-3,
+        "Quarantined cam2 must not overwrite latestYawTrustedPose");
+    assertTrue(cal3.isGyroSeeded(), "Healthy cam0 must still seed PreMatchCalibrator");
+    assertEquals(
+        0.0,
+        calDrive.getPose().getRotation().getDegrees(),
+        1e-3,
+        "PreMatchCalibrator must seed from healthy cam0 (0 deg), not quarantined cam2 (30 deg)");
+
+    // Realign cam2 while cam1 is still dark: quarantined cam2 must recover against healthy cam0.
+    cam2Bent[0] = false;
+    for (int i = 0; i < FaultSupervisor.CAMERA_RECOVERY_CONSECUTIVE_FRAMES + 2; i++) {
+      vision3.periodic();
+    }
+    assertFalse(
+        sup3.isCameraQuarantined(2),
+        "Quarantined cam2 must recover once it agrees with single healthy peer cam0");
+  }
+
+  @Test
+  public void testModeReplayNeverPrunesOrCreatesLogDir() throws Exception {
+    Path tempRoot = Files.createTempDirectory("flux-replay-noprune-");
+    try {
+      Path populatedLogDir = tempRoot.resolve("populated-logs");
+      Files.createDirectories(populatedLogDir);
+      Path existingBigLog = populatedLogDir.resolve("existing-130mb.wpilog");
+      long expectedSize = 130L * 1024L * 1024L;
+      try (var ch =
+          java.nio.channels.FileChannel.open(
+              existingBigLog,
+              java.nio.file.StandardOpenOption.CREATE,
+              java.nio.file.StandardOpenOption.WRITE)) {
+        ch.write(java.nio.ByteBuffer.wrap("WPILOG".getBytes(StandardCharsets.US_ASCII)), 0L);
+        ch.write(java.nio.ByteBuffer.wrap(new byte[] {0}), expectedSize - 1L);
+      }
+
+      Path replayInput = Paths.get("src/test/resources/replay/roborio-2027-sim-drive.wpilog");
+      assertTrue(Files.isRegularFile(replayInput), "Missing replay fixture: " + replayInput);
+      Path replayOut = tempRoot.resolve("out.wpilog");
+      Path stateFile = tempRoot.resolve("replay-state");
+
+      List<String> cmd = new ArrayList<>();
+      cmd.add(
+          Paths.get(System.getProperty("java.home"), "bin", "java").toAbsolutePath().toString());
+      String libPath = System.getProperty("java.library.path");
+      if (libPath != null && !libPath.isBlank()) {
+        cmd.add("-Djava.library.path=" + libPath);
+      }
+      cmd.add("-Dflux.robotIdentity=FUEL");
+      cmd.add("-Dflux.logDir=" + populatedLogDir.toAbsolutePath());
+      cmd.add("-Dflux.replayLog=" + replayInput.toAbsolutePath());
+      cmd.add("-Dflux.replayOutLog=" + replayOut.toAbsolutePath());
+      cmd.add("-cp");
+      cmd.add(System.getProperty("java.class.path"));
+      cmd.add(ReplayNoPruneProbe.class.getName());
+      cmd.add(stateFile.toAbsolutePath().toString());
+
+      Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+      String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+      int exitCode = process.waitFor();
+      assertEquals(0, exitCode, "ReplayNoPruneProbe failed:\n" + output);
+
+      assertTrue(
+          Files.isRegularFile(existingBigLog) && Files.size(existingBigLog) == expectedSize,
+          "Mode.REPLAY must never prune pre-existing > 120 MB .wpilog files in -Dflux.logDir");
+      assertFalse(
+          Files.exists(populatedLogDir.resolve("run-meta.json")),
+          "Mode.REPLAY must never write run-meta.json into -Dflux.logDir");
+      assertFalse(
+          Files.exists(stateFile),
+          "Mode.REPLAY must never write /tmp/flux-robot-state heartbeat");
+      try (var stream = Files.list(populatedLogDir)) {
+        assertEquals(
+            1L,
+            stream.count(),
+            "Mode.REPLAY must not probe, delete, or add any files inside -Dflux.logDir");
+      }
+    } finally {
+      deleteTree(tempRoot);
+    }
+  }
+
+  /** Isolated child JVM probe exercising Robot.robotInit/disabledInit/disabledPeriodic in REPLAY. */
+  public static final class ReplayNoPruneProbe {
+    public static void main(String[] args) {
+      HAL.initialize(500, 0);
+      Path stateFile = Path.of(args[0]);
+      Robot robot = new Robot(stateFile);
+      robot.robotInit();
+      robot.disabledInit();
+      robot.disabledPeriodic();
+      org.littletonrobotics.junction.Logger.end();
+      System.exit(0);
+    }
+  }
+
   private static void deleteTree(Path root) {
     if (root == null || !Files.exists(root)) {
       return;

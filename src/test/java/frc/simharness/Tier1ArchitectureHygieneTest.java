@@ -5,11 +5,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import frc.lib.util.BackTo2026Translator;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
@@ -582,5 +587,238 @@ public class Tier1ArchitectureHygieneTest {
     String inline2026 = BackTo2026Translator.translate2027To2026(inline2027);
     assertTrue(!inline2026.contains("edu.wpi.first.wpilibj.driverstation."));
     assertTrue(inline2026.contains("edu.wpi.first.wpilibj.DriverStation.isFMSAttached()"));
+  }
+
+  @Test
+  public void testCommittedReplayFixturesHaveZeroWorkstationPathLeaks() throws IOException {
+    Path replayDir = Paths.get("src/test/resources/replay");
+    assertTrue(Files.isDirectory(replayDir), "Missing replay fixtures directory: " + replayDir);
+    List<Path> fixtures;
+    try (Stream<Path> walk = Files.walk(replayDir)) {
+      fixtures =
+          walk.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".wpilog")).toList();
+    }
+    assertTrue(!fixtures.isEmpty(), "Expected at least one committed .wpilog replay fixture");
+    for (Path fixture : fixtures) {
+      auditWpilogAdr005Clean(fixture);
+    }
+  }
+
+  private static void auditWpilogAdr005Clean(Path file) throws IOException {
+    byte[] data = Files.readAllBytes(file);
+    assertTrue(data.length >= 12, "WPILOG header truncated: " + file.getFileName());
+    assertEquals(
+        "WPILOG",
+        new String(data, 0, 6, StandardCharsets.US_ASCII),
+        "Invalid WPILOG magic: " + file.getFileName());
+
+    // Build forbidden path patterns dynamically so this source file remains air-gapped.
+    String usrLocalGoogle = "/usr/" + "local/google";
+    String corpHost = "." + "c.googlers" + ".com";
+    String corpAltHost = "." + "corp.googlers" + ".com";
+    String depotGoogle3 = "//" + "depot/google3";
+    String googleSrc = "/google/" + "src/";
+    String activeUser = System.getProperty("user.name", "").trim();
+    Pattern nonRobotHome =
+        Pattern.compile("/home/(?!lvuser(?:/|$|\\s))[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+    Pattern macUsersHome = Pattern.compile("/Users/[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+
+    ByteBuffer buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+    int extraLen = buf.getInt(8);
+    assertTrue(
+        extraLen >= 0 && 12 + extraLen <= data.length,
+        "Malformed WPILOG header in " + file.getFileName());
+    if (extraLen > 0) {
+      String extra = new String(data, 12, extraLen, StandardCharsets.UTF_8);
+      assertAdr005CleanText(
+          file,
+          "header-extra",
+          extra,
+          usrLocalGoogle,
+          corpHost,
+          corpAltHost,
+          depotGoogle3,
+          googleSrc,
+          activeUser,
+          nonRobotHome,
+          macUsersHome);
+    }
+
+    int pos = 12 + extraLen;
+    Map<Integer, String> entryNames = new LinkedHashMap<>();
+    Map<Integer, String> entryTypes = new LinkedHashMap<>();
+    int recordIdx = 0;
+    while (pos + 4 <= data.length) {
+      int hdr = data[pos++] & 0xFF;
+      int idLen = (hdr & 0x03) + 1;
+      int szLen = ((hdr >> 2) & 0x03) + 1;
+      int tsLen = ((hdr >> 4) & 0x07) + 1;
+      if (pos + idLen + szLen + tsLen > data.length) {
+        break;
+      }
+      int eid = (int) readUnsignedLe(data, pos, idLen);
+      pos += idLen;
+      int sz = (int) readUnsignedLe(data, pos, szLen);
+      pos += szLen;
+      pos += tsLen;
+      if (sz < 0 || pos + sz > data.length) {
+        break;
+      }
+      recordIdx++;
+      if (eid == 0 && sz >= 1) {
+        int ctrl = data[pos] & 0xFF;
+        if (ctrl == 0 && sz >= 9) {
+          int newEid = buf.getInt(pos + 1);
+          int nameLen = buf.getInt(pos + 5);
+          int nameStart = pos + 9;
+          int typeLenPos = nameStart + nameLen;
+          if (nameLen >= 0 && typeLenPos + 4 <= pos + sz) {
+            String name = new String(data, nameStart, nameLen, StandardCharsets.UTF_8);
+            int typeLen = buf.getInt(typeLenPos);
+            int typeStart = typeLenPos + 4;
+            int metaLenPos = typeStart + typeLen;
+            if (typeLen >= 0 && metaLenPos <= pos + sz) {
+              String type = new String(data, typeStart, typeLen, StandardCharsets.UTF_8);
+              entryNames.put(newEid, name);
+              entryTypes.put(newEid, type);
+              assertAdr005CleanText(
+                  file,
+                  "start-name#" + recordIdx,
+                  name,
+                  usrLocalGoogle,
+                  corpHost,
+                  corpAltHost,
+                  depotGoogle3,
+                  googleSrc,
+                  activeUser,
+                  nonRobotHome,
+                  macUsersHome);
+              if (metaLenPos + 4 <= pos + sz) {
+                int metaLen = buf.getInt(metaLenPos);
+                int metaStart = metaLenPos + 4;
+                if (metaLen > 0 && metaStart + metaLen <= pos + sz) {
+                  String meta = new String(data, metaStart, metaLen, StandardCharsets.UTF_8);
+                  assertAdr005CleanText(
+                      file,
+                      "start-meta#" + recordIdx,
+                      meta,
+                      usrLocalGoogle,
+                      corpHost,
+                      corpAltHost,
+                      depotGoogle3,
+                      googleSrc,
+                      activeUser,
+                      nonRobotHome,
+                      macUsersHome);
+                }
+              }
+            }
+          }
+        }
+      } else {
+        String name = entryNames.getOrDefault(eid, "entry#" + eid);
+        String type = entryTypes.get(eid);
+        if ("string".equals(type) || "json".equals(type)) {
+          String val = new String(data, pos, sz, StandardCharsets.UTF_8);
+          assertAdr005CleanText(
+              file,
+              name + "#" + recordIdx,
+              val,
+              usrLocalGoogle,
+              corpHost,
+              corpAltHost,
+              depotGoogle3,
+              googleSrc,
+              activeUser,
+              nonRobotHome,
+              macUsersHome);
+        } else if ("string[]".equals(type) && sz >= 4) {
+          int count = buf.getInt(pos);
+          int cursor = pos + 4;
+          for (int i = 0; i < count && cursor + 4 <= pos + sz; i++) {
+            int itemLen = buf.getInt(cursor);
+            cursor += 4;
+            if (itemLen < 0 || cursor + itemLen > pos + sz) {
+              break;
+            }
+            String item = new String(data, cursor, itemLen, StandardCharsets.UTF_8);
+            cursor += itemLen;
+            assertAdr005CleanText(
+                file,
+                name + "[" + i + "]#" + recordIdx,
+                item,
+                usrLocalGoogle,
+                corpHost,
+                corpAltHost,
+                depotGoogle3,
+                googleSrc,
+                activeUser,
+                nonRobotHome,
+                macUsersHome);
+          }
+        }
+      }
+      pos += sz;
+    }
+
+    String rawIso = new String(data, StandardCharsets.ISO_8859_1);
+    assertAdr005CleanText(
+        file,
+        "raw-bytes",
+        rawIso,
+        usrLocalGoogle,
+        corpHost,
+        corpAltHost,
+        depotGoogle3,
+        googleSrc,
+        activeUser,
+        nonRobotHome,
+        macUsersHome);
+  }
+
+  private static void assertAdr005CleanText(
+      Path file,
+      String location,
+      String text,
+      String usrLocalGoogle,
+      String corpHost,
+      String corpAltHost,
+      String depotGoogle3,
+      String googleSrc,
+      String activeUser,
+      Pattern nonRobotHome,
+      Pattern macUsersHome) {
+    String violation = null;
+    if (text.contains(usrLocalGoogle)) {
+      violation = "corp-home-prefix";
+    } else if (text.contains(corpHost) || text.contains(corpAltHost)) {
+      violation = "corp-hostname";
+    } else if (text.contains(depotGoogle3) || text.contains(googleSrc)) {
+      violation = "internal-repo-path";
+    } else if (nonRobotHome.matcher(text).find()) {
+      violation = "non-lvuser-home-path";
+    } else if (macUsersHome.matcher(text).find()) {
+      violation = "workstation-users-path";
+    } else if (!activeUser.isBlank()
+        && !"lvuser".equals(activeUser)
+        && (text.contains("/" + activeUser + "/") || text.contains(" " + activeUser + " "))) {
+      violation = "active-user-token";
+    }
+    assertTrue(
+        violation == null,
+        "Committed replay fixture "
+            + file.getFileName()
+            + " violates ADR-005 hygiene rule ("
+            + violation
+            + ") at "
+            + location);
+  }
+
+  private static long readUnsignedLe(byte[] data, int offset, int len) {
+    long value = 0L;
+    for (int i = 0; i < len; i++) {
+      value |= ((long) (data[offset + i] & 0xFF)) << (8 * i);
+    }
+    return value;
   }
 }

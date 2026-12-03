@@ -67,6 +67,8 @@ public class Vision extends SubsystemBase {
   private final String[] cameraLogKeys;
   private final Pose2d[] latestCameraPose;
   private final double[] scratchPeerDistances;
+  private final boolean[] scratchWasQuarantined;
+  private boolean twoCameraTieActive = false;
   private final CameraSpec[] configs;
   private final FaultSupervisor faultSupervisor;
   private final LoggedNetworkBoolean visionEnabledInput;
@@ -105,6 +107,7 @@ public class Vision extends SubsystemBase {
     this.cameraLogKeys = new String[ios.length];
     this.latestCameraPose = new Pose2d[ios.length];
     this.scratchPeerDistances = new double[Math.max(1, ios.length)];
+    this.scratchWasQuarantined = new boolean[ios.length];
     this.visionEnabledInput = new LoggedNetworkBoolean(VISION_ENABLED_NT_KEY, true);
     for (int i = 0; i < ios.length; i++) {
       this.inputs[i] = new VisionIOInputs();
@@ -166,9 +169,11 @@ public class Vision extends SubsystemBase {
     boolean visionEnabled = isVisionEnabled();
     Logger.recordOutput("Vision/Enabled", visionEnabled);
 
+    twoCameraTieActive = false;
     if (!visionEnabled) {
       latestAcceptedPose = null;
       latestYawTrustedPose = null;
+      Logger.recordOutput("Vision/TwoCameraDisagreement", false);
       Logger.recordOutput("Vision/TotalFramesDrained", totalFramesDrained);
       Logger.recordOutput("Vision/AcceptedObservations", acceptedObservations);
       Logger.recordOutput("Vision/RejectedObservations", rejectedObservations);
@@ -199,7 +204,8 @@ public class Vision extends SubsystemBase {
       double camScalar = configs[camIdx].stdDevScalar();
       boolean quarantined =
           faultSupervisor != null && faultSupervisor.isCameraQuarantined(camIdx);
-      if (quarantined) {
+      boolean degradedConsensus = quarantined || twoCameraTieActive;
+      if (degradedConsensus) {
         camScalar *= QUARANTINE_STDDEV_MULTIPLIER;
       }
 
@@ -225,8 +231,12 @@ public class Vision extends SubsystemBase {
         }
 
         acceptedObservations++;
-        lastTagSightTimestampSec = Math.max(lastTagSightTimestampSec, obsTs);
-        latestAcceptedPose = pose2d;
+        if (!quarantined) {
+          lastTagSightTimestampSec = Math.max(lastTagSightTimestampSec, obsTs);
+        }
+        if (!degradedConsensus) {
+          latestAcceptedPose = pose2d;
+        }
 
         double tagCount = Math.max(1, obs.tagCount());
         double clampedDist = Math.max(MIN_AVG_TAG_DIST_METERS, obs.avgTagDistMeters());
@@ -237,7 +247,7 @@ public class Vision extends SubsystemBase {
         boolean trustYaw =
             obs.type() != ObservationType.MEGATAG_2
                 && !(obs.type() == ObservationType.PHOTONVISION && obs.tagCount() <= 1);
-        if (trustYaw) {
+        if (trustYaw && !degradedConsensus) {
           latestYawTrustedPose = pose2d;
           yawTrustedObservationCount++;
         }
@@ -252,6 +262,7 @@ public class Vision extends SubsystemBase {
       }
     }
 
+    Logger.recordOutput("Vision/TwoCameraDisagreement", twoCameraTieActive);
     Logger.recordOutput("Vision/TotalFramesDrained", totalFramesDrained);
     Logger.recordOutput("Vision/AcceptedObservations", acceptedObservations);
     Logger.recordOutput("Vision/RejectedObservations", rejectedObservations);
@@ -322,6 +333,11 @@ public class Vision extends SubsystemBase {
   }
 
   private void auditInterCameraConsensus(Pose2d[] latestCameraPose) {
+    // Snapshot quarantine state before auditing so updating camera i never shifts the peer set
+    // seen by later cameras in the same cycle.
+    for (int k = 0; k < latestCameraPose.length; k++) {
+      scratchWasQuarantined[k] = faultSupervisor.isCameraQuarantined(k);
+    }
     // Compare each camera against non-quarantined peers using lower-median distance so a single
     // bent camera (+20 cm) never averages its error into two healthy agreeing peers.
     for (int i = 0; i < latestCameraPose.length; i++) {
@@ -330,20 +346,28 @@ public class Vision extends SubsystemBase {
       }
       int peers = 0;
       for (int j = 0; j < latestCameraPose.length; j++) {
-        if (i != j
-            && latestCameraPose[j] != null
-            && !faultSupervisor.isCameraQuarantined(j)) {
+        if (i != j && latestCameraPose[j] != null && !scratchWasQuarantined[j]) {
           scratchPeerDistances[peers++] =
               latestCameraPose[i]
                   .getTranslation()
                   .getDistance(latestCameraPose[j].getTranslation());
         }
       }
-      if (peers > 0) {
-        Arrays.sort(scratchPeerDistances, 0, peers);
-        double medianDist = scratchPeerDistances[(peers - 1) / 2];
-        faultSupervisor.auditCameraDiscrepancy(i, medianDist);
+      if (peers == 0) {
+        continue;
       }
+      Arrays.sort(scratchPeerDistances, 0, peers);
+      double medianDist = scratchPeerDistances[(peers - 1) / 2];
+      // Two unquarantined cameras form an unbreakable tie on disagreement: flag disagreement and
+      // de-weight both rather than quarantining whichever index comes first. Agreeing 2-camera
+      // frames and quarantined cameras still pass to faultSupervisor so streaks reset/recover.
+      if (!scratchWasQuarantined[i] && peers < 2) {
+        if (medianDist > FaultSupervisor.CAMERA_OUTLIER_THRESHOLD_METERS) {
+          twoCameraTieActive = true;
+          continue;
+        }
+      }
+      faultSupervisor.auditCameraDiscrepancy(i, medianDist);
     }
   }
 
