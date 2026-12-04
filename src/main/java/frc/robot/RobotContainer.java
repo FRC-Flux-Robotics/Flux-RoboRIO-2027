@@ -19,6 +19,8 @@ import edu.wpi.first.wpilibj.RobotController;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
+import edu.wpi.first.wpilibj2.command.button.RobotModeTriggers;
+import edu.wpi.first.wpilibj2.command.button.Trigger;
 import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import frc.lib.commands.Blitz15MinCmd;
 import frc.lib.commands.DriveCommands;
@@ -295,7 +297,7 @@ public class RobotContainer {
     }
     this.batteryIo = createSafeBatteryIo(this.robotMode, auxCanBus, this.virtualBatterySim);
     this.batteryMonitor = new BatteryMonitor(this.batteryIo, fluxFig);
-    this.shotCalculator = ShotCalculator.fromFluxFig(fluxFig);
+    this.shotCalculator = createShotCalculator(fluxFig, this.ghostSuperstructureActive);
     double initialJoystickScale =
         fluxFig.hasParameter("joystickSensitivity")
             ? MathUtil.clamp(fluxFig.getDouble("joystickSensitivity"), 0.05, 1.0)
@@ -386,32 +388,62 @@ public class RobotContainer {
     String mechProfile =
         (identity == RobotIdentity.FUEL) ? fluxFig.getActiveProfile() : "FUEL";
 
-    MechanismSpec intakeSpec = fluxFig.getMechanismSpec(mechProfile, "Intake");
+    MechanismSpec intakeSpec =
+        resolveMechanismSpec(
+            mechProfile,
+            "Intake",
+            ghostSuperstructureActive,
+            ghostMechanismFallback("Intake", 1, 60.0, 40.0, 0.11, 0.0, 0.01, 0.12, 0.010, -10000.0, 10000.0, -1, false, false));
     this.intake =
         new VelocityMechanism(
             createMechanismIo(intakeSpec, useRealMechanisms, false, loopPeriodSec), intakeSpec);
 
-    MechanismSpec tilterSpec = fluxFig.getMechanismSpec(mechProfile, "Tilter");
+    MechanismSpec tilterSpec =
+        resolveMechanismSpec(
+            mechProfile,
+            "Tilter",
+            ghostSuperstructureActive,
+            ghostMechanismFallback("Tilter", 20, 50.0, 40.0, 2.40, 0.10, 0.12, 0.15, 0.010, -17.0, 0.0, -1, false, false));
     this.tilter =
         new PositionMechanism(
             createMechanismIo(tilterSpec, useRealMechanisms, false, loopPeriodSec), tilterSpec);
 
-    MechanismSpec indexerSpec = fluxFig.getMechanismSpec(mechProfile, "Indexer");
+    MechanismSpec indexerSpec =
+        resolveMechanismSpec(
+            mechProfile,
+            "Indexer",
+            ghostSuperstructureActive,
+            ghostMechanismFallback("Indexer", 4, 60.0, 40.0, 0.11, 0.0, 0.01, 0.12, 0.010, -10000.0, 10000.0, -1, false, false));
     this.indexer =
         new VelocityMechanism(
             createMechanismIo(indexerSpec, useRealMechanisms, false, loopPeriodSec), indexerSpec);
 
-    MechanismSpec feederSpec = fluxFig.getMechanismSpec(mechProfile, "Feeder");
+    MechanismSpec feederSpec =
+        resolveMechanismSpec(
+            mechProfile,
+            "Feeder",
+            ghostSuperstructureActive,
+            ghostMechanismFallback("Feeder", 3, 60.0, 40.0, 0.11, 0.0, 0.01, 0.12, 0.010, -10000.0, 10000.0, -1, false, false));
     this.feeder =
         new VelocityMechanism(
             createMechanismIo(feederSpec, useRealMechanisms, false, loopPeriodSec), feederSpec);
 
-    MechanismSpec shooterSpec = fluxFig.getMechanismSpec(mechProfile, "Shooter");
+    MechanismSpec shooterSpec =
+        resolveMechanismSpec(
+            mechProfile,
+            "Shooter",
+            ghostSuperstructureActive,
+            ghostMechanismFallback("Shooter", 11, 60.0, 40.0, 0.35, 0.0, 0.20, 0.118, 0.018, -10000.0, 10000.0, 10, true, true));
     this.shooter =
         new VelocityMechanism(
             createMechanismIo(shooterSpec, useRealMechanisms, true, loopPeriodSec), shooterSpec);
 
-    MechanismSpec hoodSpec = fluxFig.getMechanismSpec(mechProfile, "Hood");
+    MechanismSpec hoodSpec =
+        resolveMechanismSpec(
+            mechProfile,
+            "Hood",
+            ghostSuperstructureActive,
+            ghostMechanismFallback("Hood", 12, 40.0, 25.0, 2.80, 0.05, 0.16, 0.150, 0.010, 0.0, 12.5, -1, false, false));
     this.hood =
         new PositionMechanism(
             createMechanismIo(hoodSpec, useRealMechanisms, false, loopPeriodSec),
@@ -493,8 +525,7 @@ public class RobotContainer {
   }
 
   private void configureAutoChooser() {
-    autoChooser.addDefaultOption(
-        SAFE_DEFAULT_AUTO_NAME, Commands.none().withName(SAFE_DEFAULT_AUTO_NAME));
+    autoChooser.addDefaultOption(SAFE_DEFAULT_AUTO_NAME, createSafeDefaultAutoCommand());
     if (cameraCount > 0) {
       var namedAutos = StudentAutoRoutines.createNamedAutos(drive, superstructure, shotCalculator);
       for (var entry : namedAutos.entrySet()) {
@@ -541,6 +572,72 @@ public class RobotContainer {
         DriveCommands.sysIdRotationDynamic(drive, SysIdRoutine.Direction.kForward));
     addPitTestChooserOption(
         "15-Min Floor Blitz", createBlitz15MinCommand(Blitz15MinCmd.DEFAULT_CHECKPOINT_PATH));
+  }
+
+  private Command createSafeDefaultAutoCommand() {
+    return Commands.runOnce(drive::stopOutputs, drive)
+        .andThen(Commands.idle(drive))
+        .withName(SAFE_DEFAULT_AUTO_NAME);
+  }
+
+  private static ShotCalculator createShotCalculator(FluxFig fig, boolean ghostMode) {
+    if (ghostMode) {
+      return new ShotCalculator();
+    }
+    return ShotCalculator.fromFluxFig(fig);
+  }
+
+  private MechanismSpec resolveMechanismSpec(
+      String mechProfile,
+      String mechanismName,
+      boolean allowGhostFallback,
+      MechanismSpec ghostFallback) {
+    if (fluxFig.hasMechanismSpec(mechProfile, mechanismName)) {
+      return fluxFig.getMechanismSpec(mechProfile, mechanismName);
+    }
+    if (allowGhostFallback) {
+      return ghostFallback;
+    }
+    return fluxFig.getMechanismSpec(mechProfile, mechanismName);
+  }
+
+  private MechanismSpec ghostMechanismFallback(
+      String mechanismName,
+      int motorId,
+      double statorLimitAmps,
+      double supplyLimitAmps,
+      double kP,
+      double kD,
+      double kS,
+      double kV,
+      double kA,
+      double minPosRot,
+      double maxPosRot,
+      int followerMotorId,
+      boolean invertFollower,
+      boolean motorInverted) {
+    return new MechanismSpec(
+        identity.name(),
+        mechanismName,
+        motorId,
+        "rio",
+        statorLimitAmps,
+        supplyLimitAmps,
+        statorLimitAmps,
+        "NONE",
+        kP,
+        0.0,
+        kD,
+        kS,
+        kV,
+        kA,
+        0.0,
+        minPosRot,
+        maxPosRot,
+        followerMotorId,
+        invertFollower,
+        motorInverted,
+        1.0);
   }
 
   private void addPitTestChooserOption(String name, Command command) {
@@ -622,13 +719,14 @@ public class RobotContainer {
    */
   public Command createManualShortShotCommand() {
     return Commands.run(
-        () ->
-            superstructure.shoot(
-                Superstructure.DEFAULT_SHORT_SHOOTER_RPS,
-                Superstructure.DEFAULT_SHORT_HOOD_ROT,
-                0.0,
-                true),
-        superstructure);
+            () ->
+                superstructure.shoot(
+                    Superstructure.DEFAULT_SHORT_SHOOTER_RPS,
+                    Superstructure.DEFAULT_SHORT_HOOD_ROT,
+                    0.0,
+                    true),
+            superstructure)
+        .finallyDo(() -> superstructure.requestState(State.IDLE));
   }
 
   /**
@@ -674,7 +772,9 @@ public class RobotContainer {
   }
 
   private void configureButtonBindings() {
-    BooleanSupplier pitTestAllowed = RobotContainer::isPitTestAllowed;
+    Trigger pitTest = new Trigger(RobotContainer::isPitTestAllowed);
+    Trigger teleop = RobotModeTriggers.teleop();
+    Trigger notAuto = RobotModeTriggers.autonomous().negate();
 
     drive.setDefaultCommand(
         DriveCommands.joystickDrive(
@@ -687,29 +787,30 @@ public class RobotContainer {
             () -> driverController.getLeftTriggerAxis() > 0.5));
 
     if (!ghostSuperstructureActive) {
-      driverController
-          .rightTrigger()
+      teleop
+          .and(driverController.rightTrigger())
           .whileTrue(
               DriveCommands.joystickDriveAtAngle(
-                  drive,
-                  joystickSensitivity,
-                  () -> -driverController.getLeftY(),
-                  () -> -driverController.getLeftX(),
-                  () -> {
-                    latestTeleopShotSolution = updateShootOnTheMove(true);
-                    return latestTeleopShotSolution.driveAimHeading();
-                  },
-                  () -> latestTeleopShotSolution.headingFeedforwardRadPerSec(),
-                  () -> driverController.getLeftTriggerAxis() > 0.5,
-                  superstructure))
+                      drive,
+                      joystickSensitivity,
+                      () -> -driverController.getLeftY(),
+                      () -> -driverController.getLeftX(),
+                      () -> {
+                        latestTeleopShotSolution = updateShootOnTheMove(true);
+                        return latestTeleopShotSolution.driveAimHeading();
+                      },
+                      () -> latestTeleopShotSolution.headingFeedforwardRadPerSec(),
+                      () -> driverController.getLeftTriggerAxis() > 0.5,
+                      superstructure)
+                  .finallyDo(() -> superstructure.requestState(State.IDLE)))
           .onFalse(
               Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure)
                   .ignoringDisable(true));
     }
 
     if (cameraCount > 0) {
-      driverController
-          .a()
+      teleop
+          .and(driverController.a())
           .whileTrue(
               Commands.defer(
                   () -> {
@@ -721,41 +822,52 @@ public class RobotContainer {
                   },
                   Set.of(drive)));
     }
-    driverController.b().whileTrue(Commands.run(drive::stopWithX, drive).finallyDo(drive::stopOutputs));
-    driverController.y().onTrue(Commands.runOnce(this::resetFieldHeading).ignoringDisable(true));
-    driverController.start().onTrue(createPitSystemCheckCommand().onlyIf(pitTestAllowed));
-    driverController
-        .back()
-        .whileTrue(
-            createBlitz15MinCommand(Blitz15MinCmd.DEFAULT_CHECKPOINT_PATH).onlyIf(pitTestAllowed));
+    teleop
+        .and(driverController.b())
+        .whileTrue(Commands.run(drive::stopWithX, drive).finallyDo(drive::stopOutputs));
+    notAuto
+        .and(driverController.y())
+        .onTrue(Commands.runOnce(this::resetFieldHeading).ignoringDisable(true));
+    pitTest.and(driverController.start()).onTrue(createPitSystemCheckCommand());
+    pitTest
+        .and(driverController.back())
+        .whileTrue(createBlitz15MinCommand(Blitz15MinCmd.DEFAULT_CHECKPOINT_PATH));
 
-    operatorController
-        .leftBumper()
+    teleop
+        .and(operatorController.leftBumper())
         .onTrue(Commands.runOnce(() -> superstructure.requestState(State.INTAKING), superstructure))
         .onFalse(
             Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure)
                 .ignoringDisable(true));
-    operatorController
-        .rightBumper()
+    teleop
+        .and(operatorController.rightBumper())
         .onTrue(Commands.runOnce(() -> superstructure.requestState(State.OUTTAKING), superstructure))
         .onFalse(
             Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure)
                 .ignoringDisable(true));
-    operatorController
-        .rightTrigger()
+    teleop
+        .and(operatorController.rightTrigger())
         .whileTrue(createManualShortShotCommand())
         .onFalse(
             Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure)
                 .ignoringDisable(true));
-    operatorController.y().onTrue(createShotCalibrationCommand().onlyIf(pitTestAllowed));
-    operatorController.start().onTrue(new HardStopHomingCmd(hood).onlyIf(pitTestAllowed));
-    operatorController
-        .back()
+    pitTest.and(operatorController.y()).onTrue(createShotCalibrationCommand());
+    pitTest.and(operatorController.start()).onTrue(new HardStopHomingCmd(hood));
+    notAuto
+        .and(operatorController.back())
         .onTrue(Commands.runOnce(this::resetMechanismEncoders, tilter, hood).ignoringDisable(true));
-    operatorController.povUp().whileTrue(createManualJogCommand(hood, MANUAL_JOG_VOLTS));
-    operatorController.povDown().whileTrue(createManualJogCommand(hood, -MANUAL_JOG_VOLTS));
-    operatorController.povLeft().whileTrue(createManualJogCommand(tilter, -MANUAL_JOG_VOLTS));
-    operatorController.povRight().whileTrue(createManualJogCommand(tilter, MANUAL_JOG_VOLTS));
+    teleop
+        .and(operatorController.povUp())
+        .whileTrue(createManualJogCommand(hood, MANUAL_JOG_VOLTS));
+    teleop
+        .and(operatorController.povDown())
+        .whileTrue(createManualJogCommand(hood, -MANUAL_JOG_VOLTS));
+    teleop
+        .and(operatorController.povLeft())
+        .whileTrue(createManualJogCommand(tilter, -MANUAL_JOG_VOLTS));
+    teleop
+        .and(operatorController.povRight())
+        .whileTrue(createManualJogCommand(tilter, MANUAL_JOG_VOLTS));
   }
 
   public PitSystemCheckCmd createPitSystemCheckCommand() {
@@ -818,12 +930,21 @@ public class RobotContainer {
     }
     FieldPositions.setShopDimensions(shopLen, shopWid);
     if (fluxFig.hasParameter("fieldProfile")) {
+      String rawProfile = fluxFig.getString("fieldProfile").trim();
       try {
-        FieldPositions.setFieldProfile(
-            FieldPositions.FieldProfile.valueOf(fluxFig.getString("fieldProfile").trim()));
-      } catch (IllegalArgumentException ignored) {
-        FieldPositions.setFieldProfile(FieldPositions.FieldProfile.FULL_FIELD);
+        FieldPositions.setFieldProfile(FieldPositions.FieldProfile.valueOf(rawProfile));
+      } catch (IllegalArgumentException e) {
+        DriverStation.reportError(
+            "Invalid FluxFig fieldProfile='"
+                + rawProfile
+                + "' for "
+                + identity.name()
+                + "; failing closed to SHOP_5X3 bounded geofence.",
+            false);
+        FieldPositions.setFieldProfile(FieldPositions.FieldProfile.SHOP_5X3);
       }
+    } else {
+      FieldPositions.setFieldProfile(FieldPositions.FieldProfile.FULL_FIELD);
     }
   }
 
@@ -994,7 +1115,7 @@ public class RobotContainer {
 
   public Command getAutonomousCommand() {
     Command selected = autoChooser.get();
-    return (selected != null) ? selected : Commands.none().withName(SAFE_DEFAULT_AUTO_NAME);
+    return (selected != null) ? selected : createSafeDefaultAutoCommand();
   }
 
   /**

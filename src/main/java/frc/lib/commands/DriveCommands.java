@@ -8,6 +8,7 @@ import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.trajectory.TrapezoidProfile;
 import edu.wpi.first.units.Units;
 import edu.wpi.first.units.measure.Voltage;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.Subsystem;
@@ -82,6 +83,10 @@ public final class DriveCommands {
       BooleanSupplier deadManHeldSupplier) {
     return Commands.run(
         () -> {
+          if (!DriverStation.isTeleopEnabled()) {
+            drive.stopOutputs();
+            return;
+          }
           Translation2d linearPct =
               getLinearVelocityFromJoysticks(
                   xSupplier.getAsDouble(), ySupplier.getAsDouble(), linearSensitivity);

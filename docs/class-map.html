@@ -303,7 +303,7 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/RobotContainer.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/RobotContainer.java",
-    "lines": 1394,
+    "lines": 1513,
     "summary": "Unified 2026 roboRIO robot container configured dynamically by RobotIdentity and FluxFig CSVs (eliminating legacy `FuelRobotContainer` subclassing).",
     "methods": [
       "Translation2d HUB_TARGET_METERS = new Translation2d(4.626, 4.035)",
@@ -333,7 +333,7 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/Superstructure.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/Superstructure.java",
-    "lines": 433,
+    "lines": 437,
     "summary": "2026 `FUEL` / `CORAL` Superstructure state machine coordinating all 6 mechanisms (`Intake`, `Tilter`, `Indexer`, `Feeder`, dual counter-rotating `Shooter`, and `Hood`) with safety interlocks, FaultSupervisor automatic reverse unjamming, and 3D Pose3d visualization for Ghost Superstructure mode.",
     "methods": [
       "double AIM_HEADING_TOLERANCE_RAD = Math.toRadians(5.0)",
@@ -457,7 +457,7 @@
     "pkg": "frc.lib.commands",
     "relPath": "src/main/java/frc/lib/commands/DriveCommands.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/commands/DriveCommands.java",
-    "lines": 320,
+    "lines": 325,
     "summary": "Shared robot-agnostic swerve drive command factories: field-relative joystick drive with PiecewiseSensitivity and `SHOP_5X3` geofence protection, heading-locked drive, and automated wheel radius characterization.",
     "methods": [
       "Translation2d getLinearVelocityFromJoysticks(",
@@ -642,7 +642,7 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/Drive.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/Drive.java",
-    "lines": 625,
+    "lines": 635,
     "summary": "Pure AdvantageKit 250 Hz Swerve Drive subsystem (`Drive` + `GyroIO` + 4x `ModuleIO`) with built-in VirtualGeofence enforcement in `SHOP_5X3` mode, dynamic CG anti-tipping acceleration scaling, and FaultSupervisor stator current throttling.",
     "methods": [
       "Drive(SwerveConfig config, GyroIO gyroIo, ModuleIO... moduleIos)",
@@ -740,7 +740,7 @@
     "pkg": "frc.lib.vision",
     "relPath": "src/main/java/frc/lib/vision/Vision.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/vision/Vision.java",
-    "lines": 459,
+    "lines": 497,
     "summary": "Multi-camera AprilTag vision subsystem that drains the entire unread frame queue from ALL cameras every cycle (zero round-robin), computes quadratic `0.01 * d^2 / N^2` covariance, enforces finite-value, `0.30 s` peak yaw-rate (`1.6 rad/s`), `5 deg` tilt, `2.0 s` auto-start ignore, and timestamp freshness gates, checks FieldPositions bounds, and quarantines bent camera mounts via FaultSupervisor.",
     "methods": [
       "double MAX_VISION_TILT_RAD = Math.toRadians(5.0)",
@@ -1255,7 +1255,7 @@
     "pkg": "frc.robot.util",
     "relPath": "src/main/java/frc/robot/util/ShotCalculator.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/util/ShotCalculator.java",
-    "lines": 116,
+    "lines": 120,
     "summary": "2026 `FUEL`-only Shoot-on-the-Move ballistic solver (Team 254 / 1678 pattern) using WPILib InterpolatingDoubleTreeMap tables and iterative time-of-flight velocity lead compensation `p_virtual = p_target - v_robot * t_flight`.",
     "methods": [
       "ShotCalculator()",
@@ -1543,7 +1543,7 @@
     "id": "DesktopReplayVerificationTest",
     "name": "DesktopReplayVerificationTest.java",
     "relPath": "src/test/java/frc/simharness/DesktopReplayVerificationTest.java",
-    "lines": 199,
+    "lines": 220,
     "summary": "Isolated-JVM end-to-end verification of {@link Robot.Mode#REPLAY} (`./gradlew verifyReplay`): spawns a child JVM running {@link Robot#startCompetition()} with `WPILOGReader` + `setUseTiming(false)` (isolating AdvantageKit's EOF `System.exit(0)` from JUnit), then parses the flushed `replayed_sim.wpilog` and verifies timestamp-aligned `Drive/Pose` reproduces the original recorded run within `< 1 cm`.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/DesktopReplayVerificationTest.java"
   },
@@ -1591,7 +1591,7 @@
     "id": "Tier1ArchitectureHygieneTest",
     "name": "Tier1ArchitectureHygieneTest.java",
     "relPath": "src/test/java/frc/simharness/Tier1ArchitectureHygieneTest.java",
-    "lines": 824,
+    "lines": 924,
     "summary": "Tier 1 Verification Gate: Zero SmartDashboard/Preferences, Zero Per-Loop ControlRequest Allocations, strict frc.lib vs. frc.robot separation for BackTo2026, and STUDENTS.md / STUDENT-CHANGELOG.md synchronization.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier1ArchitectureHygieneTest.java"
   },
@@ -1599,7 +1599,7 @@
     "id": "Tier2DeterministicSolversTest",
     "name": "Tier2DeterministicSolversTest.java",
     "relPath": "src/test/java/frc/simharness/Tier2DeterministicSolversTest.java",
-    "lines": 5738,
+    "lines": 6539,
     "summary": "Tier 2 Verification Gate: Deterministic math, FluxFig 1-cell SystemCore/roboRIO fallback, FieldPositions bijection & profiles, 10,000-vector VirtualGeofence braking, AX=XB camera solver, 2026 FUEL Superstructure state machine & shot interlocks, Task 1.4 utilities (LoggedTunableNumber, PiecewiseSensitivity, VirtualBatterySim, SafeAutoBuilder, ShotCalculator), and Task 2.1 subsystems (250 Hz Drive + ModuleIOSim, full-queue Vision + VisionIOSim, MechanismIOSim, and Ghost Superstructure hybrid mode on CORAL/CHASSIS_3).",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier2DeterministicSolversTest.java"
   },

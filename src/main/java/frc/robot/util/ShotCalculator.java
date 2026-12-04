@@ -71,7 +71,11 @@ public class ShotCalculator {
     Translation2d toTarget = targetPosition.minus(robotPos);
     double staticDist = Math.max(1e-4, toTarget.getNorm());
 
-    double tof = tofSecondsMap.get(staticDist);
+    Double initialTof = tofSecondsMap.get(staticDist);
+    if (initialTof == null) {
+      return new ShotSolution(robotPose.getRotation(), staticDist, 0.0, 0.0, 0.0, 0.0);
+    }
+    double tof = initialTof;
     Translation2d virtualTarget = targetPosition;
     double effectiveDist = staticDist;
 

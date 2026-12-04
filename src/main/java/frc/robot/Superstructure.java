@@ -75,8 +75,8 @@ public class Superstructure extends SubsystemBase {
   private State state = State.IDLE;
   private double targetShooterRps = 0.0;
   private double targetHoodRot = 0.0;
-  private double aimHeadingErrorRad = 0.0;
-  private boolean shotInRange = true;
+  private double aimHeadingErrorRad = Double.POSITIVE_INFINITY;
+  private boolean shotInRange = false;
   private int virtualGamePieceCount = 1;
   private boolean shotDischargedInCurrentBurst = false;
   private boolean pendingTunableRefresh = false;
@@ -114,6 +114,8 @@ public class Superstructure extends SubsystemBase {
     }
     if (desiredState != State.SHOOTING) {
       shotDischargedInCurrentBurst = false;
+      aimHeadingErrorRad = Double.POSITIVE_INFINITY;
+      shotInRange = false;
     }
     if (desiredState == State.IDLE) {
       targetShooterRps = 0.0;
@@ -155,6 +157,8 @@ public class Superstructure extends SubsystemBase {
   public void prepShot(double shooterRps, double hoodRotations) {
     targetShooterRps = shooterRps;
     targetHoodRot = hoodRotations;
+    aimHeadingErrorRad = Double.POSITIVE_INFINITY;
+    shotInRange = false;
     shotDischargedInCurrentBurst = false;
     state = State.PREPPING_SHOT;
     applyStateSetpoints(false);

@@ -331,7 +331,17 @@ public class Drive extends SubsystemBase {
       Pose2d visionRobotPoseMeters,
       double timestampSeconds,
       Matrix<N3, N1> visionMeasurementStdDevs) {
-    lastVisionTimestampSec = Math.max(lastVisionTimestampSec, timestampSeconds);
+    addVisionMeasurement(visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs, true);
+  }
+
+  public void addVisionMeasurement(
+      Pose2d visionRobotPoseMeters,
+      double timestampSeconds,
+      Matrix<N3, N1> visionMeasurementStdDevs,
+      boolean trustedForFreshness) {
+    if (trustedForFreshness) {
+      lastVisionTimestampSec = Math.max(lastVisionTimestampSec, timestampSeconds);
+    }
     poseEstimator.addVisionMeasurement(
         visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
   }

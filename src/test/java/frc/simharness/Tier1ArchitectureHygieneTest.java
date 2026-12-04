@@ -1,6 +1,7 @@
 package frc.simharness;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import frc.lib.util.BackTo2026Translator;
@@ -14,8 +15,11 @@ import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -276,7 +280,10 @@ public class Tier1ArchitectureHygieneTest {
             && containerJava.contains("FluxFig/RestartRequired"),
         "RobotContainer.disabledPeriodic() must require restart instead of overwriting boot ConfigSHA256");
     assertTrue(
-        containerJava.contains(".b().whileTrue(") && containerJava.contains("isPitTestAllowed"),
+        (containerJava.contains(".b().whileTrue(")
+                || (containerJava.contains("driverController.b())")
+                    && containerJava.contains(".whileTrue(Commands.run(drive::stopWithX")))
+            && containerJava.contains("isPitTestAllowed"),
         "RobotContainer must bind X-Lock with .whileTrue(...) and gate pit/homing commands behind !FMS && Test");
     assertTrue(
         containerJava.contains("setRobotOrientation("),
@@ -604,6 +611,99 @@ public class Tier1ArchitectureHygieneTest {
     }
   }
 
+  @Test
+  public void testFluxPkgManifestHasZeroAdr005LeaksAndValidConfigSha() throws IOException {
+    Path buildGradle = Paths.get("build.gradle");
+    String gradleText = Files.readString(buildGradle, StandardCharsets.UTF_8);
+    assertFalse(
+        gradleText.contains("getHostName(") || gradleText.contains("InetAddress.getLocalHost"),
+        "build.gradle generateFluxPkgManifest must never embed InetAddress.getLocalHost().getHostName()");
+
+    Path stagedManifest = Paths.get("build/tmp/fluxpkg/manifest.json");
+    assertTrue(
+        Files.isRegularFile(stagedManifest),
+        "Expected generated manifest.json at " + stagedManifest + " (test must depend on generateFluxPkgManifest)");
+    auditFluxPkgManifestJson(
+        stagedManifest, Files.readString(stagedManifest, StandardCharsets.UTF_8));
+
+    Path packagesDir = Paths.get("build/packages");
+    if (Files.isDirectory(packagesDir)) {
+      List<Path> zips;
+      try (Stream<Path> walk = Files.list(packagesDir)) {
+        zips =
+            walk.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith("_fluxpkg.zip"))
+                .toList();
+      }
+      for (Path zipPath : zips) {
+        try (ZipFile zf = new ZipFile(zipPath.toFile())) {
+          ZipEntry entry = zf.getEntry("manifest.json");
+          assertTrue(entry != null, "Missing manifest.json inside " + zipPath.getFileName());
+          String json = new String(zf.getInputStream(entry).readAllBytes(), StandardCharsets.UTF_8);
+          auditFluxPkgManifestJson(zipPath, json);
+        }
+      }
+    }
+  }
+
+  private static void auditFluxPkgManifestJson(Path source, String json) {
+    String usrLocalGoogle = "/usr/" + "local/google";
+    String corpHost = "." + "c.googlers" + ".com";
+    String corpAltHost = "." + "corp.googlers" + ".com";
+    String depotGoogle3 = "//" + "depot/google3";
+    String googleSrc = "/google/" + "src/";
+    String activeUser = System.getProperty("user.name", "").trim();
+    Pattern nonRobotHome =
+        Pattern.compile("/home/(?!lvuser(?:/|$|\\s))[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+    Pattern macUsersHome = Pattern.compile("/Users/[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+
+    assertAdr005CleanText(
+        source,
+        "manifest.json",
+        json,
+        usrLocalGoogle,
+        corpHost,
+        corpAltHost,
+        depotGoogle3,
+        googleSrc,
+        activeUser,
+        nonRobotHome,
+        macUsersHome);
+    assertFalse(
+        json.toLowerCase(java.util.Locale.ROOT).contains("c:\\users\\"),
+        source.getFileName() + " manifest.json contains Windows user path");
+
+    Matcher shaMatcher =
+        Pattern.compile("\"configSha\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
+    assertTrue(
+        shaMatcher.find(),
+        source.getFileName() + " manifest.json missing valid quoted configSha field");
+    String configSha = shaMatcher.group(1);
+    assertTrue(
+        configSha.matches("[0-9a-fA-F]{8}") && !"00000000".equals(configSha),
+        source.getFileName() + " manifest.json has invalid or fail-open configSha: " + configSha);
+
+    Matcher authorMatcher =
+        Pattern.compile("\"authorLaptop\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+    assertTrue(
+        authorMatcher.find(),
+        source.getFileName() + " manifest.json missing authorLaptop field");
+    String author = authorMatcher.group(1);
+    assertTrue(
+        !author.isBlank(),
+        source.getFileName() + " manifest.json authorLaptop must be non-blank");
+    if (!activeUser.isBlank()
+        && !"lvuser".equalsIgnoreCase(activeUser)
+        && !"root".equalsIgnoreCase(activeUser)
+        && !"runner".equalsIgnoreCase(activeUser)
+        && !"cloudbuild".equalsIgnoreCase(activeUser)
+        && !"local".equalsIgnoreCase(activeUser)) {
+      assertFalse(
+          json.toLowerCase(java.util.Locale.ROOT)
+              .contains(activeUser.toLowerCase(java.util.Locale.ROOT)),
+          source.getFileName() + " manifest.json leaks active workstation username");
+    }
+  }
+
   private static void auditWpilogAdr005Clean(Path file) throws IOException {
     byte[] data = Files.readAllBytes(file);
     assertTrue(data.length >= 12, "WPILOG header truncated: " + file.getFileName());
@@ -806,7 +906,7 @@ public class Tier1ArchitectureHygieneTest {
     }
     assertTrue(
         violation == null,
-        "Committed replay fixture "
+        "Artifact "
             + file.getFileName()
             + " violates ADR-005 hygiene rule ("
             + violation

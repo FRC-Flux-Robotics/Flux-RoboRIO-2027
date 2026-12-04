@@ -88,6 +88,7 @@ test {
         exceptionFormat = "short"
     }
     outputs.upToDateWhen { false }
+    dependsOn 'generateFluxPkgManifest'
 }
 
 wpi.sim.addGui().defaultEnabled = true
@@ -238,37 +239,72 @@ tasks.register('generateFluxPkgManifest') {
     group = 'flux'
     description = 'Generates manifest.json (targetPlatform=roborio-2026, gitSha, configSha) for .fluxpkg.zip.'
     dependsOn 'syncLocalFluxFig'
+    outputs.upToDateWhen { false }
     doLast {
         def manifestDir = file("$buildDir/tmp/fluxpkg")
         manifestDir.mkdirs()
 
-        def configSha = "00000000"
-        try {
-            def javaExe = new File(System.getProperty("java.home"), "bin/java").absolutePath
-            if (!new File(javaExe).exists()) javaExe = "java"
-            def shaProc = new ProcessBuilder(
-                javaExe, "-jar", file("libs/fluxfig-1.0.0.jar").absolutePath,
-                "sha256", file("src/main/deploy/configs").absolutePath
-            ).directory(projectDir).start()
-            if (shaProc.waitFor() == 0) {
-                def out = shaProc.inputStream.text.trim()
-                if (out) configSha = out
+        def javaExe = new File(System.getProperty("java.home"), "bin/java").absolutePath
+        if (!new File(javaExe).exists()) javaExe = "java"
+        def shaProc = new ProcessBuilder(
+            javaExe, "-jar", file("libs/fluxfig-1.0.0.jar").absolutePath,
+            "sha256", file("src/main/deploy/configs").absolutePath
+        ).directory(projectDir).start()
+        def shaOut = shaProc.inputStream.text.trim()
+        def shaErr = shaProc.errorStream.text.trim()
+        int shaRc = shaProc.waitFor()
+        if (shaRc != 0 || !(shaOut ==~ /^[0-9a-fA-F]{8}$/) || shaOut == "00000000") {
+            throw new GradleException(
+                "generateFluxPkgManifest: failed to compute valid 8-hex configSha (rc=${shaRc}, out='${shaOut}', err='${shaErr}')"
+            )
+        }
+        def configSha = shaOut.toLowerCase(java.util.Locale.ROOT)
+
+        def requestedAuthor = project.findProperty('pkgAuthor')?.toString()?.trim()
+        def isCloudBuild = (System.getenv("BUILD_ID") ?: "").trim() != ""
+        def authorLaptop = requestedAuthor ?: (isCloudBuild ? "cloudbuild" : "local")
+
+        def activeUser = (System.getProperty("user.name") ?: "").trim()
+        def forbiddenPatterns = [
+            "/usr/" + "local/google",
+            "." + "c.googlers" + ".com",
+            "." + "corp.googlers" + ".com",
+            "//" + "depot/google3",
+            "/google/" + "src/",
+            "c:\\users\\"
+        ]
+        def checkAdr005Clean = { String fieldName, String val ->
+            def lower = (val ?: "").toLowerCase(java.util.Locale.ROOT)
+            for (String pat : forbiddenPatterns) {
+                if (lower.contains(pat)) {
+                    throw new GradleException("generateFluxPkgManifest: ADR-005 violation in ${fieldName}")
+                }
             }
-        } catch (Exception ignored) {}
+            if ((val ?: "") =~ /(?i)\/home\/(?!lvuser(?:\/|$|\s))[a-z0-9._-]+/
+                    || (val ?: "") =~ /(?i)\/Users\/[a-z0-9._-]+/) {
+                throw new GradleException("generateFluxPkgManifest: ADR-005 home-path violation in ${fieldName}")
+            }
+            if (!activeUser.isEmpty()
+                    && !["lvuser", "root", "runner", "cloudbuild", "local"].contains(activeUser.toLowerCase(java.util.Locale.ROOT))
+                    && lower.contains(activeUser.toLowerCase(java.util.Locale.ROOT))) {
+                throw new GradleException("generateFluxPkgManifest: ADR-005 active username violation in ${fieldName}")
+            }
+        }
+        checkAdr005Clean("packageName", fluxPkgMeta.packageName)
+        checkAdr005Clean("channel", fluxPkgMeta.channel)
+        checkAdr005Clean("gitSha", fluxPkgMeta.gitSha)
+        checkAdr005Clean("configSha", configSha)
+        checkAdr005Clean("authorLaptop", authorLaptop)
 
-        def authorLaptop = "cloudbuild"
-        try {
-            authorLaptop = java.net.InetAddress.getLocalHost().getHostName()
-        } catch (Exception ignored) {}
-
+        def jsonStr = { Object s -> groovy.json.JsonOutput.toJson(s.toString()) }
         def manifestJson = """{
-  "packageName": "${fluxPkgMeta.packageName}",
+  "packageName": ${jsonStr(fluxPkgMeta.packageName)},
   "targetPlatform": "roborio-2026",
-  "channel": "${fluxPkgMeta.channel}",
-  "gitSha": "${fluxPkgMeta.gitSha}",
+  "channel": ${jsonStr(fluxPkgMeta.channel)},
+  "gitSha": ${jsonStr(fluxPkgMeta.gitSha)},
   "gitDirty": ${fluxPkgMeta.gitDirty},
-  "configSha": "${configSha}",
-  "authorLaptop": "${authorLaptop}"
+  "configSha": ${jsonStr(configSha)},
+  "authorLaptop": ${jsonStr(authorLaptop)}
 }
 """
         new File(manifestDir, "manifest.json").setText(manifestJson, "UTF-8")
