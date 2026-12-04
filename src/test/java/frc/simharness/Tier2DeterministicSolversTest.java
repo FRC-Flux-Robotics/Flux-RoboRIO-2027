@@ -867,6 +867,41 @@ public class Tier2DeterministicSolversTest {
   }
 
   @Test
+  public void testChassis3ConfirmedRectangularGeometryAndOutdoorBounds() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    fig.setActiveProfile("CHASSIS_3");
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+
+    assertEquals(0.6812788, cfg.trackWidthMeters(), 1e-6);
+    assertEquals(0.4780788, cfg.wheelBaseMeters(), 1e-6);
+
+    assertEquals("FL", cfg.corners()[0].name());
+    assertEquals(0.2390394, cfg.corners()[0].moduleTranslation().getX(), 1e-6);
+    assertEquals(0.3406394, cfg.corners()[0].moduleTranslation().getY(), 1e-6);
+
+    assertEquals("FR", cfg.corners()[1].name());
+    assertEquals(0.2390394, cfg.corners()[1].moduleTranslation().getX(), 1e-6);
+    assertEquals(-0.3406394, cfg.corners()[1].moduleTranslation().getY(), 1e-6);
+
+    assertEquals("BL", cfg.corners()[2].name());
+    assertEquals(-0.2390394, cfg.corners()[2].moduleTranslation().getX(), 1e-6);
+    assertEquals(0.3406394, cfg.corners()[2].moduleTranslation().getY(), 1e-6);
+
+    assertEquals("BR", cfg.corners()[3].name());
+    assertEquals(-0.2390394, cfg.corners()[3].moduleTranslation().getX(), 1e-6);
+    assertEquals(-0.3406394, cfg.corners()[3].moduleTranslation().getY(), 1e-6);
+
+    assertEquals(0.0508, cfg.wheelRadiusMeters(), 1e-6);
+    assertEquals(6.394736842105262, cfg.driveGearRatio(), 1e-9);
+    assertEquals(12.1, cfg.turnGearRatio(), 1e-6);
+    assertEquals("Drivetrain", cfg.canBus());
+    assertEquals("rio", fig.getString("auxCanBus"));
+    assertEquals(9.144, fig.getDouble("shopLengthMeters"), 1e-6);
+    assertEquals(9.144, fig.getDouble("shopWidthMeters"), 1e-6);
+    assertEquals("FULL_FIELD", fig.getString("fieldProfile"));
+  }
+
+  @Test
   public void testStudentDefaultAutoAndExampleAutoRender2026FieldShootingVideo() throws Exception {
     Path configDir = Paths.get("src/main/deploy/configs");
     RobotContainer fuelContainer = new RobotContainer(RobotIdentity.FUEL, configDir, true);
@@ -4641,11 +4676,11 @@ public class Tier2DeterministicSolversTest {
               .replace(
                   "auxCanBus,rio,can_s4,rio,can_s4,rio,,rio,rio",
                   "auxCanBus,rio,can_s4,rio,can_s4,rio,,rio,Drivetrain")
-              .replace(
-                  "shopLengthMeters,5.0,5.0,5.0,5.0,5.0,,5.0,5.0",
+              .replaceFirst(
+                  "(?m)^shopLengthMeters,.*$",
                   "shopLengthMeters,0.5,5.0,5.0,5.0,5.0,,5.0,0.5")
-              .replace(
-                  "shopWidthMeters,3.0,3.0,3.0,3.0,3.0,,3.0,3.0",
+              .replaceFirst(
+                  "(?m)^shopWidthMeters,.*$",
                   "shopWidthMeters,0.8,3.0,3.0,3.0,3.0,,3.0,0.8");
       Files.writeString(paramsPath, csv);
 
@@ -4676,8 +4711,8 @@ public class Tier2DeterministicSolversTest {
       Files.writeString(
           shopLenParams,
           Files.readString(shopLenParams)
-              .replace(
-                  "shopLengthMeters,5.0,5.0,5.0,5.0,5.0,,5.0,5.0",
+              .replaceFirst(
+                  "(?m)^shopLengthMeters,.*$",
                   "shopLengthMeters,0.5,5.0,5.0,5.0,5.0,,5.0,0.5"));
       container = new RobotContainer(RobotIdentity.CHASSIS_3, shopLenOnlyDir, true);
       assertEquals(5.0, FieldPositions.getShopMaxX() - FieldPositions.getShopMinX(), 1e-6);
@@ -4697,8 +4732,8 @@ public class Tier2DeterministicSolversTest {
       Files.writeString(
           shopWidParams,
           Files.readString(shopWidParams)
-              .replace(
-                  "shopWidthMeters,3.0,3.0,3.0,3.0,3.0,,3.0,3.0",
+              .replaceFirst(
+                  "(?m)^shopWidthMeters,.*$",
                   "shopWidthMeters,0.8,3.0,3.0,3.0,3.0,,3.0,0.8"));
       container = new RobotContainer(RobotIdentity.CHASSIS_3, shopWidOnlyDir, true);
       assertEquals(5.0, FieldPositions.getShopMaxX() - FieldPositions.getShopMinX(), 1e-6);
