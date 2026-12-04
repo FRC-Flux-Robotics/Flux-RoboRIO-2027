@@ -107,7 +107,7 @@ public class ShopStressSuiteCmd extends Command {
 
   @Override
   public void end(boolean interrupted) {
-    drive.stop();
+    drive.stopOutputs();
     FieldPositions.setFieldProfile(previousProfile);
     Logger.recordOutput("ShopStressSuite/Completed", !interrupted && loopCount >= TOTAL_LOOPS);
   }

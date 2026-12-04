@@ -264,14 +264,19 @@ public class RobotContainer {
     this.bootEffectiveSnapshot = this.fluxFig.getEffectiveSnapshot();
     this.bootDiskFingerprint = computeConfigDiskFingerprint(configDir);
 
-    String coordSysName = fluxFig.getString("coordinateSystem");
+    String coordSysName =
+        fluxFig.hasParameter("coordinateSystem")
+            ? fluxFig.getString("coordinateSystem")
+            : "WALL_BLUE_2026";
     FieldPositions.setCoordinateSystem(
         "CENTER_RED_2027".equalsIgnoreCase(coordSysName)
             ? FieldPositions.CoordinateSystem.CENTER_RED_2027
             : FieldPositions.CoordinateSystem.WALL_BLUE_2026);
     applyFieldAndArenaConfig();
 
-    boolean simMissingMechs = fluxFig.getBoolean("simulateMissingMechanisms");
+    boolean simMissingMechs =
+        fluxFig.hasParameter("simulateMissingMechanisms")
+            && fluxFig.getBoolean("simulateMissingMechanisms");
     this.ghostSuperstructureActive =
         simMissingMechs
             || identity == RobotIdentity.CORAL
@@ -283,7 +288,11 @@ public class RobotContainer {
     this.cameraCount = camConfigs.length;
     this.faultSupervisor = new FaultSupervisor(Math.max(1, camConfigs.length));
     this.virtualBatterySim = new VirtualBatterySim(12.6, 0.015);
-    String auxCanBus = fluxFig.getString("auxCanBus");
+    String auxCanBus = fluxFig.hasParameter("auxCanBus") ? fluxFig.getString("auxCanBus") : "rio";
+    if (!fluxFig.hasParameter("auxCanBus")) {
+      DriverStation.reportWarning(
+          "Missing FluxFig auxCanBus for " + identity.name() + "; falling back to 'rio'.", false);
+    }
     this.batteryIo = createSafeBatteryIo(this.robotMode, auxCanBus, this.virtualBatterySim);
     this.batteryMonitor = new BatteryMonitor(this.batteryIo, fluxFig);
     this.shotCalculator = ShotCalculator.fromFluxFig(fluxFig);
@@ -341,7 +350,10 @@ public class RobotContainer {
 
     VisionIO[] visionIos = new VisionIO[camConfigs.length];
     if (camConfigs.length > 0) {
-      String visionBackend = fluxFig.getString("visionBackend");
+      String visionBackend =
+          fluxFig.hasParameter("visionBackend")
+              ? fluxFig.getString("visionBackend")
+              : "PHOTONVISION_NT4";
       if (this.robotMode == Robot.Mode.REPLAY) {
         for (int i = 0; i < camConfigs.length; i++) {
           visionIos[i] = new VisionIO() {};
@@ -709,7 +721,7 @@ public class RobotContainer {
                   },
                   Set.of(drive)));
     }
-    driverController.b().whileTrue(Commands.run(drive::stopWithX, drive));
+    driverController.b().whileTrue(Commands.run(drive::stopWithX, drive).finallyDo(drive::stopOutputs));
     driverController.y().onTrue(Commands.runOnce(this::resetFieldHeading).ignoringDisable(true));
     driverController.start().onTrue(createPitSystemCheckCommand().onlyIf(pitTestAllowed));
     driverController

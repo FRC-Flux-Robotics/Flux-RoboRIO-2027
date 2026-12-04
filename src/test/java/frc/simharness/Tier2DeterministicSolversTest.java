@@ -4392,6 +4392,10 @@ public class Tier2DeterministicSolversTest {
       DriverStationSim.setEnabled(false);
       DriverStationSim.notifyNewData();
       robot.robotInit();
+      assertEquals(
+          RobotIdentity.CHASSIS_3,
+          robot.getRobotContainer().getIdentity(),
+          "Robot.robotInit() must honor -Dflux.robotIdentity=CHASSIS_3 rather than falling back");
 
       driverSim.setLeftY(-0.8);
       driverSim.setLeftX(-0.5);
@@ -5240,6 +5244,499 @@ public class Tier2DeterministicSolversTest {
       }
     } finally {
       deleteTree(tempRoot);
+    }
+  }
+
+  @Test
+  public void testDisableDuringNonJoystickCommandsKeepsNeutralOut() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-lc02-disable-neutral-");
+    Path stateFile = tmpDir.resolve("flux-robot-state");
+    String prevLogDir = System.getProperty("flux.logDir");
+    String prevWriteWpilog = System.getProperty("flux.simWriteWpilog");
+    String prevIdentity = System.getProperty("flux.robotIdentity");
+    System.setProperty("flux.logDir", tmpDir.resolve("logs").toString());
+    System.setProperty("flux.simWriteWpilog", "false");
+    System.setProperty("flux.robotIdentity", "CHASSIS_3");
+    CommandScheduler.getInstance().cancelAll();
+    CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+
+    XboxControllerSim driverSim = new XboxControllerSim(0);
+    try (Robot robot = new Robot(stateFile)) {
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      robot.robotInit();
+      assertEquals(RobotIdentity.CHASSIS_3, robot.getRobotContainer().getIdentity());
+
+      // Trigger PitSystemCheckCmd via Driver Start in Test mode, then disable mid-step before
+      // robotPeriodic() -> CommandScheduler.run() runs (matching IterativeRobotBase.loopFunc()).
+      DriverStationSim.setTest(true);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      robot.testInit();
+      driverSim.setStartButton(true);
+      driverSim.notifyNewData();
+      robot.robotPeriodic();
+      driverSim.setStartButton(false);
+      driverSim.notifyNewData();
+
+      Drive drive = robot.getRobotContainer().getDrive();
+      for (int i = 0; i < 12; i++) {
+        robot.robotPeriodic();
+      }
+      Rotation2d preDisableAngle0 = drive.getModuleAngle(0);
+      assertTrue(
+          Math.abs(MathUtil.inputModulus(preDisableAngle0.getDegrees(), -180.0, 180.0)) > 20.0,
+          "PitSystemCheckCmd corner 0 should steer away from 0 deg before Disable (got "
+              + preDisableAngle0.getDegrees()
+              + " deg)");
+
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      robot.disabledInit();
+      for (int i = 0; i < 8; i++) {
+        robot.robotPeriodic();
+      }
+      assertTrue(
+          Math.abs(drive.getModuleAngle(0).minus(preDisableAngle0).getDegrees()) < 1.5,
+          "Disabling mid-PitSystemCheckCmd must keep NeutralOut without snapping toward 0 deg"
+              + " (before="
+              + preDisableAngle0.getDegrees()
+              + ", after="
+              + drive.getModuleAngle(0).getDegrees()
+              + ")");
+      assertTrue(
+          Math.abs(drive.getAverageTurnAppliedVolts()) < 0.05,
+          "Turn motor volts must stay at NeutralOut after disabling mid-PitSystemCheckCmd");
+
+      // Prove disabledInit() cancels active commands BEFORE robotPeriodic() -> CommandScheduler.run()
+      // even for a command whose end() calls drive.stop().
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      Command legacyStopCmd =
+          Commands.run(() -> drive.runVelocity(new ChassisSpeeds(0.0, 1.5, 0.0)), drive)
+              .finallyDo(drive::stop);
+      CommandScheduler.getInstance().schedule(legacyStopCmd);
+      for (int i = 0; i < 8; i++) {
+        robot.robotPeriodic();
+      }
+      assertTrue(
+          CommandScheduler.getInstance().isScheduled(legacyStopCmd),
+          "legacyStopCmd must be scheduled before Disable");
+      Rotation2d preLegacyDisableAngle0 = drive.getModuleAngle(0);
+      assertTrue(
+          Math.abs(MathUtil.inputModulus(preLegacyDisableAngle0.getDegrees(), -180.0, 180.0)) > 20.0,
+          "legacyStopCmd should steer corner 0 well away from 0 deg before Disable");
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      robot.disabledInit();
+      assertFalse(
+          CommandScheduler.getInstance().isScheduled(legacyStopCmd),
+          "disabledInit() must cancel active commands synchronously before stopDrive()");
+      for (int i = 0; i < 8; i++) {
+        robot.robotPeriodic();
+      }
+      assertTrue(
+          Math.abs(drive.getModuleAngle(0).minus(preLegacyDisableAngle0).getDegrees()) < 1.5,
+          "disabledInit() cancelAll()+stopDrive() must hold NeutralOut even after a legacy drive.stop() end handler");
+      assertTrue(
+          Math.abs(drive.getAverageTurnAppliedVolts()) < 0.05,
+          "Turn motor volts must stay at NeutralOut after disabling mid-command (got "
+              + drive.getAverageTurnAppliedVolts()
+              + ")");
+
+      // Verify spy ModuleIO sees stop() with zero post-stop setTurnPosition() across every
+      // non-joystick drive command on cancel/end.
+      FluxFig spyFig = new FluxFig(Paths.get("src/main/deploy/configs"));
+      SwerveConfig spyCfg = SwerveConfig.fromFluxFig(spyFig, "CHASSIS_3");
+      int[] stopCalls = new int[4];
+      int[] turnCmdsAfterStop = new int[4];
+      boolean[] armedStopCheck = new boolean[4];
+      boolean[] stoppedAfterArm = new boolean[4];
+      boolean[] lastActionWasStop = new boolean[4];
+      ModuleIO[] spyModules = new ModuleIO[4];
+      for (int i = 0; i < 4; i++) {
+        final int idx = i;
+        spyModules[i] =
+            new ModuleIOSim(spyCfg) {
+              @Override
+              public void setTurnPosition(Rotation2d angle) {
+                if (armedStopCheck[idx]) {
+                  lastActionWasStop[idx] = false;
+                  if (stoppedAfterArm[idx]) {
+                    turnCmdsAfterStop[idx]++;
+                  }
+                }
+                super.setTurnPosition(angle);
+              }
+
+              @Override
+              public void setDriveVelocity(double velocityRadPerSec) {
+                if (armedStopCheck[idx]) {
+                  lastActionWasStop[idx] = false;
+                }
+                super.setDriveVelocity(velocityRadPerSec);
+              }
+
+              @Override
+              public void stop() {
+                if (armedStopCheck[idx]) {
+                  stopCalls[idx]++;
+                  stoppedAfterArm[idx] = true;
+                  lastActionWasStop[idx] = true;
+                }
+                super.stop();
+              }
+            };
+      }
+      Drive spyDrive = new Drive(spyCfg, new GyroIO() {}, spyModules);
+      spyDrive.setPose(new Pose2d(2.0, 2.0, Rotation2d.kZero));
+      PiecewiseSensitivity sens = robot.getRobotContainer().getJoystickSensitivity();
+      Superstructure sup = robot.getRobotContainer().getSuperstructure();
+      ShotCalculator shotCalc = robot.getRobotContainer().getShotCalculator();
+
+      List<Command> nonJoystickCommands =
+          List.of(
+              new PitSystemCheckCmd(spyDrive, List.of(), List.of(), () -> {}),
+              new DriveToPose(spyDrive, new Pose2d(3.5, 3.0, Rotation2d.fromDegrees(45.0))),
+              DriveCommands.joystickDriveAtAngle(
+                  spyDrive, sens, () -> 0.0, () -> 0.6, () -> Rotation2d.fromDegrees(60.0), () -> true),
+              DriveCommands.wheelRadiusCharacterization(spyDrive),
+              DriveCommands.sysIdTranslationQuasistatic(spyDrive, SysIdRoutine.Direction.kForward),
+              DriveCommands.sysIdTranslationDynamic(spyDrive, SysIdRoutine.Direction.kForward),
+              DriveCommands.sysIdSteerQuasistatic(spyDrive, SysIdRoutine.Direction.kForward),
+              DriveCommands.sysIdSteerDynamic(spyDrive, SysIdRoutine.Direction.kForward),
+              DriveCommands.sysIdRotationQuasistatic(spyDrive, SysIdRoutine.Direction.kForward),
+              DriveCommands.sysIdRotationDynamic(spyDrive, SysIdRoutine.Direction.kForward),
+              StudentAutoRoutines.driveTimedVelocity(spyDrive, 0.0, 1.5, 0.0, 2.0),
+              StudentAutoRoutines.createAimAndShootHubCommand(spyDrive, sup, shotCalc, 2.0),
+              StudentAutoRoutines.createShootOnTheMoveCircleCommand(
+                  spyDrive, sup, shotCalc, 1.5, 2.0),
+              new ShopStressSuiteCmd(spyDrive, () -> true),
+              new ZeroPriorBootstrapCmd(
+                  spyDrive, robot.getRobotContainer().getVision(), () -> true),
+              Commands.run(spyDrive::stopWithX, spyDrive).finallyDo(spyDrive::stopOutputs));
+
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+
+      for (int cIdx = 0; cIdx < nonJoystickCommands.size(); cIdx++) {
+        Command cmd = nonJoystickCommands.get(cIdx);
+        CommandScheduler.getInstance().cancelAll();
+        for (int i = 0; i < 4; i++) {
+          armedStopCheck[i] = false;
+          stoppedAfterArm[i] = false;
+          lastActionWasStop[i] = false;
+          stopCalls[i] = 0;
+          turnCmdsAfterStop[i] = 0;
+        }
+        spyDrive.runVelocity(new ChassisSpeeds(0.0, 1.5, 0.0));
+        for (int s = 0; s < 5; s++) {
+          spyDrive.periodic();
+        }
+        CommandScheduler.getInstance().schedule(cmd);
+        for (int s = 0; s < 4; s++) {
+          CommandScheduler.getInstance().run();
+          spyDrive.periodic();
+        }
+        assertTrue(
+            CommandScheduler.getInstance().isScheduled(cmd),
+            "Command #" + cIdx + " must be actively scheduled before cancel");
+        for (int i = 0; i < 4; i++) {
+          armedStopCheck[i] = true;
+        }
+        cmd.cancel();
+        CommandScheduler.getInstance().run();
+        for (int i = 0; i < 4; i++) {
+          assertTrue(
+              stopCalls[i] >= 1,
+              "Command #" + cIdx + " cancel must invoke ModuleIO.stop() on corner " + i);
+          assertTrue(
+              lastActionWasStop[i],
+              "Command #" + cIdx + " cancel must leave ModuleIO in stop() neutral on corner " + i);
+          assertEquals(
+              0,
+              turnCmdsAfterStop[i],
+              "Command #" + cIdx + " cancel must not call setTurnPosition() after stop() on corner " + i);
+        }
+      }
+
+      // Also verify SafeAutoBuilder path follower invoked via Drive.followPathCommand cuts outputs
+      // cleanly on cancel without commanding a 0-deg steer snap.
+      CommandScheduler.getInstance().cancelAll();
+      Pose2d hubStart = SafeAutoBuilder.getPathStartingPose("Hub to Depot").orElseThrow();
+      spyDrive.setPose(hubStart);
+      for (int i = 0; i < 4; i++) {
+        armedStopCheck[i] = false;
+        stoppedAfterArm[i] = false;
+        lastActionWasStop[i] = false;
+        stopCalls[i] = 0;
+        turnCmdsAfterStop[i] = 0;
+      }
+      Command pathCmd = spyDrive.followPathCommand("Hub to Depot");
+      CommandScheduler.getInstance().schedule(pathCmd);
+      for (int s = 0; s < 6; s++) {
+        CommandScheduler.getInstance().run();
+        spyDrive.periodic();
+      }
+      for (int i = 0; i < 4; i++) {
+        armedStopCheck[i] = true;
+      }
+      pathCmd.cancel();
+      CommandScheduler.getInstance().run();
+      for (int i = 0; i < 4; i++) {
+        assertTrue(stopCalls[i] >= 1, "followPathCommand cancel must call ModuleIO.stop() on corner " + i);
+        assertTrue(
+            lastActionWasStop[i],
+            "followPathCommand cancel must leave ModuleIO in stop() neutral on corner " + i);
+        assertEquals(
+            0,
+            turnCmdsAfterStop[i],
+            "followPathCommand cancel must not command setTurnPosition() after stop() on corner " + i);
+      }
+    } finally {
+      driverSim.setStartButton(false);
+      driverSim.notifyNewData();
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      if (prevLogDir == null) {
+        System.clearProperty("flux.logDir");
+      } else {
+        System.setProperty("flux.logDir", prevLogDir);
+      }
+      if (prevWriteWpilog == null) {
+        System.clearProperty("flux.simWriteWpilog");
+      } else {
+        System.setProperty("flux.simWriteWpilog", prevWriteWpilog);
+      }
+      if (prevIdentity == null) {
+        System.clearProperty("flux.robotIdentity");
+      } else {
+        System.setProperty("flux.robotIdentity", prevIdentity);
+      }
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testRunVelocityBrownoutDesaturatesAndRejectsNaN() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+    double[] lastWheelCmdMps = new double[4];
+    ModuleIO[] spyModules = new ModuleIO[4];
+    for (int i = 0; i < 4; i++) {
+      final int cornerIdx = i;
+      spyModules[i] =
+          new ModuleIOSim(cfg) {
+            @Override
+            public void setDriveVelocity(double velocityRadPerSec) {
+              lastWheelCmdMps[cornerIdx] = velocityRadPerSec * cfg.wheelRadiusMeters();
+              super.setDriveVelocity(velocityRadPerSec);
+            }
+          };
+    }
+    Drive drive = new Drive(cfg, new GyroIO() {}, spyModules);
+    drive.setRuntimeSpeedLimits(4.5, 10.0);
+
+    // Trigger brownout load-shedding (7.6 V / 30 mOhm -> brownoutDemandScale ~ 0.6333).
+    FaultSupervisor sup = new FaultSupervisor(1);
+    for (int i = 0; i < 10; i++) {
+      sup.updateBatteryProtection(7.6, 30.0, 0.02);
+    }
+    drive.applyBatteryProtection(sup);
+    double brownoutScale = drive.getBrownoutDemandScale();
+    assertTrue(
+        brownoutScale < 0.70 && brownoutScale >= 0.58,
+        "Expected active brownout demand scale in [0.58, 0.70), got " + brownoutScale);
+
+    // Saturated diagonal + spin command must desaturate against runtimeMaxLinearSpeedMps * scale.
+    drive.runVelocity(new ChassisSpeeds(3.18, 3.18, 10.0));
+    double expectedBrownoutCap = 4.5 * brownoutScale;
+    double maxObservedWheelMps = 0.0;
+    for (double wheelMps : lastWheelCmdMps) {
+      assertTrue(Double.isFinite(wheelMps), "Wheel setpoint must be finite");
+      maxObservedWheelMps = Math.max(maxObservedWheelMps, Math.abs(wheelMps));
+      assertTrue(
+          Math.abs(wheelMps) <= expectedBrownoutCap + 1e-6,
+          "Brownout-scaled wheel setpoint must stay <= "
+              + expectedBrownoutCap
+              + " m/s (got "
+              + wheelMps
+              + ")");
+    }
+    assertTrue(
+        maxObservedWheelMps > 1.0,
+        "Expected non-zero saturated wheel command under brownout (got " + maxObservedWheelMps + ")");
+
+    // Stacking maxAccelScale=0.5 must further tighten wheel desaturation ceiling.
+    drive.setMaxAccelerationScale(0.5);
+    drive.runVelocity(new ChassisSpeeds(3.18, 3.18, 10.0));
+    double expectedStackedCap = 4.5 * brownoutScale * 0.5;
+    for (double wheelMps : lastWheelCmdMps) {
+      assertTrue(
+          Math.abs(wheelMps) <= expectedStackedCap + 1e-6,
+          "Stacked accel+brownout wheel setpoint must stay <= "
+              + expectedStackedCap
+              + " m/s (got "
+              + wheelMps
+              + ")");
+    }
+
+    // Non-finite ChassisSpeeds (NaN / +/-Infinity) must zero safely and never poison odometry.
+    drive.setMaxAccelerationScale(1.0);
+    ChassisSpeeds[] badSpeeds = {
+      new ChassisSpeeds(Double.NaN, 0.0, 0.0),
+      new ChassisSpeeds(Double.NaN, 0.0, Double.NaN),
+      new ChassisSpeeds(2.0, Double.POSITIVE_INFINITY, 0.0),
+      new ChassisSpeeds(0.0, 0.0, Double.NEGATIVE_INFINITY)
+    };
+    for (ChassisSpeeds bad : badSpeeds) {
+      drive.runVelocity(bad);
+      ChassisSpeeds last = drive.getLastCommandedSpeeds();
+      assertEquals(0.0, last.vxMetersPerSecond, 1e-9);
+      assertEquals(0.0, last.vyMetersPerSecond, 1e-9);
+      assertEquals(0.0, last.omegaRadiansPerSecond, 1e-9);
+      for (double wheelMps : lastWheelCmdMps) {
+        assertTrue(Double.isFinite(wheelMps) && Math.abs(wheelMps) < 1e-9);
+      }
+      drive.periodic();
+      assertTrue(Double.isFinite(drive.getPose().getX()));
+      assertTrue(Double.isFinite(drive.getPose().getY()));
+      assertTrue(Double.isFinite(drive.getPose().getRotation().getRadians()));
+    }
+  }
+
+  @Test
+  public void testBootBlankOptionalAndMissingRequiredKeys() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-rs02-blank-keys-");
+    try {
+      Path srcCfgDir = Paths.get("src/main/deploy/configs");
+      List<String> lines = Files.readAllLines(srcCfgDir.resolve("parameters.csv"));
+      List<String> allKeys = new ArrayList<>();
+      for (int i = 1; i < lines.size(); i++) {
+        String trimmed = lines.get(i).trim();
+        if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
+          allKeys.add(trimmed.split(",", -1)[0].trim());
+        }
+      }
+      assertEquals(26, allKeys.size(), "Expected all 26 parameters.csv keys to be audited");
+
+      Set<String> requiredSwerveKeys =
+          Set.of(
+              "swerveCanBus",
+              "pigeonId",
+              "trackWidthMeters",
+              "wheelBaseMeters",
+              "wheelRadiusMeters",
+              "driveGearRatio",
+              "turnGearRatio",
+              "maxLinearSpeedMps",
+              "maxAngularSpeedRadPerSec",
+              "driveStatorLimitAmps",
+              "driveSupplyLimitAmps",
+              "driveSlipCurrentAmps");
+
+      for (String key : allKeys) {
+        Path caseDir = tmpDir.resolve("blank-" + key);
+        Files.createDirectories(caseDir);
+        try (var stream = Files.list(srcCfgDir)) {
+          for (Path src : stream.filter(Files::isRegularFile).toList()) {
+            Files.copy(src, caseDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+          }
+        }
+        String rawCsv = Files.readString(caseDir.resolve("parameters.csv"), StandardCharsets.UTF_8);
+        String blankedCsv =
+            rawCsv.replaceFirst("(?m)^" + java.util.regex.Pattern.quote(key) + ",.*$", key + ",,,,,,,,");
+        Files.writeString(caseDir.resolve("parameters.csv"), blankedCsv, StandardCharsets.UTF_8);
+
+        FluxFig loaded = FluxFig.load(caseDir, "CHASSIS_3");
+        List<String> errors = loaded.validateStrict();
+        if (requiredSwerveKeys.contains(key)) {
+          assertFalse(
+              errors.isEmpty(),
+              "Blanking essential swerve key '"
+                  + key
+                  + "' must be rejected by FluxFig.validateStrict()");
+          assertTrue(
+              errors.stream().anyMatch(e -> e.contains(key) && e.contains("CHASSIS_3")),
+              "Expected validateStrict() error naming " + key + " and CHASSIS_3, got " + errors);
+        } else {
+          assertTrue(
+              errors.isEmpty(),
+              "Blanking optional key '" + key + "' should remain valid: " + errors);
+          RobotContainer container = new RobotContainer(RobotIdentity.CHASSIS_3, caseDir, true);
+          try {
+            assertEquals(RobotIdentity.CHASSIS_3, container.getIdentity());
+            if ("auxCanBus".equals(key)) {
+              assertEquals("rio", container.getBatteryIo().getAuxCanBus());
+            } else if ("coordinateSystem".equals(key)) {
+              assertEquals(CoordinateSystem.WALL_BLUE_2026, FieldPositions.getCoordinateSystem());
+            }
+          } finally {
+            container.close();
+          }
+        }
+      }
+
+      // Also confirm blank visionBackend boots cleanly on a camera-equipped identity (FUEL).
+      Path fuelBlankVisionDir = tmpDir.resolve("fuel-blank-vision");
+      Files.createDirectories(fuelBlankVisionDir);
+      try (var stream = Files.list(srcCfgDir)) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(
+              src, fuelBlankVisionDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+        }
+      }
+      String fuelParams =
+          Files.readString(fuelBlankVisionDir.resolve("parameters.csv"), StandardCharsets.UTF_8)
+              .replaceFirst("(?m)^visionBackend,.*$", "visionBackend,,,,,,,,");
+      Files.writeString(
+          fuelBlankVisionDir.resolve("parameters.csv"), fuelParams, StandardCharsets.UTF_8);
+      RobotContainer fuelContainer = new RobotContainer(RobotIdentity.FUEL, fuelBlankVisionDir, true);
+      try {
+        assertEquals(3, fuelContainer.getCameraCount());
+      } finally {
+        fuelContainer.close();
+      }
+    } finally {
+      FieldPositions.setCoordinateSystem(CoordinateSystem.WALL_BLUE_2026);
+      FieldPositions.resetShopDimensions();
+      FieldPositions.setFieldProfile(FieldProfile.FULL_FIELD);
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testSimRobotIdentityPropertyResolvesRequestedIdentityAndRejectsFallback() {
+    String prevIdentity = System.getProperty("flux.robotIdentity");
+    try {
+      for (RobotIdentity expected :
+          new RobotIdentity[] {
+            RobotIdentity.CHASSIS_3,
+            RobotIdentity.CORAL,
+            RobotIdentity.FUEL,
+            RobotIdentity.COMP_2027
+          }) {
+        System.setProperty("flux.robotIdentity", expected.name());
+        RobotIdentity resolved = RobotIdentity.detect();
+        assertEquals(expected, resolved, "RobotIdentity.detect() must honor -Dflux.robotIdentity");
+        assertEquals("SYSTEM_PROPERTY", RobotIdentity.getLastResolutionSource());
+        assertFalse(RobotIdentity.usedFallback());
+      }
+    } finally {
+      if (prevIdentity == null) {
+        System.clearProperty("flux.robotIdentity");
+      } else {
+        System.setProperty("flux.robotIdentity", prevIdentity);
+      }
     }
   }
 

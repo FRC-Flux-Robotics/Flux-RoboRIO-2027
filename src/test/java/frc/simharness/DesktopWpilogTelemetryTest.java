@@ -8,8 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import edu.wpi.first.hal.HAL;
 import edu.wpi.first.wpilibj.simulation.DriverStationSim;
 import edu.wpi.first.wpilibj.simulation.XboxControllerSim;
+import frc.lib.fluxfig.FluxFig;
 import frc.lib.fluxfig.FluxWpiLogCodec;
 import frc.robot.Robot;
+import frc.robot.RobotIdentity;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -21,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -59,6 +62,16 @@ public class DesktopWpilogTelemetryTest {
     Files.createDirectories(outDir);
     Path stateFile = outDir.resolve("flux-robot-state");
 
+    String requestedIdentityProp = System.getProperty("flux.robotIdentity");
+    RobotIdentity expectedIdentity =
+        (requestedIdentityProp != null && !requestedIdentityProp.isBlank())
+            ? RobotIdentity.valueOf(requestedIdentityProp.trim().toUpperCase(Locale.ROOT))
+            : RobotIdentity.FUEL;
+    long expectedCameraCount =
+        FluxFig.load(Paths.get("src/main/deploy/configs"), expectedIdentity.name())
+            .getCamerasForRobot(expectedIdentity.name())
+            .size();
+
     String prevLogDir = System.getProperty("flux.logDir");
     System.setProperty("flux.logDir", outDir.toString());
 
@@ -88,6 +101,10 @@ public class DesktopWpilogTelemetryTest {
         Thread.sleep(25);
       }
       assertNotNull(robot.getRobotContainer(), "RobotContainer must initialize inside startCompetition");
+      assertEquals(
+          expectedIdentity,
+          robot.getRobotContainer().getIdentity(),
+          "RobotContainer identity must match requested -Dflux.robotIdentity");
       expectedConfigSha = robot.getRobotContainer().getBootConfigSha256();
 
       // Enable Teleop and drive via XboxControllerSim so all Drive/Superstructure/Logger calls run
@@ -164,8 +181,15 @@ public class DesktopWpilogTelemetryTest {
       loggedIdentity = scan.stringValues.get("/Metadata/RobotIdentity");
     }
     assertNotNull(loggedIdentity, "RobotIdentity metadata must be logged before Logger.start()");
+    assertEquals(
+        expectedIdentity.name(),
+        loggedIdentity,
+        "Logged RobotIdentity metadata must match requested -Dflux.robotIdentity");
     long cameraCount = scan.longValueEndingWith("Vision/CameraCount", -1L);
-    assertTrue(cameraCount >= 0L, "Vision/CameraCount must be logged");
+    assertEquals(
+        expectedCameraCount,
+        cameraCount,
+        "Logged Vision/CameraCount must match " + expectedIdentity.name() + " cameras.csv count");
 
     String loggedConfigSha = scan.stringValues.get("/RealMetadata/ConfigSHA256");
     if (loggedConfigSha == null) {
@@ -273,7 +297,7 @@ public class DesktopWpilogTelemetryTest {
         steadyStateOverruns);
   }
 
-  private record WpilogScan(
+  record WpilogScan(
       Map<Integer, String> entryNames,
       Map<Integer, String> entryTypes,
       Map<String, Integer> sampleCounts,
@@ -318,7 +342,7 @@ public class DesktopWpilogTelemetryTest {
     }
   }
 
-  private static WpilogScan scanWpilogEntries(Path file) throws IOException {
+  static WpilogScan scanWpilogEntries(Path file) throws IOException {
     byte[] data = Files.readAllBytes(file);
     ByteBuffer buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
     assertTrue(data.length >= 12, "WPILOG header truncated");

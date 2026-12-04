@@ -110,6 +110,6 @@ public class DriveToPose extends Command {
 
   @Override
   public void end(boolean interrupted) {
-    drive.stop();
+    drive.stopOutputs();
   }
 }

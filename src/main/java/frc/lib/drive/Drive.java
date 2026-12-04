@@ -152,6 +152,7 @@ public class Drive extends SubsystemBase {
         this::getPose,
         this::getChassisSpeeds,
         this::runVelocity,
+        this::stopOutputs,
         runtimeMaxAngularSpeedRadPerSec);
   }
 
@@ -227,9 +228,16 @@ public class Drive extends SubsystemBase {
   }
 
   public void runVelocity(ChassisSpeeds speeds) {
+    if (speeds == null
+        || !Double.isFinite(speeds.vxMetersPerSecond)
+        || !Double.isFinite(speeds.vyMetersPerSecond)
+        || !Double.isFinite(speeds.omegaRadiansPerSecond)) {
+      speeds = new ChassisSpeeds();
+    }
     double maxAngular = runtimeMaxAngularSpeedRadPerSec;
     double clampedOmega = MathUtil.clamp(speeds.omegaRadiansPerSecond, -maxAngular, maxAngular);
-    double effectiveScale = maxAccelScale * brownoutDemandScale;
+    double rawScale = maxAccelScale * brownoutDemandScale;
+    double effectiveScale = Double.isFinite(rawScale) ? MathUtil.clamp(rawScale, 0.0, 1.0) : 0.0;
     ChassisSpeeds scaled =
         new ChassisSpeeds(
             speeds.vxMetersPerSecond * effectiveScale,
@@ -238,7 +246,8 @@ public class Drive extends SubsystemBase {
     lastCommandedSpeeds = scaled;
     ChassisSpeeds discreteSpeeds = ChassisSpeeds.discretize(scaled, loopPeriodSec);
     SwerveModuleState[] setpointStates = kinematics.toSwerveModuleStates(discreteSpeeds);
-    SwerveDriveKinematics.desaturateWheelSpeeds(setpointStates, runtimeMaxLinearSpeedMps);
+    double effectiveMaxLinearMps = Math.max(0.0, runtimeMaxLinearSpeedMps * effectiveScale);
+    SwerveDriveKinematics.desaturateWheelSpeeds(setpointStates, effectiveMaxLinearMps);
 
     for (int i = 0; i < 4; i++) {
       modules[i].runSetpoint(setpointStates[i]);

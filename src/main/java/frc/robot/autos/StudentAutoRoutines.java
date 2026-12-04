@@ -351,7 +351,7 @@ public final class StudentAutoRoutines {
     ChassisSpeeds speeds =
         new ChassisSpeeds(vxRobotMps, vyRobotMps, Math.toRadians(omegaDegPerSec));
     return withLoopTimeout(Commands.run(() -> drive.runVelocity(speeds), drive), durationSeconds)
-        .finallyDo(drive::stop);
+        .finallyDo(drive::stopOutputs);
   }
 
   /**
@@ -412,7 +412,7 @@ public final class StudentAutoRoutines {
         .until(() -> loops[0] >= maxLoops)
         .finallyDo(
             () -> {
-              drive.stop();
+              drive.stopOutputs();
               superstructure.requestState(State.IDLE);
             });
   }
@@ -470,7 +470,7 @@ public final class StudentAutoRoutines {
         .until(() -> loops[0] >= maxLoops)
         .finallyDo(
             () -> {
-              drive.stop();
+              drive.stopOutputs();
               superstructure.requestState(State.IDLE);
             });
   }

@@ -326,10 +326,11 @@ public class Robot extends LoggedRobot {
 
   @Override
   public void disabledInit() {
-    if (testCommand != null) {
-      testCommand.cancel();
-      testCommand = null;
-    }
+    // Cancel every active command BEFORE cutting drive outputs because IterativeRobotBase runs
+    // disabledInit() ahead of robotPeriodic() -> CommandScheduler.run().
+    CommandScheduler.getInstance().cancelAll();
+    testCommand = null;
+    autonomousCommand = null;
     if (mode != Mode.REPLAY) {
       writeRobotStateHeartbeat(true);
     }

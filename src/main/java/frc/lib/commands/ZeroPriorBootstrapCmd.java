@@ -237,7 +237,7 @@ public class ZeroPriorBootstrapCmd extends Command {
 
   @Override
   public void end(boolean interrupted) {
-    drive.stop();
+    drive.stopOutputs();
     Logger.recordOutput("ZeroPriorBootstrap/Completed", completed && !interrupted);
   }
 

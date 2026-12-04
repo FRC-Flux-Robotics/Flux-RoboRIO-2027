@@ -207,8 +207,33 @@ public final class SafeAutoBuilder {
       Consumer<ChassisSpeeds> stopConsumer,
       Limits limits,
       DoubleSupplier loopPeriodSecSupplier) {
+    return wrap(
+        innerCommand,
+        pathPoses,
+        pathMaxVelMps,
+        poseSupplier,
+        velocitySupplier,
+        () -> stopConsumer.accept(new ChassisSpeeds()),
+        limits,
+        loopPeriodSecSupplier);
+  }
+
+  /**
+   * Wraps an autonomous command with pre-flight and runtime path/collision monitoring at {@code dt}
+   * using a neutral {@code stopAction} callback on overshoot, collision, or cancel.
+   */
+  public static Command wrap(
+      Command innerCommand,
+      List<Pose2d> pathPoses,
+      double pathMaxVelMps,
+      Supplier<Pose2d> poseSupplier,
+      Supplier<ChassisSpeeds> velocitySupplier,
+      Runnable stopAction,
+      Limits limits,
+      DoubleSupplier loopPeriodSecSupplier) {
     DoubleSupplier safeDtSupplier =
         (loopPeriodSecSupplier != null) ? loopPeriodSecSupplier : () -> 0.020;
+    Runnable safeStopAction = (stopAction != null) ? stopAction : () -> {};
     return new Command() {
       private boolean cancelled = false;
       private double prevSpeed = 0.0;
@@ -261,7 +286,7 @@ public final class SafeAutoBuilder {
           lastCancelReason = "Speed overshoot";
           lastStatus = "CANCELLED: Speed overshoot";
           Logger.recordOutput("Auto/Status", "CANCELLED: Speed overshoot");
-          stopConsumer.accept(new ChassisSpeeds());
+          safeStopAction.run();
           return;
         }
 
@@ -278,7 +303,7 @@ public final class SafeAutoBuilder {
           lastCancelReason = "Collision detected";
           lastStatus = "CANCELLED: Collision detected";
           Logger.recordOutput("Auto/Status", "CANCELLED: Collision detected");
-          stopConsumer.accept(new ChassisSpeeds());
+          safeStopAction.run();
         }
       }
 
@@ -294,7 +319,7 @@ public final class SafeAutoBuilder {
           lastStatus = interrupted ? "Interrupted" : "Done";
           Logger.recordOutput("Auto/Status", interrupted ? "Interrupted" : "Done");
         } else {
-          stopConsumer.accept(new ChassisSpeeds());
+          safeStopAction.run();
         }
       }
     };
@@ -333,6 +358,26 @@ public final class SafeAutoBuilder {
       Supplier<ChassisSpeeds> velocitySupplier,
       Consumer<ChassisSpeeds> robotRelativeVelocityConsumer,
       double maxAngularSpeedRadPerSec) {
+    return followPathCommand(
+        pathName,
+        driveSubsystem,
+        loopPeriodSecSupplier,
+        poseSupplier,
+        velocitySupplier,
+        robotRelativeVelocityConsumer,
+        () -> robotRelativeVelocityConsumer.accept(new ChassisSpeeds()),
+        maxAngularSpeedRadPerSec);
+  }
+
+  public static Command followPathCommand(
+      String pathName,
+      Subsystem driveSubsystem,
+      DoubleSupplier loopPeriodSecSupplier,
+      Supplier<Pose2d> poseSupplier,
+      Supplier<ChassisSpeeds> velocitySupplier,
+      Consumer<ChassisSpeeds> robotRelativeVelocityConsumer,
+      Runnable stopOutputsAction,
+      double maxAngularSpeedRadPerSec) {
     try {
       PathPlannerPath path = PathPlannerPath.fromPathFile(pathName);
       String rawJson = readPathJson(pathName);
@@ -351,6 +396,10 @@ public final class SafeAutoBuilder {
       List<PathRotationStop> rotStops =
           parseRotationStops(rawJson, numSegments, startRotation, endRotation, localOrigin);
       List<PathEventStop> eventStops = parseEventStops(rawJson);
+      Runnable safeStopAction =
+          (stopOutputsAction != null)
+              ? stopOutputsAction
+              : () -> robotRelativeVelocityConsumer.accept(new ChassisSpeeds());
 
       Command rawCmd =
           createDeterministicPathCommand(
@@ -365,14 +414,15 @@ public final class SafeAutoBuilder {
               driveSubsystem,
               loopPeriodSecSupplier,
               poseSupplier,
-              robotRelativeVelocityConsumer);
+              robotRelativeVelocityConsumer,
+              safeStopAction);
       return wrap(
           rawCmd,
           poses,
           maxVel,
           poseSupplier,
           velocitySupplier,
-          robotRelativeVelocityConsumer,
+          safeStopAction,
           Limits.DEFAULT,
           loopPeriodSecSupplier);
     } catch (Exception e) {
@@ -453,7 +503,8 @@ public final class SafeAutoBuilder {
       Subsystem driveSubsystem,
       DoubleSupplier loopPeriodSecSupplier,
       Supplier<Pose2d> poseSupplier,
-      Consumer<ChassisSpeeds> robotRelativeVelocityConsumer) {
+      Consumer<ChassisSpeeds> robotRelativeVelocityConsumer,
+      Runnable stopOutputsAction) {
     final int n = poses.size();
     final double[] cumDist = new double[n];
     for (int i = 1; i < n; i++) {
@@ -584,7 +635,7 @@ public final class SafeAutoBuilder {
 
       @Override
       public void end(boolean interrupted) {
-        robotRelativeVelocityConsumer.accept(new ChassisSpeeds());
+        stopOutputsAction.run();
       }
     };
   }

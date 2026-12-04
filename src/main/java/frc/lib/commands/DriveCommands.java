@@ -181,7 +181,8 @@ public final class DriveCommands {
                   drive.getLastVisionSightAgeSec());
             },
             allRequirements)
-        .beforeStarting(() -> angleController.reset(drive.getPose().getRotation().getRadians()));
+        .beforeStarting(() -> angleController.reset(drive.getPose().getRotation().getRadians()))
+        .finallyDo(drive::stopOutputs);
   }
 
   /**
@@ -247,7 +248,7 @@ public final class DriveCommands {
               Logger.recordOutput(
                   "Drive/WheelRadiusCharacterizationMeters", drive.getConfig().wheelRadiusMeters());
             })
-        .finallyDo(drive::stop);
+        .finallyDo(drive::stopOutputs);
   }
 
   /** Creates a WPILib {@link SysIdRoutine} for linear swerve translation (4 V dynamic cap). */
@@ -294,26 +295,26 @@ public final class DriveCommands {
 
   public static Command sysIdTranslationQuasistatic(
       Drive drive, SysIdRoutine.Direction direction) {
-    return createTranslationSysIdRoutine(drive).quasistatic(direction).finallyDo(drive::stop);
+    return createTranslationSysIdRoutine(drive).quasistatic(direction).finallyDo(drive::stopOutputs);
   }
 
   public static Command sysIdTranslationDynamic(Drive drive, SysIdRoutine.Direction direction) {
-    return createTranslationSysIdRoutine(drive).dynamic(direction).finallyDo(drive::stop);
+    return createTranslationSysIdRoutine(drive).dynamic(direction).finallyDo(drive::stopOutputs);
   }
 
   public static Command sysIdSteerQuasistatic(Drive drive, SysIdRoutine.Direction direction) {
-    return createSteerSysIdRoutine(drive).quasistatic(direction).finallyDo(drive::stop);
+    return createSteerSysIdRoutine(drive).quasistatic(direction).finallyDo(drive::stopOutputs);
   }
 
   public static Command sysIdSteerDynamic(Drive drive, SysIdRoutine.Direction direction) {
-    return createSteerSysIdRoutine(drive).dynamic(direction).finallyDo(drive::stop);
+    return createSteerSysIdRoutine(drive).dynamic(direction).finallyDo(drive::stopOutputs);
   }
 
   public static Command sysIdRotationQuasistatic(Drive drive, SysIdRoutine.Direction direction) {
-    return createRotationSysIdRoutine(drive).quasistatic(direction).finallyDo(drive::stop);
+    return createRotationSysIdRoutine(drive).quasistatic(direction).finallyDo(drive::stopOutputs);
   }
 
   public static Command sysIdRotationDynamic(Drive drive, SysIdRoutine.Direction direction) {
-    return createRotationSysIdRoutine(drive).dynamic(direction).finallyDo(drive::stop);
+    return createRotationSysIdRoutine(drive).dynamic(direction).finallyDo(drive::stopOutputs);
   }
 }

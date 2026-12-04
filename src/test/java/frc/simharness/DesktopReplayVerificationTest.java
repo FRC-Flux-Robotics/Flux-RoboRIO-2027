@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import edu.wpi.first.hal.HAL;
+import frc.lib.fluxfig.FluxFig;
 import frc.lib.fluxfig.FluxWpiLogCodec;
 import frc.robot.Robot;
+import frc.robot.RobotIdentity;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +17,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
@@ -85,10 +88,37 @@ public class DesktopReplayVerificationTest {
     if (libPath != null && !libPath.isBlank()) {
       cmd.add("-Djava.library.path=" + libPath);
     }
-    String robotIdentity = System.getProperty("flux.robotIdentity");
-    if (robotIdentity != null && !robotIdentity.isBlank()) {
-      cmd.add("-Dflux.robotIdentity=" + robotIdentity.trim());
+    DesktopWpilogTelemetryTest.WpilogScan inScan =
+        DesktopWpilogTelemetryTest.scanWpilogEntries(inputLog);
+    String inputIdentityRaw = inScan.stringValues().get("/RealMetadata/RobotIdentity");
+    if (inputIdentityRaw == null) {
+      inputIdentityRaw = inScan.stringValues().get("/Metadata/RobotIdentity");
     }
+    RobotIdentity inputIdentity =
+        (inputIdentityRaw != null && !inputIdentityRaw.isBlank())
+            ? RobotIdentity.valueOf(inputIdentityRaw.trim().toUpperCase(Locale.ROOT))
+            : RobotIdentity.FUEL;
+
+    String robotIdentity = System.getProperty("flux.robotIdentity");
+    RobotIdentity expectedIdentity =
+        (robotIdentity != null && !robotIdentity.isBlank())
+            ? RobotIdentity.valueOf(robotIdentity.trim().toUpperCase(Locale.ROOT))
+            : inputIdentity;
+    assertEquals(
+        inputIdentity,
+        expectedIdentity,
+        "Requested -Dflux.robotIdentity="
+            + expectedIdentity
+            + " does not match replay input log RobotIdentity="
+            + inputIdentity
+            + " ("
+            + inputLog.getFileName()
+            + "); pass a matching -Dflux.replayFixture");
+    long expectedCameraCount =
+        FluxFig.load(Paths.get("src/main/deploy/configs"), expectedIdentity.name())
+            .getCamerasForRobot(expectedIdentity.name())
+            .size();
+    cmd.add("-Dflux.robotIdentity=" + expectedIdentity.name());
     cmd.add("-Dflux.logDir=" + unusedLogDir);
     cmd.add("-cp");
     cmd.add(System.getProperty("java.class.path"));
@@ -123,6 +153,23 @@ public class DesktopReplayVerificationTest {
     assertTrue(
         Files.isRegularFile(outLog) && Files.size(outLog) > 10_000L,
         "Mode.REPLAY must flush a non-empty output .wpilog: " + outLog);
+
+    DesktopWpilogTelemetryTest.WpilogScan outScan =
+        DesktopWpilogTelemetryTest.scanWpilogEntries(outLog);
+    String replayedIdentity = outScan.stringValues().get("/ReplayMetadata/RobotIdentity");
+    if (replayedIdentity == null) {
+      replayedIdentity = outScan.stringValues().get("/Metadata/RobotIdentity");
+    }
+    assertEquals(
+        expectedIdentity.name(),
+        replayedIdentity,
+        "Replayed RobotIdentity metadata must match requested -Dflux.robotIdentity");
+    long replayedCameraCount =
+        outScan.longValues().getOrDefault("/ReplayOutputs/Vision/CameraCount", -1L);
+    assertEquals(
+        expectedCameraCount,
+        replayedCameraCount,
+        "Replayed Vision/CameraCount must match " + expectedIdentity.name() + " cameras.csv count");
 
     FluxWpiLogCodec.ParsedLog orig = FluxWpiLogCodec.read(inputLog);
     FluxWpiLogCodec.ParsedLog replayed = FluxWpiLogCodec.read(outLog);
@@ -166,7 +213,8 @@ public class DesktopReplayVerificationTest {
             + matched
             + " matched samples)");
     System.out.printf(
-        "[verifyReplay] PASS: %d timestamp-aligned pose samples compared, maxErr=%.6f m (< 0.010 m)%n",
-        matched, maxErrMeters);
+        "[verifyReplay] PASS (%s, cameras=%d): %d timestamp-aligned pose samples compared,"
+            + " maxErr=%.6f m (< 0.010 m)%n",
+        replayedIdentity, replayedCameraCount, matched, maxErrMeters);
   }
 }

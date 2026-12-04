@@ -246,7 +246,7 @@ public class PitSystemCheckCmd extends Command {
           stepReverseSpeed = Math.max(stepReverseSpeed, -signedSpeed);
         }
       } else {
-        drive.stop();
+        drive.stopOutputs();
       }
       if (sampleConnection) {
         boolean connected = drive.isModuleConnected(stepIdx);
@@ -265,7 +265,7 @@ public class PitSystemCheckCmd extends Command {
       stepPeakStatorAmps = Math.max(stepPeakStatorAmps, cornerStator);
 
       if (localLoop == loopsPerStep) {
-        drive.stop();
+        drive.stopOutputs();
         boolean steerOk =
             stepTarget1PenultimateOk
                 && stepTarget1FinalOk
@@ -476,7 +476,7 @@ public class PitSystemCheckCmd extends Command {
   }
 
   private void stopAllActuators() {
-    drive.stop();
+    drive.stopOutputs();
     for (PositionCheckTarget pt : positionTargets) {
       pt.mechanism().stop();
     }
