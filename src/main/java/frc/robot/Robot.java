@@ -30,12 +30,11 @@ import org.littletonrobotics.junction.wpilog.WPILOGWriter;
 
 /**
  * LoggedRobot lifecycle for {@code Flux-RoboRIO-2027} ({@code FUEL} / {@code CORAL} / {@code
- * CHASSIS_3}): AdvantageKit {@link Mode#REAL}, {@link Mode#SIM}, and deterministic {@link
- * Mode#REPLAY} ({@link WPILOGReader} + {@code setUseTiming(false)}), 50 Hz control loop via
- * FluxFig, {@code ConfigSHA256} metadata recorded before {@link Logger#start()}, {@code 6.0 V}
- * roboRIO brownout floor, {@link LoggedPowerDistribution} logging, atomic {@code
- * /tmp/flux-robot-state} lockout heartbeat for {@code FluxTray}, batched CAN signal refresh,
- * main-thread RT priority {@code 1}, and isolated {@link #testInit()}.
+ * CHASSIS_3}): single-boot {@link RobotIdentity} &amp; {@link FluxFig} resolution, AdvantageKit
+ * {@link Mode#REAL} / {@link Mode#SIM} / {@link Mode#REPLAY}, {@code ConfigSHA256} and sanitized
+ * {@code LogDirectory} metadata recorded before {@link Logger#start()}, {@code 6.0 V} roboRIO
+ * brownout floor, orientation push before {@link CommandScheduler#run()}, and isolated {@link
+ * #testInit()}.
  */
 public class Robot extends LoggedRobot {
 
@@ -46,10 +45,20 @@ public class Robot extends LoggedRobot {
     REPLAY
   }
 
+  private record BootContext(
+      Path deployDir,
+      Path configDir,
+      RobotIdentity identity,
+      String identitySource,
+      FluxFig bootConfig,
+      double loopPeriodSec) {}
+
   /** Safe SCHED_FIFO priority (1 rather than 99) preventing Linux RT worker starvation (-1003). */
   public static final int MAIN_THREAD_RT_PRIORITY = 1;
 
-  /** Lowered roboRIO 2.0 brownout threshold (6.0 V vs. 6.8 V default) for CTRE swerve sag margin. */
+  /**
+   * Lowered roboRIO 2.0 brownout threshold (6.0 V vs. 6.8 V default) for CTRE swerve sag margin.
+   */
   public static final double ROBORIO_BROWNOUT_VOLTAGE_V = 6.0;
 
   /** Atomic robot-side lockout state file checked by {@code FluxTray} SSH pre-flight guards. */
@@ -60,11 +69,12 @@ public class Robot extends LoggedRobot {
 
   private static boolean loggerStarted = false;
 
+  private final BootContext bootContext;
   private final Path robotStateFile;
   private final Mode mode;
   private final Path replayLogPath;
   private final Path replayOutputPath;
-  private RobotIdentity identity;
+  private final RobotIdentity identity;
   private RobotContainer robotContainer;
   private Command autonomousCommand;
   private Command testCommand;
@@ -78,6 +88,7 @@ public class Robot extends LoggedRobot {
   private boolean lastHeartbeatFms = false;
   private double lastHeartbeatFpgaSec = Double.NEGATIVE_INFINITY;
   private Boolean lastJoystickWarningSilenced = null;
+  private boolean heartbeatWarned = false;
 
   public Robot() {
     this(DEFAULT_ROBOT_STATE_FILE);
@@ -85,16 +96,43 @@ public class Robot extends LoggedRobot {
 
   /** Deterministic constructor allowing an isolated state-file path in unit/sim tests. */
   public Robot(Path robotStateFile) {
-    this(robotStateFile, resolveReplayLogPathFromProperties(), resolveReplayOutPathFromProperties());
+    this(
+        robotStateFile, resolveReplayLogPathFromProperties(), resolveReplayOutPathFromProperties());
   }
 
   /** Deterministic constructor supporting explicit AdvantageKit {@link Mode#REPLAY} log paths. */
   public Robot(Path robotStateFile, Path replayLogPath, Path replayOutputPath) {
-    super(resolveBootLoopPeriodSeconds());
+    this(loadBootContextOnce(), robotStateFile, replayLogPath, replayOutputPath);
+  }
+
+  private Robot(
+      BootContext bootContext, Path robotStateFile, Path replayLogPath, Path replayOutputPath) {
+    super(bootContext.loopPeriodSec());
+    this.bootContext = bootContext;
+    this.identity = bootContext.identity();
     this.robotStateFile = (robotStateFile != null) ? robotStateFile : DEFAULT_ROBOT_STATE_FILE;
     this.replayLogPath = RobotBase.isReal() ? null : replayLogPath;
     this.replayOutputPath = RobotBase.isReal() ? null : replayOutputPath;
     this.mode = resolveMode(RobotBase.isReal(), this.replayLogPath);
+  }
+
+  private static BootContext loadBootContextOnce() {
+    Path deployDir = Filesystem.getDeployDirectory().toPath();
+    Path configDir = deployDir.resolve("configs");
+    RobotIdentity detected = RobotIdentity.detect();
+    String source = RobotIdentity.getLastDetectionResult().source();
+    FluxFig bootConfig;
+    double periodSec = 0.020;
+    try {
+      bootConfig = ConfigChangeWatchdog.loadBootConfig(configDir, detected);
+      periodSec = Math.max(0.002, RobotContainer.parseLoopPeriodMs(bootConfig) / 1000.0);
+    } catch (Exception ex) {
+      DriverStation.reportError(
+          "Robot: failed to load FluxFig boot config (" + ex.getMessage() + "); retrying default.",
+          false);
+      bootConfig = FluxFig.load(configDir, detected.name());
+    }
+    return new BootContext(deployDir, configDir, detected, source, bootConfig, periodSec);
   }
 
   public static Mode resolveMode(boolean isRealRobot, Path replayLogPath) {
@@ -134,18 +172,6 @@ public class Robot extends LoggedRobot {
     return (parent != null) ? parent.resolve(stem + "_sim" + ext) : Path.of(stem + "_sim" + ext);
   }
 
-  private static double resolveBootLoopPeriodSeconds() {
-    try {
-      RobotIdentity bootId = RobotIdentity.detect();
-      FluxFig fig =
-          FluxFig.load(
-              Filesystem.getDeployDirectory().toPath().resolve("configs"), bootId.name());
-      return Math.max(0.002, RobotContainer.parseLoopPeriodMs(fig) / 1000.0);
-    } catch (Exception e) {
-      return 0.020;
-    }
-  }
-
   @Override
   public void robotInit() {
     // Keep CTRE .hoot auto-logging OFF (WPILOG-only to avoid flash/USB bloat).
@@ -168,22 +194,24 @@ public class Robot extends LoggedRobot {
       preBootLogNames = Set.of();
     }
     bootTimestampIso = Instant.now().toString();
-    Path deployDir = Filesystem.getDeployDirectory().toPath();
-    Path configDir = deployDir.resolve("configs");
+    Path deployDir = bootContext.deployDir();
+    Path configDir = bootContext.configDir();
     deployedGitSha = LogFileManager.readDeployedGitSha(deployDir);
-    identity = RobotIdentity.detect();
-    FluxFig bootConfig = FluxFig.load(configDir, identity.name());
+    FluxFig bootConfig = bootContext.bootConfig();
     FluxFig.ActiveProfileDirective bootDirective =
-        RobotContainer.readActiveProfileDirective(configDir);
-    String bootConfigChannel = RobotContainer.resolveBootConfigChannel(bootDirective, bootConfig);
-    String bootConfigPreset = RobotContainer.resolveBootConfigPreset(bootDirective, bootConfig);
+        ConfigChangeWatchdog.readActiveProfileDirective(configDir);
+    String bootConfigChannel =
+        ConfigChangeWatchdog.resolveBootConfigChannel(bootDirective, bootConfig);
+    String bootConfigPreset =
+        ConfigChangeWatchdog.resolveBootConfigPreset(bootDirective, bootConfig);
 
     // Record all immutable boot metadata BEFORE Logger.start() so WPILOG headers capture it.
     Logger.recordMetadata("RobotMode", mode.name());
-    Logger.recordMetadata("LogDirectory", logDir);
+    Logger.recordMetadata(
+        "LogDirectory", LogFileManager.sanitizeLogDirectoryForMetadata(logDir, mode == Mode.REAL));
     Logger.recordMetadata("GitSHA", deployedGitSha);
     Logger.recordMetadata("RobotIdentity", identity.name());
-    Logger.recordMetadata("RobotIdentitySource", RobotIdentity.getLastResolutionSource());
+    Logger.recordMetadata("RobotIdentitySource", bootContext.identitySource());
     Logger.recordMetadata("ConfigSHA256", bootConfig.getConfigSha256());
     Logger.recordMetadata("FluxFigProfile", bootConfig.getActiveProfile());
     Logger.recordMetadata("FluxFigVersion", bootConfig.getEffectiveVersion());
@@ -242,7 +270,8 @@ public class Robot extends LoggedRobot {
 
   private void updateJoystickWarningSilence() {
     boolean silence = !DriverStation.isFMSAttached();
-    if (lastJoystickWarningSilenced == null || lastJoystickWarningSilenced.booleanValue() != silence) {
+    if (lastJoystickWarningSilenced == null
+        || lastJoystickWarningSilenced.booleanValue() != silence) {
       DriverStation.silenceJoystickConnectionWarning(silence);
       lastJoystickWarningSilenced = silence;
     }
@@ -278,7 +307,12 @@ public class Robot extends LoggedRobot {
       lastHeartbeatEnabled = enabled;
       lastHeartbeatFms = fms;
       lastHeartbeatFpgaSec = fpgaTimestampSec;
-    } catch (IOException ignored) {
+    } catch (IOException ex) {
+      if (!heartbeatWarned) {
+        heartbeatWarned = true;
+        DriverStation.reportWarning(
+            "Robot: failed to write heartbeat " + robotStateFile + ": " + ex.getMessage(), false);
+      }
     }
   }
 
@@ -298,7 +332,9 @@ public class Robot extends LoggedRobot {
           bootTimestampIso,
           robotContainer.getBootConfigChannel(),
           robotContainer.getBootConfigPreset());
-    } catch (IOException ignored) {
+    } catch (IOException ex) {
+      DriverStation.reportWarning(
+          "Robot: failed to write run-meta.json: " + ex.getMessage(), false);
     }
   }
 
@@ -314,6 +350,9 @@ public class Robot extends LoggedRobot {
       PhoenixSignals.refreshAll();
     }
     LoggedTracer.trace("PhoenixSignals");
+    if (robotContainer != null) {
+      robotContainer.updateVisionOrientation();
+    }
     CommandScheduler.getInstance().run();
     LoggedTracer.trace("CommandScheduler");
     if (robotContainer != null) {
@@ -337,7 +376,7 @@ public class Robot extends LoggedRobot {
     if (robotContainer != null) {
       robotContainer.stopDrive();
       robotContainer.resetSuperstructureToIdle();
-      robotContainer.disabledPeriodic();
+      robotContainer.onDisabledInit();
       refreshRunMetaJson();
     }
   }
@@ -366,6 +405,7 @@ public class Robot extends LoggedRobot {
       autonomousCommand.cancel();
     }
     if (robotContainer != null) {
+      robotContainer.resetSuperstructureToIdle();
       autonomousCommand = robotContainer.getAutonomousCommand();
       if (autonomousCommand != null) {
         CommandScheduler.getInstance().schedule(autonomousCommand);
@@ -434,7 +474,9 @@ public class Robot extends LoggedRobot {
     if (mode != Mode.REPLAY) {
       try {
         Files.deleteIfExists(robotStateFile);
-      } catch (IOException ignored) {
+      } catch (IOException ex) {
+        DriverStation.reportWarning(
+            "Robot: failed to remove heartbeat " + robotStateFile + ": " + ex.getMessage(), false);
       }
     }
     super.close();

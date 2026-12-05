@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 /**
@@ -30,6 +31,13 @@ public enum RobotIdentity {
   CORAL,
   CHASSIS_3;
 
+  /** Immutable identity detection result returned by {@link #detectResult()}. */
+  public record DetectionResult(RobotIdentity identity, String source, String warning) {
+    public boolean usedFallback() {
+      return "DEFAULT_FUEL".equals(source);
+    }
+  }
+
   public static final Path DEFAULT_DEVICETREE_SERIAL =
       Paths.get("/sys/firmware/devicetree/base/serial-number");
   public static final Path DEFAULT_ROBORIO_PERSISTENT_TAG =
@@ -41,19 +49,15 @@ public enum RobotIdentity {
 
   /**
    * Known physical controller hex serial numbers mapped to {@link RobotIdentity} (normalized
-   * uppercase hex without leading {@code 0x}). Populate with verified NI roboRIO 8-hex and
-   * SystemCore 16-hex serials during hardware inventory; {@code /home/lvuser/robot-identity.txt}
-   * provides immediate on-robot identification until each board serial is recorded here.
+   * uppercase hex without leading {@code 0x}).
    */
   private static final Map<String, RobotIdentity> HARDWARE_SERIAL_MAP = buildHardwareSerialMap();
 
-  private static volatile String lastResolutionSource = "UNINITIALIZED";
-  private static volatile boolean lastResolutionUsedFallback = false;
-  private static volatile String lastWarningMessage = "";
+  private static final AtomicReference<DetectionResult> LAST_RESULT =
+      new AtomicReference<>(new DetectionResult(FUEL, "UNINITIALIZED", ""));
 
   private static Map<String, RobotIdentity> buildHardwareSerialMap() {
     Map<String, RobotIdentity> map = new LinkedHashMap<>();
-    // Recorded physical controller hex serials (add 8-hex roboRIO / 16-hex SystemCore IDs on M1.11)
     return Collections.unmodifiableMap(map);
   }
 
@@ -76,31 +80,55 @@ public enum RobotIdentity {
   }
 
   /**
-   * Resolves the active {@link RobotIdentity} across hardware hex serial map, {@code
-   * /home/lvuser/robot-identity.txt}, {@code /home/systemcore/robot-identity.txt}, deploy tag,
-   * Linux device-tree serial, and legacy HAL serial/comments before falling back loudly to {@link
-   * #FUEL}.
+   * Resolves the active {@link RobotIdentity} and returns a complete {@link DetectionResult}
+   * capturing identity, resolution source, and any diagnostic warning (including invalid {@code
+   * -Dflux.robotIdentity} typos).
    */
-  public static RobotIdentity detect() {
+  public static DetectionResult detectResult() {
+    String propWarning = "";
     if (RobotBase.isSimulation()) {
-      Optional<RobotIdentity> fromProp =
-          parseExplicitToken(System.getProperty("flux.robotIdentity"));
-      if (fromProp.isPresent()) {
-        recordMatch("SYSTEM_PROPERTY");
-        return fromProp.get();
+      String rawProp = System.getProperty("flux.robotIdentity");
+      if (rawProp != null && !rawProp.isBlank()) {
+        Optional<RobotIdentity> fromProp = parseExplicitToken(rawProp);
+        if (fromProp.isPresent()) {
+          return recordResult(new DetectionResult(fromProp.get(), "SYSTEM_PROPERTY", ""));
+        }
+        propWarning =
+            "Invalid -Dflux.robotIdentity='"
+                + rawProp.trim()
+                + "' (expected FUEL, CORAL, CHASSIS_3, COMP_2027, or PRACTICE_2027); ";
+        DriverStation.reportError(
+            "RobotIdentity: " + propWarning + "falling back to hardware/tag resolution.", false);
       }
     }
     String halSerial = RobotController.getSerialNumber();
     String comments = readHalCommentsSafe();
     Path deployTag = Filesystem.getDeployDirectory().toPath().resolve(DEPLOY_TAG_FILENAME);
-    return detect(
-        halSerial,
-        comments,
-        DEFAULT_DEVICETREE_SERIAL,
-        DEFAULT_ROBORIO_PERSISTENT_TAG,
-        DEFAULT_SYSTEMCORE_PERSISTENT_TAG,
-        deployTag,
-        HARDWARE_SERIAL_MAP);
+    DetectionResult resolved =
+        detectResult(
+            halSerial,
+            comments,
+            DEFAULT_DEVICETREE_SERIAL,
+            DEFAULT_ROBORIO_PERSISTENT_TAG,
+            DEFAULT_SYSTEMCORE_PERSISTENT_TAG,
+            deployTag,
+            HARDWARE_SERIAL_MAP);
+    if (!propWarning.isEmpty()) {
+      String combinedWarning =
+          resolved.warning().isEmpty() ? propWarning.trim() : propWarning + resolved.warning();
+      return recordResult(
+          new DetectionResult(resolved.identity(), resolved.source(), combinedWarning));
+    }
+    return resolved;
+  }
+
+  /**
+   * Resolves the active {@link RobotIdentity} across system property (sim), hardware hex serial
+   * map, persistent identity tags, deploy tag, device-tree serial, and legacy HAL serial/comments
+   * before falling back loudly to {@link #FUEL}.
+   */
+  public static RobotIdentity detect() {
+    return detectResult().identity();
   }
 
   /** Deterministic overload preserved for unit/sim tests with a single persistent tag path. */
@@ -110,14 +138,15 @@ public enum RobotIdentity {
       Path devicetreeSerialPath,
       Path deployTagPath,
       Path persistentTagPath) {
-    return detect(
-        halSerial,
-        comments,
-        devicetreeSerialPath,
-        persistentTagPath,
-        null,
-        deployTagPath,
-        HARDWARE_SERIAL_MAP);
+    return detectResult(
+            halSerial,
+            comments,
+            devicetreeSerialPath,
+            persistentTagPath,
+            null,
+            deployTagPath,
+            HARDWARE_SERIAL_MAP)
+        .identity();
   }
 
   /** Full deterministic overload supporting roboRIO/SystemCore tag paths and hex serial maps. */
@@ -129,82 +158,97 @@ public enum RobotIdentity {
       Path systemcorePersistentTagPath,
       Path deployTagPath,
       Map<String, RobotIdentity> serialMap) {
+    return detectResult(
+            halSerial,
+            comments,
+            devicetreeSerialPath,
+            roborioPersistentTagPath,
+            systemcorePersistentTagPath,
+            deployTagPath,
+            serialMap)
+        .identity();
+  }
+
+  /** Full deterministic overload returning an immutable {@link DetectionResult}. */
+  public static DetectionResult detectResult(
+      String halSerial,
+      String comments,
+      Path devicetreeSerialPath,
+      Path roborioPersistentTagPath,
+      Path systemcorePersistentTagPath,
+      Path deployTagPath,
+      Map<String, RobotIdentity> serialMap) {
     Optional<RobotIdentity> fromHalSerialMap = resolveFromSerialMap(halSerial, serialMap);
     if (fromHalSerialMap.isPresent()) {
-      recordMatch("HAL_SERIAL_MAP");
-      return fromHalSerialMap.get();
+      return recordResult(new DetectionResult(fromHalSerialMap.get(), "HAL_SERIAL_MAP", ""));
     }
 
     Optional<RobotIdentity> fromRioTag =
         parseExplicitToken(readCleanText(roborioPersistentTagPath));
     if (fromRioTag.isPresent()) {
-      recordMatch("ROBORIO_PERSISTENT_TAG");
-      return fromRioTag.get();
+      return recordResult(new DetectionResult(fromRioTag.get(), "ROBORIO_PERSISTENT_TAG", ""));
     }
 
     Optional<RobotIdentity> fromSystemCoreTag =
         parseExplicitToken(readCleanText(systemcorePersistentTagPath));
     if (fromSystemCoreTag.isPresent()) {
-      recordMatch("SYSTEMCORE_PERSISTENT_TAG");
-      return fromSystemCoreTag.get();
+      return recordResult(
+          new DetectionResult(fromSystemCoreTag.get(), "SYSTEMCORE_PERSISTENT_TAG", ""));
     }
 
     Optional<RobotIdentity> fromDeployTag = parseExplicitToken(readCleanText(deployTagPath));
     if (fromDeployTag.isPresent()) {
-      recordMatch("DEPLOY_TAG");
-      return fromDeployTag.get();
+      return recordResult(new DetectionResult(fromDeployTag.get(), "DEPLOY_TAG", ""));
     }
 
     String devTreeRaw = readCleanText(devicetreeSerialPath);
     Optional<RobotIdentity> fromDevTreeMap = resolveFromSerialMap(devTreeRaw, serialMap);
     if (fromDevTreeMap.isPresent()) {
-      recordMatch("DEVICETREE_SERIAL_MAP");
-      return fromDevTreeMap.get();
+      return recordResult(new DetectionResult(fromDevTreeMap.get(), "DEVICETREE_SERIAL_MAP", ""));
     }
     Optional<RobotIdentity> fromDevTree = parseExplicitToken(devTreeRaw);
     if (fromDevTree.isPresent()) {
-      recordMatch("DEVICETREE_SERIAL");
-      return fromDevTree.get();
+      return recordResult(new DetectionResult(fromDevTree.get(), "DEVICETREE_SERIAL", ""));
     }
 
     String combined =
         ((halSerial == null ? "" : halSerial) + " " + (comments == null ? "" : comments)).trim();
     Optional<RobotIdentity> fromHal = parseExplicitToken(combined);
     if (fromHal.isPresent()) {
-      recordMatch("HAL_SERIAL_OR_COMMENTS");
-      return fromHal.get();
+      return recordResult(new DetectionResult(fromHal.get(), "HAL_SERIAL_OR_COMMENTS", ""));
     }
 
-    lastResolutionSource = "DEFAULT_FUEL";
-    lastResolutionUsedFallback = true;
     String normalizedHal = normalizeSerial(halSerial);
     String serialDisplay = normalizedHal.isEmpty() ? "<blank>" : normalizedHal;
-    lastWarningMessage =
+    String warning =
         "RobotIdentity: unrecognized controller serial '"
             + serialDisplay
             + "' and no valid identity tag found; falling back to roboRIO-safe FUEL profile. Write"
             + " 'FUEL' or 'CORAL' to /home/lvuser/robot-identity.txt (or add serial to"
             + " HARDWARE_SERIAL_MAP).";
-    DriverStation.reportError(lastWarningMessage, false);
-    return FUEL;
+    DriverStation.reportError(warning, false);
+    return recordResult(new DetectionResult(FUEL, "DEFAULT_FUEL", warning));
   }
 
-  private static void recordMatch(String source) {
-    lastResolutionSource = source;
-    lastResolutionUsedFallback = false;
-    lastWarningMessage = "";
+  private static DetectionResult recordResult(DetectionResult result) {
+    LAST_RESULT.set(result);
+    return result;
+  }
+
+  public static DetectionResult getLastDetectionResult() {
+    return LAST_RESULT.get();
   }
 
   public static String getLastResolutionSource() {
-    return lastResolutionSource;
+    return LAST_RESULT.get().source();
   }
 
   public static boolean usedFallback() {
-    return lastResolutionUsedFallback;
+    return LAST_RESULT.get().usedFallback();
   }
 
   public static String getLastWarningMessage() {
-    return lastWarningMessage;
+    return LAST_RESULT.get().warning();
   }
 
   static Optional<RobotIdentity> resolveFromSerialMap(

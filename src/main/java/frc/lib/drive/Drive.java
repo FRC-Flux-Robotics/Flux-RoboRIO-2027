@@ -21,34 +21,82 @@ import edu.wpi.first.math.numbers.N1;
 import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.math.system.plant.DCMotor;
 import edu.wpi.first.wpilibj.DriverStation;
+import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj2.command.Command;
+import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.lib.drive.GyroIO.GyroIOInputs;
 import frc.lib.safety.FaultSupervisor;
+import frc.lib.util.FieldFrame;
 import frc.lib.util.FieldPositions;
 import frc.lib.util.FieldPositions.FieldProfile;
 import frc.lib.util.SafeAutoBuilder;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.Lock;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.littletonrobotics.junction.Logger;
 
 /**
- * Pure AdvantageKit 250 Hz Swerve Drive subsystem (`Drive` + `GyroIO` + 4x `ModuleIO`) with
- * built-in {@link VirtualGeofence} enforcement in `SHOP_5X3` mode, dynamic CG anti-tipping
- * acceleration scaling, and {@link FaultSupervisor} stator current throttling.
+ * Pure AdvantageKit 250 Hz Swerve Drive subsystem ({@code Drive} + {@code GyroIO} + 4x {@code
+ * ModuleIO}) with an injected atomic odometry snapshot {@link Lock} port, immutable {@link
+ * FieldFrame} injection, {@link VirtualGeofence} enforcement on bounded profiles, real acceleration
+ * slew-rate limiting, optional {@link CarpetSlipSim} in simulation, PathPlanner {@link AutoBuilder}
+ * configuration from {@link SwerveConfig}, radial X-lock headings, and {@link FaultSupervisor}
+ * brownout &amp; steer-encoder fault throttling.
  */
 public class Drive extends SubsystemBase {
   public static final double MIN_LINEAR_SPEED_MPS = 0.25;
   public static final double MAX_LINEAR_SPEED_MPS = 6.0;
   public static final double MIN_ANGULAR_SPEED_RAD_PER_SEC = 0.5;
   public static final double MAX_ANGULAR_SPEED_RAD_PER_SEC = 12.0;
+  public static final double NOMINAL_MAX_LINEAR_ACCEL_MPS2 = 9.0;
+  public static final double NOMINAL_MAX_ANGULAR_ACCEL_RAD_PER_SEC_SQ = 20.0;
+
+  /**
+   * Wait-free no-op {@link Lock} used in deterministic {@code Mode.REPLAY} and {@code Mode.SIM}.
+   */
+  public static final Lock NO_OP_LOCK =
+      new Lock() {
+        @Override
+        public void lock() {}
+
+        @Override
+        public void lockInterruptibly() {}
+
+        @Override
+        public boolean tryLock() {
+          return true;
+        }
+
+        @Override
+        public boolean tryLock(long time, TimeUnit unit) {
+          return true;
+        }
+
+        @Override
+        public void unlock() {}
+
+        @Override
+        public Condition newCondition() {
+          throw new UnsupportedOperationException("NO_OP_LOCK does not support Conditions");
+        }
+      };
 
   private final SwerveConfig config;
   private final GyroIO gyroIo;
   private final GyroIOInputs gyroInputs = new GyroIOInputs();
+  private final Lock odometryLock;
+  private final Supplier<FieldFrame> fieldFrameSupplier;
   private final Module[] modules = new Module[4];
   private final SwerveDriveKinematics kinematics;
   private final SwerveDrivePoseEstimator poseEstimator;
+  private final RobotConfig pathPlannerRobotConfig;
+  private final Rotation2d[] xLockHeadings = new Rotation2d[4];
+  private final SwerveModuleState[] xLockStates = new SwerveModuleState[4];
 
   private Rotation2d rawGyroRotation = Rotation2d.kZero;
   private double unwrappedGyroYawRad = 0.0;
@@ -59,26 +107,79 @@ public class Drive extends SubsystemBase {
         new SwerveModulePosition(),
         new SwerveModulePosition()
       };
-  private final SwerveModulePosition[] scratchModulePositions = new SwerveModulePosition[4];
-  private final SwerveModulePosition[] scratchModuleDeltas = new SwerveModulePosition[4];
+  private final SwerveModulePosition[] scratchModulePositions =
+      new SwerveModulePosition[] {
+        new SwerveModulePosition(),
+        new SwerveModulePosition(),
+        new SwerveModulePosition(),
+        new SwerveModulePosition()
+      };
+  private final SwerveModulePosition[] scratchModuleDeltas =
+      new SwerveModulePosition[] {
+        new SwerveModulePosition(),
+        new SwerveModulePosition(),
+        new SwerveModulePosition(),
+        new SwerveModulePosition()
+      };
+  private final SwerveModulePosition[] setPoseScratch = new SwerveModulePosition[4];
   private final SwerveModuleState[] scratchMeasuredStates = new SwerveModuleState[4];
+  private final ChassisSpeeds lastCommandedSpeeds = new ChassisSpeeds();
+  private final ChassisSpeeds scratchTargetSpeeds = new ChassisSpeeds();
+  private final ChassisSpeeds scratchZeroSpeeds = new ChassisSpeeds();
 
   private double loopPeriodSec = 0.020;
   private double maxAccelScale = 1.0;
   private double brownoutDemandScale = 1.0;
+  private double steerFaultSpeedScale = 1.0;
   private double runtimeMaxLinearSpeedMps;
   private double runtimeMaxAngularSpeedRadPerSec;
   private double runtimeDriveKp;
   private int totalOdometrySamplesIntegrated = 0;
   private double lastVisionTimestampSec = -1.0;
-  private ChassisSpeeds lastCommandedSpeeds = new ChassisSpeeds();
+  private BooleanSupplier geofenceDeadManSupplier = () -> false;
+  private CarpetSlipSim carpetSlipSim = null;
 
   public Drive(SwerveConfig config, GyroIO gyroIo, ModuleIO... moduleIos) {
-    if (moduleIos.length != 4) {
+    this(config, gyroIo, NO_OP_LOCK, FieldPositions::getActiveFrame, moduleIos);
+  }
+
+  public Drive(
+      SwerveConfig config,
+      GyroIO gyroIo,
+      Lock odometryLock,
+      FieldFrame fieldFrame,
+      ModuleIO... moduleIos) {
+    this(
+        config,
+        gyroIo,
+        odometryLock,
+        (fieldFrame != null) ? () -> fieldFrame : FieldPositions::getActiveFrame,
+        moduleIos);
+  }
+
+  public Drive(
+      SwerveConfig config,
+      GyroIO gyroIo,
+      Lock odometryLock,
+      Supplier<FieldFrame> fieldFrameSupplier,
+      ModuleIO... moduleIos) {
+    if (config == null) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
+      throw new IllegalArgumentException("Drive SwerveConfig must not be null");
+    }
+    if (gyroIo == null) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
+      throw new IllegalArgumentException("Drive GyroIO must not be null");
+    }
+    if (moduleIos == null || moduleIos.length != 4) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
       throw new IllegalArgumentException("Drive requires exactly 4 ModuleIO instances");
     }
     this.config = config;
     this.gyroIo = gyroIo;
+    this.odometryLock = (odometryLock != null) ? odometryLock : NO_OP_LOCK;
+    this.fieldFrameSupplier =
+        (fieldFrameSupplier != null) ? fieldFrameSupplier : FieldPositions::getActiveFrame;
     this.runtimeMaxLinearSpeedMps =
         clampBootSpeed(
             "maxLinearSpeedMps",
@@ -99,33 +200,45 @@ public class Drive extends SubsystemBase {
     for (int i = 0; i < 4; i++) {
       modules[i] = new Module(moduleIos[i], i, config.wheelRadiusMeters());
       moduleTranslations[i] = config.corners()[i].moduleTranslation();
+      xLockHeadings[i] = moduleTranslations[i].getAngle();
+      xLockStates[i] = new SwerveModuleState(0.0, xLockHeadings[i]);
+      scratchMeasuredStates[i] = new SwerveModuleState();
     }
     kinematics = new SwerveDriveKinematics(moduleTranslations);
     poseEstimator =
         new SwerveDrivePoseEstimator(
             kinematics, rawGyroRotation, lastModulePositions, Pose2d.kZero);
-    configurePathPlanner(moduleTranslations);
+    this.pathPlannerRobotConfig = buildPathPlannerRobotConfig(config, moduleTranslations);
+    configurePathPlanner();
   }
 
-  private void configurePathPlanner(Translation2d[] moduleTranslations) {
+  private RobotConfig buildPathPlannerRobotConfig(
+      SwerveConfig swerveConfig, Translation2d[] moduleTranslations) {
+    double effectiveStatorAmps =
+        Math.min(swerveConfig.driveStatorLimitAmps(), swerveConfig.driveSlipCurrentAmps());
     ModuleConfig ppModuleConfig =
         new ModuleConfig(
-            config.wheelRadiusMeters(),
+            swerveConfig.wheelRadiusMeters(),
             runtimeMaxLinearSpeedMps,
-            1.2,
-            DCMotor.getKrakenX60(1),
-            config.driveGearRatio(),
-            config.driveStatorLimitAmps(),
+            swerveConfig.wheelCof(),
+            DCMotor.getKrakenX60Foc(1),
+            swerveConfig.driveGearRatio(),
+            effectiveStatorAmps,
             1);
-    RobotConfig ppRobotConfig =
-        new RobotConfig(
-            58.0,
-            5.8,
-            ppModuleConfig,
-            moduleTranslations[0],
-            moduleTranslations[1],
-            moduleTranslations[2],
-            moduleTranslations[3]);
+    return new RobotConfig(
+        swerveConfig.robotMassKg(),
+        swerveConfig.robotMoiKgM2(),
+        ppModuleConfig,
+        moduleTranslations[0],
+        moduleTranslations[1],
+        moduleTranslations[2],
+        moduleTranslations[3]);
+  }
+
+  private void configurePathPlanner() {
+    if (AutoBuilder.isConfigured() && !RobotBase.isReal()) {
+      AutoBuilder.resetForTesting();
+    }
     if (!AutoBuilder.isConfigured()) {
       AutoBuilder.configure(
           this::getPose,
@@ -134,10 +247,38 @@ public class Drive extends SubsystemBase {
           (speeds, feedforwards) -> this.runVelocity(speeds),
           new PPHolonomicDriveController(
               new PIDConstants(8.0, 0.0, 0.0), new PIDConstants(6.0, 0.0, 0.0)),
-          ppRobotConfig,
-          FieldPositions::isRedAlliance,
+          pathPlannerRobotConfig,
+          () -> fieldFrameSupplier.get().isRedAlliance(),
           this);
     }
+  }
+
+  public RobotConfig getPathPlannerRobotConfig() {
+    return pathPlannerRobotConfig;
+  }
+
+  public FieldFrame getFieldFrame() {
+    return fieldFrameSupplier.get();
+  }
+
+  /**
+   * Configures the Dead-Man supplier used when {@link #runVelocity(ChassisSpeeds)} enforces {@link
+   * VirtualGeofence}.
+   */
+  public void setVirtualGeofenceDeadMan(BooleanSupplier deadManHeldSupplier) {
+    this.geofenceDeadManSupplier =
+        (deadManHeldSupplier != null) ? deadManHeldSupplier : () -> false;
+  }
+
+  /**
+   * Attaches an optional 2D carpet-slip physics adapter for {@code Mode.SIM} (null on REAL/REPLAY).
+   */
+  public void setCarpetSlipSim(CarpetSlipSim carpetSlipSim) {
+    this.carpetSlipSim = carpetSlipSim;
+  }
+
+  public CarpetSlipSim getCarpetSlipSim() {
+    return carpetSlipSim;
   }
 
   /**
@@ -153,14 +294,19 @@ public class Drive extends SubsystemBase {
         this::getChassisSpeeds,
         this::runVelocity,
         this::stopOutputs,
-        runtimeMaxAngularSpeedRadPerSec);
+        runtimeMaxAngularSpeedRadPerSec,
+        fieldFrameSupplier);
   }
 
   public Optional<Pose2d> getPathStartingPose(String pathName) {
-    return SafeAutoBuilder.getPathStartingPose(pathName);
+    return SafeAutoBuilder.getPathStartingPose(pathName, fieldFrameSupplier.get());
   }
 
   public void setLoopPeriodSeconds(double loopPeriodSec) {
+    if (!Double.isFinite(loopPeriodSec) || loopPeriodSec <= 0.0) {
+      throw new IllegalArgumentException(
+          "Drive loopPeriodSec must be finite and > 0 (got " + loopPeriodSec + ")");
+    }
     this.loopPeriodSec = Math.max(0.002, loopPeriodSec);
     for (Module module : modules) {
       module.setLoopPeriodSeconds(this.loopPeriodSec);
@@ -171,18 +317,42 @@ public class Drive extends SubsystemBase {
     return loopPeriodSec;
   }
 
+  /**
+   * Sets the anti-tipping acceleration slew-rate scale in {@code [0.0, 1.0]} (limiting {@code
+   * dv/dt} in {@link #runVelocity(ChassisSpeeds)} without reducing steady-state speed).
+   */
   public void setMaxAccelerationScale(double scale) {
-    maxAccelScale = Math.max(0.0, Math.min(1.0, scale));
+    if (!Double.isFinite(scale)) {
+      return;
+    }
+    maxAccelScale = MathUtil.clamp(scale, 0.0, 1.0);
+  }
+
+  public double getMaxAccelerationScale() {
+    return maxAccelScale;
+  }
+
+  public double getActiveMaxLinearAccelMps2() {
+    return NOMINAL_MAX_LINEAR_ACCEL_MPS2 * maxAccelScale;
   }
 
   @Override
   public void periodic() {
-    // Adapters drain their own odometry queues inside updateInputs(); Drive depends only on logged
-    // AdvantageKit inputs so Mode.REPLAY stays 100% deterministic with zero hardware thread locks.
-    for (Module module : modules) {
-      module.periodic();
+    // Snapshot-lock all 5 odometry queue drains atomically before AdvantageKit logging so 250 Hz
+    // module and gyro queues never experience inter-device phase slip.
+    odometryLock.lock();
+    try {
+      for (int m = 0; m < 4; m++) {
+        modules[m].updateInputs();
+      }
+      gyroIo.updateInputs(gyroInputs);
+    } finally {
+      odometryLock.unlock();
     }
-    gyroIo.updateInputs(gyroInputs);
+
+    for (int m = 0; m < 4; m++) {
+      modules[m].processLoggedInputs();
+    }
     Logger.processInputs("Drive/Gyro", gyroInputs);
 
     double[] sampleTimestamps = modules[0].getOdometryTimestamps();
@@ -193,19 +363,20 @@ public class Drive extends SubsystemBase {
 
     for (int i = 0; i < sampleCount; i++) {
       for (int m = 0; m < 4; m++) {
-        scratchModulePositions[m] = modules[m].getOdometryPositions()[i];
-        scratchModuleDeltas[m] =
-            new SwerveModulePosition(
-                scratchModulePositions[m].distanceMeters - lastModulePositions[m].distanceMeters,
-                scratchModulePositions[m].angle);
-        lastModulePositions[m] = scratchModulePositions[m];
+        SwerveModulePosition samplePos = modules[m].getOdometryPositions()[i];
+        scratchModulePositions[m].distanceMeters = samplePos.distanceMeters;
+        scratchModulePositions[m].angle = samplePos.angle;
+        scratchModuleDeltas[m].distanceMeters =
+            samplePos.distanceMeters - lastModulePositions[m].distanceMeters;
+        scratchModuleDeltas[m].angle = samplePos.angle;
+        lastModulePositions[m].distanceMeters = samplePos.distanceMeters;
+        lastModulePositions[m].angle = samplePos.angle;
       }
 
       Rotation2d prevGyro = rawGyroRotation;
       if (gyroInputs.connected && i < gyroInputs.odometryYawPositions.length) {
         rawGyroRotation = gyroInputs.odometryYawPositions[i];
-        unwrappedGyroYawRad +=
-            MathUtil.angleModulus(rawGyroRotation.minus(prevGyro).getRadians());
+        unwrappedGyroYawRad += MathUtil.angleModulus(rawGyroRotation.minus(prevGyro).getRadians());
       } else {
         Twist2d twist = kinematics.toTwist2d(scratchModuleDeltas);
         rawGyroRotation = rawGyroRotation.plus(new Rotation2d(twist.dtheta));
@@ -217,36 +388,111 @@ public class Drive extends SubsystemBase {
     }
 
     for (int i = 0; i < 4; i++) {
-      scratchMeasuredStates[i] = modules[i].getState();
+      scratchMeasuredStates[i].speedMetersPerSecond = modules[i].getVelocityMetersPerSec();
+      scratchMeasuredStates[i].angle = modules[i].getAngle();
     }
 
     Logger.recordOutput("Drive/Pose", getPose());
-    Logger.recordOutput("Drive/ChassisSpeeds", getChassisSpeeds());
+    Logger.recordOutput("Drive/ChassisSpeeds", kinematics.toChassisSpeeds(scratchMeasuredStates));
     Logger.recordOutput("Drive/MeasuredStates", scratchMeasuredStates);
     Logger.recordOutput("Drive/TotalSupplyCurrentAmps", getTotalSupplyCurrentAmps());
     Logger.recordOutput("Drive/OdometrySamplesIntegrated", totalOdometrySamplesIntegrated);
   }
 
+  /**
+   * Commands robot-relative chassis velocities, applying {@link VirtualGeofence} automatically when
+   * the active {@link FieldFrame} is bounded ({@code FieldProfile != FULL_FIELD}), real
+   * acceleration slew-rate limiting ({@link #setMaxAccelerationScale(double)}), optional {@link
+   * CarpetSlipSim}, and brownout / steer-fault scaling.
+   */
   public void runVelocity(ChassisSpeeds speeds) {
+    runVelocityInternal(speeds, true);
+  }
+
+  private void runVelocityInternal(ChassisSpeeds speeds, boolean applyProfileGeofence) {
     if (speeds == null
         || !Double.isFinite(speeds.vxMetersPerSecond)
         || !Double.isFinite(speeds.vyMetersPerSecond)
         || !Double.isFinite(speeds.omegaRadiansPerSecond)) {
-      speeds = new ChassisSpeeds();
+      zeroLastCommandedSpeeds();
+      if (carpetSlipSim != null) {
+        carpetSlipSim.reset();
+      }
+      SwerveModuleState[] zeroStates = kinematics.toSwerveModuleStates(scratchZeroSpeeds);
+      for (int i = 0; i < 4; i++) {
+        modules[i].runSetpoint(zeroStates[i]);
+      }
+      Logger.recordOutput("Drive/Setpoints", zeroStates);
+      return;
     }
-    double maxAngular = runtimeMaxAngularSpeedRadPerSec;
-    double clampedOmega = MathUtil.clamp(speeds.omegaRadiansPerSecond, -maxAngular, maxAngular);
-    double rawScale = maxAccelScale * brownoutDemandScale;
-    double effectiveScale = Double.isFinite(rawScale) ? MathUtil.clamp(rawScale, 0.0, 1.0) : 0.0;
-    ChassisSpeeds scaled =
-        new ChassisSpeeds(
-            speeds.vxMetersPerSecond * effectiveScale,
-            speeds.vyMetersPerSecond * effectiveScale,
-            clampedOmega * effectiveScale);
-    lastCommandedSpeeds = scaled;
-    ChassisSpeeds discreteSpeeds = ChassisSpeeds.discretize(scaled, loopPeriodSec);
+
+    ChassisSpeeds workingSpeeds = speeds;
+    if (applyProfileGeofence) {
+      FieldFrame frame = fieldFrameSupplier.get();
+      if (frame.effectiveFieldProfile() != FieldProfile.FULL_FIELD) {
+        Pose2d pose = getPose();
+        ChassisSpeeds fieldSpeeds =
+            ChassisSpeeds.fromRobotRelativeSpeeds(workingSpeeds, pose.getRotation());
+        ChassisSpeeds clampedField =
+            VirtualGeofence.clampProfileSpeeds(
+                pose.getX(),
+                pose.getY(),
+                fieldSpeeds,
+                geofenceDeadManSupplier.getAsBoolean(),
+                getLastVisionSightAgeSec(),
+                frame);
+        workingSpeeds = ChassisSpeeds.fromFieldRelativeSpeeds(clampedField, pose.getRotation());
+      }
+    }
+
+    double demandScale = brownoutDemandScale * steerFaultSpeedScale;
+    double effectiveDemandScale =
+        Double.isFinite(demandScale) ? MathUtil.clamp(demandScale, 0.0, 1.0) : 0.0;
+    double maxAngular = runtimeMaxAngularSpeedRadPerSec * effectiveDemandScale;
+    double targetVx = workingSpeeds.vxMetersPerSecond * effectiveDemandScale;
+    double targetVy = workingSpeeds.vyMetersPerSecond * effectiveDemandScale;
+    double targetOmega =
+        MathUtil.clamp(
+            workingSpeeds.omegaRadiansPerSecond * effectiveDemandScale, -maxAngular, maxAngular);
+
+    double cmdVx = targetVx;
+    double cmdVy = targetVy;
+    double cmdOmega = targetOmega;
+    if (maxAccelScale < 1.0 - 1e-9) {
+      double maxLinearDv = NOMINAL_MAX_LINEAR_ACCEL_MPS2 * maxAccelScale * loopPeriodSec;
+      double dvx = targetVx - lastCommandedSpeeds.vxMetersPerSecond;
+      double dvy = targetVy - lastCommandedSpeeds.vyMetersPerSecond;
+      double dvMag = Math.hypot(dvx, dvy);
+      if (dvMag > maxLinearDv) {
+        double ratio = (dvMag > 1e-9) ? (maxLinearDv / dvMag) : 0.0;
+        cmdVx = lastCommandedSpeeds.vxMetersPerSecond + dvx * ratio;
+        cmdVy = lastCommandedSpeeds.vyMetersPerSecond + dvy * ratio;
+      }
+      double maxAngularDv =
+          NOMINAL_MAX_ANGULAR_ACCEL_RAD_PER_SEC_SQ * maxAccelScale * loopPeriodSec;
+      double dOmega =
+          MathUtil.clamp(
+              targetOmega - lastCommandedSpeeds.omegaRadiansPerSecond, -maxAngularDv, maxAngularDv);
+      cmdOmega = lastCommandedSpeeds.omegaRadiansPerSecond + dOmega;
+    }
+
+    scratchTargetSpeeds.vxMetersPerSecond = cmdVx;
+    scratchTargetSpeeds.vyMetersPerSecond = cmdVy;
+    scratchTargetSpeeds.omegaRadiansPerSecond = cmdOmega;
+
+    ChassisSpeeds finalSpeeds = scratchTargetSpeeds;
+    if (carpetSlipSim != null) {
+      finalSpeeds = carpetSlipSim.applyTraction(scratchTargetSpeeds, loopPeriodSec);
+      Logger.recordOutput("Drive/SimSlipRatio", carpetSlipSim.getLastSlipRatio());
+    }
+
+    lastCommandedSpeeds.vxMetersPerSecond = finalSpeeds.vxMetersPerSecond;
+    lastCommandedSpeeds.vyMetersPerSecond = finalSpeeds.vyMetersPerSecond;
+    lastCommandedSpeeds.omegaRadiansPerSecond = finalSpeeds.omegaRadiansPerSecond;
+
+    ChassisSpeeds discreteSpeeds = ChassisSpeeds.discretize(finalSpeeds, loopPeriodSec);
     SwerveModuleState[] setpointStates = kinematics.toSwerveModuleStates(discreteSpeeds);
-    double effectiveMaxLinearMps = Math.max(0.0, runtimeMaxLinearSpeedMps * effectiveScale);
+    double effectiveMaxLinearMps = Math.max(0.0, runtimeMaxLinearSpeedMps * effectiveDemandScale);
     SwerveDriveKinematics.desaturateWheelSpeeds(setpointStates, effectiveMaxLinearMps);
 
     for (int i = 0; i < 4; i++) {
@@ -255,8 +501,17 @@ public class Drive extends SubsystemBase {
     Logger.recordOutput("Drive/Setpoints", setpointStates);
   }
 
+  private void zeroLastCommandedSpeeds() {
+    lastCommandedSpeeds.vxMetersPerSecond = 0.0;
+    lastCommandedSpeeds.vyMetersPerSecond = 0.0;
+    lastCommandedSpeeds.omegaRadiansPerSecond = 0.0;
+  }
+
   public ChassisSpeeds getLastCommandedSpeeds() {
-    return lastCommandedSpeeds;
+    return new ChassisSpeeds(
+        lastCommandedSpeeds.vxMetersPerSecond,
+        lastCommandedSpeeds.vyMetersPerSecond,
+        lastCommandedSpeeds.omegaRadiansPerSecond);
   }
 
   /**
@@ -266,65 +521,89 @@ public class Drive extends SubsystemBase {
    */
   public void runFieldRelative(
       ChassisSpeeds desiredFieldSpeeds, boolean deadManHeld, double lastTagSightAgeSec) {
+    if (desiredFieldSpeeds == null
+        || !Double.isFinite(desiredFieldSpeeds.vxMetersPerSecond)
+        || !Double.isFinite(desiredFieldSpeeds.vyMetersPerSecond)
+        || !Double.isFinite(desiredFieldSpeeds.omegaRadiansPerSecond)) {
+      stopOutputs();
+      return;
+    }
     ChassisSpeeds safeFieldSpeeds = desiredFieldSpeeds;
-    FieldProfile profile = FieldPositions.getFieldProfile();
-    if (profile != FieldProfile.FULL_FIELD) {
+    FieldFrame frame = fieldFrameSupplier.get();
+    if (frame.effectiveFieldProfile() != FieldProfile.FULL_FIELD) {
       Pose2d pose = getPose();
       safeFieldSpeeds =
           VirtualGeofence.clampProfileSpeeds(
-              pose.getX(),
-              pose.getY(),
-              desiredFieldSpeeds,
-              deadManHeld,
-              lastTagSightAgeSec,
-              FieldPositions.getCoordinateSystem(),
-              profile);
+              pose.getX(), pose.getY(), desiredFieldSpeeds, deadManHeld, lastTagSightAgeSec, frame);
     }
     ChassisSpeeds robotRel =
         ChassisSpeeds.fromFieldRelativeSpeeds(safeFieldSpeeds, getPose().getRotation());
-    runVelocity(robotRel);
+    runVelocityInternal(robotRel, false);
   }
 
   public void stop() {
-    runVelocity(new ChassisSpeeds());
+    zeroLastCommandedSpeeds();
+    if (carpetSlipSim != null) {
+      carpetSlipSim.reset();
+    }
+    runVelocityInternal(scratchZeroSpeeds, false);
   }
 
   /** Cuts drive and steer motor outputs cleanly via {@link Module#stop()} without steer snap. */
   public void stopOutputs() {
-    lastCommandedSpeeds = new ChassisSpeeds();
-    for (Module m : modules) {
-      m.stop();
+    zeroLastCommandedSpeeds();
+    if (carpetSlipSim != null) {
+      carpetSlipSim.reset();
     }
-  }
-
-  public void stopWithX() {
-    Rotation2d[] headings =
-        new Rotation2d[] {
-          Rotation2d.fromDegrees(45.0),
-          Rotation2d.fromDegrees(-45.0),
-          Rotation2d.fromDegrees(-45.0),
-          Rotation2d.fromDegrees(45.0)
-        };
     for (int i = 0; i < 4; i++) {
-      modules[i].runSetpoint(new SwerveModuleState(0.0, headings[i]));
+      modules[i].stop();
     }
   }
 
   /**
-   * Applies dynamic brownout load-shedding from {@link FaultSupervisor} by scaling commanded drive
-   * demand in {@link #runVelocity(ChassisSpeeds)} with zero blocking CAN configurator / EEPROM
-   * writes.
+   * Locks all 4 swerve wheels radially toward chassis center (derived from {@code
+   * moduleTranslation.getAngle()}, yielding {@code +/-45 deg} on square frames and {@code +/-54.94
+   * deg} on rectangular {@code CHASSIS_3}) and zeroes {@code lastCommandedSpeeds}.
+   */
+  public void stopWithX() {
+    zeroLastCommandedSpeeds();
+    if (carpetSlipSim != null) {
+      carpetSlipSim.reset();
+    }
+    for (int i = 0; i < 4; i++) {
+      xLockStates[i].speedMetersPerSecond = 0.0;
+      xLockStates[i].angle = xLockHeadings[i];
+      modules[i].runSetpoint(xLockStates[i]);
+    }
+  }
+
+  /**
+   * Applies dynamic brownout load-shedding and steer-encoder fault speed caps from {@link
+   * FaultSupervisor} with zero blocking CAN configurator / EEPROM writes.
    */
   public void applyBatteryProtection(FaultSupervisor supervisor) {
+    if (supervisor == null) {
+      return;
+    }
     double limitAmps = supervisor.activeDriveStatorLimitAmps();
     double nominalStatorAmps = Math.max(20.0, config.driveStatorLimitAmps());
     brownoutDemandScale = Math.max(0.58, Math.min(1.0, limitAmps / nominalStatorAmps));
+    double steerScale = 1.0;
+    for (int i = 0; i < modules.length; i++) {
+      steerScale = supervisor.reportSteerEncoderFault(i, !modules[i].isTurnEncoderMagnetHealthy());
+    }
+    steerFaultSpeedScale = MathUtil.clamp(steerScale, 0.5, 1.0);
     Logger.recordOutput("Drive/ActiveStatorLimitAmps", limitAmps);
     Logger.recordOutput("Drive/BrownoutDemandScale", brownoutDemandScale);
+    Logger.recordOutput("Drive/SteerFaultSpeedScale", steerFaultSpeedScale);
   }
 
   public double getBrownoutDemandScale() {
     return brownoutDemandScale;
+  }
+
+  public double getSteerFaultSpeedScale() {
+    return steerFaultSpeedScale;
   }
 
   public void addVisionMeasurement(
@@ -339,6 +618,14 @@ public class Drive extends SubsystemBase {
       double timestampSeconds,
       Matrix<N3, N1> visionMeasurementStdDevs,
       boolean trustedForFreshness) {
+    if (visionRobotPoseMeters == null
+        || visionMeasurementStdDevs == null
+        || !Double.isFinite(timestampSeconds)
+        || !Double.isFinite(visionRobotPoseMeters.getX())
+        || !Double.isFinite(visionRobotPoseMeters.getY())
+        || !Double.isFinite(visionRobotPoseMeters.getRotation().getRadians())) {
+      return;
+    }
     if (trustedForFreshness) {
       lastVisionTimestampSec = Math.max(lastVisionTimestampSec, timestampSeconds);
     }
@@ -363,29 +650,45 @@ public class Drive extends SubsystemBase {
     return poseEstimator.getEstimatedPosition();
   }
 
+  public Rotation2d getRotation() {
+    return getPose().getRotation();
+  }
+
   public void setPose(Pose2d pose) {
-    SwerveModulePosition[] currentPositions = new SwerveModulePosition[4];
-    for (int i = 0; i < 4; i++) {
-      currentPositions[i] = modules[i].getPosition();
-      lastModulePositions[i] = currentPositions[i];
+    if (pose == null
+        || !Double.isFinite(pose.getX())
+        || !Double.isFinite(pose.getY())
+        || !Double.isFinite(pose.getRotation().getRadians())) {
+      throw new IllegalArgumentException("Drive.setPose requires a finite non-null Pose2d");
     }
-    // Keep rawGyroRotation continuous and let SwerveDrivePoseEstimator hold the gyro offset so
-    // already-queued 250 Hz Pigeon 2 yaw samples never snap heading back after a reset.
-    poseEstimator.resetPosition(rawGyroRotation, currentPositions, pose);
+    odometryLock.lock();
+    try {
+      for (int i = 0; i < 4; i++) {
+        SwerveModulePosition pos = modules[i].getPosition();
+        setPoseScratch[i] = pos;
+        lastModulePositions[i].distanceMeters = pos.distanceMeters;
+        lastModulePositions[i].angle = pos.angle;
+      }
+      // Keep rawGyroRotation continuous and let SwerveDrivePoseEstimator hold the gyro offset so
+      // already-queued 250 Hz Pigeon 2 yaw samples never snap heading back after a reset.
+      poseEstimator.resetPosition(rawGyroRotation, setPoseScratch, pose);
+    } finally {
+      odometryLock.unlock();
+    }
   }
 
   public ChassisSpeeds getChassisSpeeds() {
-    SwerveModuleState[] states = new SwerveModuleState[4];
     for (int i = 0; i < 4; i++) {
-      states[i] = modules[i].getState();
+      scratchMeasuredStates[i].speedMetersPerSecond = modules[i].getVelocityMetersPerSec();
+      scratchMeasuredStates[i].angle = modules[i].getAngle();
     }
-    return kinematics.toChassisSpeeds(states);
+    return kinematics.toChassisSpeeds(scratchMeasuredStates);
   }
 
   public double getTotalSupplyCurrentAmps() {
     double total = 0.0;
-    for (Module m : modules) {
-      total += m.getTotalSupplyCurrentAmps();
+    for (int i = 0; i < 4; i++) {
+      total += modules[i].getTotalSupplyCurrentAmps();
     }
     return total;
   }
@@ -410,7 +713,14 @@ public class Drive extends SubsystemBase {
       String key, double rawValue, double minValue, double maxValue, String units) {
     if (!Double.isFinite(rawValue)) {
       DriverStation.reportWarning(
-          "FluxFig " + key + "='" + rawValue + "' is non-finite; clamping to " + minValue + " " + units,
+          "FluxFig "
+              + key
+              + "='"
+              + rawValue
+              + "' is non-finite; clamping to "
+              + minValue
+              + " "
+              + units,
           false);
       return minValue;
     }
@@ -446,8 +756,8 @@ public class Drive extends SubsystemBase {
       return;
     }
     this.runtimeDriveKp = kP;
-    for (Module m : modules) {
-      m.setDriveKp(kP);
+    for (int i = 0; i < 4; i++) {
+      modules[i].setDriveKp(kP);
     }
   }
 
@@ -471,7 +781,9 @@ public class Drive extends SubsystemBase {
     return modules.length;
   }
 
-  /** Drives a single swerve corner for sequential pit verification while stopping the other three. */
+  /**
+   * Drives a single swerve corner for sequential pit verification while stopping the other three.
+   */
   public void runModuleTest(int moduleIndex, SwerveModuleState state) {
     if (moduleIndex < 0 || moduleIndex >= modules.length) {
       throw new IllegalArgumentException("Invalid module index: " + moduleIndex);
@@ -521,21 +833,23 @@ public class Drive extends SubsystemBase {
 
   /** Applies open-loop drive characterization voltage with all 4 steer wheels pointed forward. */
   public void runDriveCharacterization(double volts) {
-    for (Module m : modules) {
-      m.runDriveCharacterization(volts);
+    for (int i = 0; i < 4; i++) {
+      modules[i].runDriveCharacterization(volts);
     }
     Logger.recordOutput("Drive/SysIdDriveVolts", volts);
   }
 
   /** Applies open-loop steer characterization voltage with drive motors held at 0 V. */
   public void runSteerCharacterization(double volts) {
-    for (Module m : modules) {
-      m.runSteerCharacterization(volts);
+    for (int i = 0; i < 4; i++) {
+      modules[i].runSteerCharacterization(volts);
     }
     Logger.recordOutput("Drive/SysIdSteerVolts", volts);
   }
 
-  /** Applies open-loop drive voltage tangent to the chassis circle for rotation characterization. */
+  /**
+   * Applies open-loop drive voltage tangent to the chassis circle for rotation characterization.
+   */
   public void runRotationCharacterization(double volts) {
     for (int i = 0; i < modules.length; i++) {
       Rotation2d tangent =
@@ -571,40 +885,40 @@ public class Drive extends SubsystemBase {
 
   public double getAverageDrivePositionRad() {
     double sum = 0.0;
-    for (Module m : modules) {
-      sum += m.getWheelPositionRad();
+    for (int i = 0; i < 4; i++) {
+      sum += modules[i].getWheelPositionRad();
     }
     return sum / modules.length;
   }
 
   public double getAverageDriveVelocityRadPerSec() {
     double sum = 0.0;
-    for (Module m : modules) {
-      sum += m.getWheelVelocityRadPerSec();
+    for (int i = 0; i < 4; i++) {
+      sum += modules[i].getWheelVelocityRadPerSec();
     }
     return sum / modules.length;
   }
 
   public double getAverageDriveAppliedVolts() {
     double sum = 0.0;
-    for (Module m : modules) {
-      sum += m.getDriveAppliedVolts();
+    for (int i = 0; i < 4; i++) {
+      sum += modules[i].getDriveAppliedVolts();
     }
     return sum / modules.length;
   }
 
   public double getAverageTurnAppliedVolts() {
     double sum = 0.0;
-    for (Module m : modules) {
-      sum += m.getTurnAppliedVolts();
+    for (int i = 0; i < 4; i++) {
+      sum += modules[i].getTurnAppliedVolts();
     }
     return sum / modules.length;
   }
 
   public double getAverageTurnVelocityRadPerSec() {
     double sum = 0.0;
-    for (Module m : modules) {
-      sum += m.getTurnVelocityRadPerSec();
+    for (int i = 0; i < 4; i++) {
+      sum += modules[i].getTurnVelocityRadPerSec();
     }
     return sum / modules.length;
   }
@@ -614,11 +928,10 @@ public class Drive extends SubsystemBase {
    * during {@code robotInit()} so tick-1 {@link #periodic()} avoids cold-JIT stalls.
    */
   public void warmup() {
-    for (Module m : modules) {
-      m.warmup();
+    for (int i = 0; i < 4; i++) {
+      modules[i].warmup();
     }
-    ChassisSpeeds zero = new ChassisSpeeds();
-    ChassisSpeeds discrete = ChassisSpeeds.discretize(zero, loopPeriodSec);
+    ChassisSpeeds discrete = ChassisSpeeds.discretize(scratchZeroSpeeds, loopPeriodSec);
     SwerveModuleState[] states = kinematics.toSwerveModuleStates(discrete);
     SwerveDriveKinematics.desaturateWheelSpeeds(states, runtimeMaxLinearSpeedMps);
     kinematics.toTwist2d(lastModulePositions);
@@ -626,7 +939,8 @@ public class Drive extends SubsystemBase {
         new SwerveDrivePoseEstimator(
             kinematics, Rotation2d.kZero, lastModulePositions, Pose2d.kZero);
     warmupEstimator.updateWithTime(loopPeriodSec, Rotation2d.kZero, lastModulePositions);
-    warmupEstimator.addVisionMeasurement(Pose2d.kZero, loopPeriodSec, VecBuilder.fill(0.1, 0.1, 0.1));
+    warmupEstimator.addVisionMeasurement(
+        Pose2d.kZero, loopPeriodSec, VecBuilder.fill(0.1, 0.1, 0.1));
     Logger.recordOutput("Drive/Pose", getPose());
     Logger.recordOutput("Drive/ChassisSpeeds", getChassisSpeeds());
     Logger.recordOutput("Drive/Setpoints", states);

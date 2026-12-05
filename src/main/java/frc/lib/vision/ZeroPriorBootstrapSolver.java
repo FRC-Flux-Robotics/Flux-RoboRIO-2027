@@ -5,8 +5,8 @@ import edu.wpi.first.math.geometry.Translation2d;
 import java.util.List;
 
 /**
- * Solves unknown camera mount extrinsics (yaw & X/Y lever arm) and wall AprilTag poses from
- * pure L-slide translations and in-place pivot pairs (AX = XB Hand-Eye Calibration).
+ * Solves unknown camera mount extrinsics (yaw & X/Y lever arm) and wall AprilTag poses from pure
+ * L-slide translations and in-place pivot pairs (AX = XB Hand-Eye Calibration).
  */
 public final class ZeroPriorBootstrapSolver {
   public record SolvedCameraExtrinsics(
@@ -46,8 +46,8 @@ public final class ZeroPriorBootstrapSolver {
   }
 
   /**
-   * Phase 2: Pure in-place pivot solves camera lever arm (x_c, y_c) in robot frame:
-   * (I - R(dTheta)) * c_robot = R_cam * p_tag_0 - R(dTheta) * R_cam * p_tag_1.
+   * Phase 2: Pure in-place pivot solves camera lever arm (x_c, y_c) in robot frame: (I - R(dTheta))
+   * * c_robot = R_cam * p_tag_0 - R(dTheta) * R_cam * p_tag_1.
    */
   public static SolvedCameraExtrinsics solveExtrinsics(
       List<TranslationObservationPair> translationPairs,

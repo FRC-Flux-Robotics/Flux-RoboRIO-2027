@@ -1,5 +1,8 @@
 package frc.simharness;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import edu.wpi.first.hal.HAL;
 import frc.lib.util.SafeAutoBuilder;
 import frc.robot.RobotContainer;
@@ -57,8 +60,7 @@ public class StudentAutoRenderTest {
     String jsonText =
         Files.readString(outDir.resolve("student-auto-frames.json"), StandardCharsets.UTF_8);
     int shotsScored = countOccurrences(jsonText, "\"scored\":true");
-    int shotsTotal =
-        shotsScored + countOccurrences(jsonText, "\"scored\":false");
+    int shotsTotal = shotsScored + countOccurrences(jsonText, "\"scored\":false");
     int ballsUnpicked = countOccurrences(jsonText, "\"tPick\":999.000");
     int ballsTotal = countOccurrences(jsonText, "\"tPick\":");
     int ballsIntaked = Math.max(0, ballsTotal - ballsUnpicked);
@@ -78,7 +80,8 @@ public class StudentAutoRenderTest {
     }
     System.out.printf(
         Locale.US,
-        "[renderAuto] Simulated '%s' (%d frames, %.2f m driven, %d floor balls intaked, %d/%d Hub shots scored, minV=%.2f V): start=(%.2f, %.2f) -> end=(%.2f, %.2f)%n",
+        "[renderAuto] Simulated '%s' (%d frames, %.2f m driven, %d floor balls intaked, %d/%d Hub"
+            + " shots scored, minV=%.2f V): start=(%.2f, %.2f) -> end=(%.2f, %.2f)%n",
         selectedAuto.getName(),
         frames.size(),
         pathLengthM,
@@ -97,9 +100,29 @@ public class StudentAutoRenderTest {
         && shotsTotal == 0
         && selectedAuto.getName().toUpperCase(Locale.US).startsWith("STUDENT")) {
       System.out.println(
-          "[renderAuto] STUDENT NOTE: Your default STUDENT auto is currently empty — open src/main/java/frc/robot/autos/StudentAutoRoutines.java (createStudentDefaultAuto), add commands, and re-run ./gradlew renderAuto!");
+          "[renderAuto] STUDENT NOTE: Your default STUDENT auto is currently empty — open"
+              + " src/main/java/frc/robot/autos/StudentAutoRoutines.java"
+              + " (createStudentDefaultAuto), add commands, and re-run ./gradlew renderAuto!");
     }
     warnIfWallClockTimeoutUsed();
+
+    assertTrue(
+        Files.isRegularFile(outDir.resolve("student-auto-frames.json")),
+        "renderAuto must export student-auto-frames.json");
+    assertTrue(
+        frames.size() >= 300, "renderAuto must export >= 300 frames (got " + frames.size() + ")");
+    assertFalse(jsonText.contains("NaN"), "student-auto-frames.json must not contain NaN values");
+    assertTrue(
+        Double.isFinite(minVolt) && minVolt >= 7.0,
+        "Simulated auto battery voltage must remain >= 7.0 V (min=" + minVolt + " V)");
+    for (var frame : frames) {
+      assertTrue(
+          Double.isFinite(frame.xMeters())
+              && Double.isFinite(frame.yMeters())
+              && Double.isFinite(frame.headingRad()),
+          "All exported auto frames must have finite poses");
+    }
+    container.close();
   }
 
   private static void warnIfWallClockTimeoutUsed() throws Exception {
@@ -116,7 +139,9 @@ public class StudentAutoRenderTest {
           || trimmed.contains("new WaitCommand(")
           || trimmed.contains(".withTimeout(")) {
         System.out.println(
-            "[renderAuto] Tip: Replace Commands.waitSeconds(...) / .withTimeout(...) with waitLoopSeconds(...) / withLoopTimeout(...) so fast-forward ./gradlew renderAuto simulation advances!");
+            "[renderAuto] Tip: Replace Commands.waitSeconds(...) / .withTimeout(...) with"
+                + " waitLoopSeconds(...) / withLoopTimeout(...) so fast-forward ./gradlew"
+                + " renderAuto simulation advances!");
         break;
       }
     }

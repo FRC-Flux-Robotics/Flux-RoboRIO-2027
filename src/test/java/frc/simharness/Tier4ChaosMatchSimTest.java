@@ -118,8 +118,10 @@ class Tier4ChaosMatchSimTest {
         Pose2d currentPose = container.getDrive().getPose();
         double centerNudgeX = MathUtil.clamp((8.27 - currentPose.getX()) * 0.25, -0.35, 0.35);
         double centerNudgeY = MathUtil.clamp((4.035 - currentPose.getY()) * 0.25, -0.35, 0.35);
-        double vxField = (-1.4 * Math.sin(timeSec * 0.7) + centerNudgeX) * demandFactor * startupRamp;
-        double vyField = (1.4 * Math.cos(timeSec * 0.7) + centerNudgeY) * demandFactor * startupRamp;
+        double vxField =
+            (-1.4 * Math.sin(timeSec * 0.7) + centerNudgeX) * demandFactor * startupRamp;
+        double vyField =
+            (1.4 * Math.cos(timeSec * 0.7) + centerNudgeY) * demandFactor * startupRamp;
         container
             .getDrive()
             .runFieldRelative(new ChassisSpeeds(vxField, vyField, 0.70 * startupRamp), true, 0.0);
@@ -201,7 +203,8 @@ class Tier4ChaosMatchSimTest {
         container.getDrive().isGyroConnected()
             && Math.abs(container.getDrive().getUnwrappedGyroYawRad()) > 5.0,
         "Real GyroIOSim must integrate continuous chassis rotation across the 150s match");
-    assertEquals(0, brownoutCount, "Zero battery brownouts (<6.8V) allowed during 150s chaos match");
+    assertEquals(
+        0, brownoutCount, "Zero battery brownouts (<6.8V) allowed during 150s chaos match");
     assertTrue(
         minBatteryVoltageV >= 7.50,
         "VirtualBatterySim voltage must stay >= 7.50V on 28mOhm battery (min="
@@ -213,7 +216,8 @@ class Tier4ChaosMatchSimTest {
         quarantineLatencyMs,
         25.0,
         "Quarantine must trigger in 5 frames (~80-100ms) [" + diagAtInject + "]");
-    assertEquals(2, supervisor.dejamEventsTriggered(), "Both injected indexer jams must auto-clear");
+    assertEquals(
+        2, supervisor.dejamEventsTriggered(), "Both injected indexer jams must auto-clear");
     assertTrue(Files.size(wpilogPath) > 10_000, "Generated .wpilog must contain full match trace");
     assertTrue(parsed.durationSeconds() >= 149.0, "Parsed .wpilog duration must span ~150s match");
   }

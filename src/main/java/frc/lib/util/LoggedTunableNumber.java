@@ -3,6 +3,7 @@ package frc.lib.util;
 import edu.wpi.first.wpilibj.DriverStation;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 import org.littletonrobotics.junction.networktables.LoggedNetworkNumber;
@@ -14,7 +15,7 @@ import org.littletonrobotics.junction.networktables.LoggedNetworkNumber;
  */
 public class LoggedTunableNumber implements DoubleSupplier {
   private static final String TABLE_KEY = "/Tuning";
-  private static boolean tuningMode = false;
+  private static final AtomicBoolean TUNING_MODE = new AtomicBoolean(false);
 
   private final String key;
   private double defaultValue;
@@ -29,11 +30,11 @@ public class LoggedTunableNumber implements DoubleSupplier {
 
   /** Globally enables or disables live dashboard tuning (always disabled when FMS is attached). */
   public static void setTuningMode(boolean enabled) {
-    tuningMode = enabled;
+    TUNING_MODE.set(enabled);
   }
 
   public static boolean isTuningMode() {
-    return tuningMode && !DriverStation.isFMSAttached();
+    return TUNING_MODE.get() && !DriverStation.isFMSAttached();
   }
 
   public void initDefault(double defaultValue) {

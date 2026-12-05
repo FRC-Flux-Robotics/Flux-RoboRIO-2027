@@ -5,7 +5,7 @@
 ---
 
 ## 1. Repository Overview & Key Files
-`Flux-RoboRIO-2027` is the **WPILib 2026 (`edu.wpi.first.*`, JDK 17) roboRIO 2.0 + CTRE CANivore robot codebase** for **FRC Team 10413 (FLUX Robotics)**, combining the `46`-class `frc.lib.*` core engine with our **2026 `FUEL` 6-mechanism shooting stack and `CORAL`/`CHASSIS_3` Ghost Superstructure mode** in `frc.robot.*`:
+`Flux-RoboRIO-2027` is the **WPILib 2026 (`edu.wpi.first.*`, JDK 17) roboRIO 2.0 + CTRE CANivore robot codebase** for **FRC Team 10413 (FLUX Robotics)**, combining the `frc.lib.*` core engine (including `FieldFrame` and `CarpetSlipSim`) with our decomposed **2026 `FUEL` 6-mechanism shooting stack and `CORAL`/`CHASSIS_3` Ghost Superstructure mode** in `frc.robot.*` (`RobotContainer` `< 450` lines, `RobotIoFactory`, `ConfigChangeWatchdog`, `LiveTuningController`, `CanBusMonitor`, `PowerProtectionLoop`, `AutoChooserCoordinator`, `OperatorBindings`):
 - [`README.md`](README.md) & [`STUDENTS.md`](STUDENTS.md): Repository overview, auto-generated class/dependency map ([`docs/class-map.html`](docs/class-map.html)), `FluxFig` mechanism table, and active `TODO(student)` board.
 - [`STUDENT-CHANGELOG.md`](STUDENT-CHANGELOG.md): Student-readable digest of every code and CSV change.
 - [`src/main/java/frc/robot/exercises/StudentExercises.java`](src/main/java/frc/robot/exercises/StudentExercises.java) & [`src/main/java/frc/robot/autos/StudentAutoRoutines.java`](src/main/java/frc/robot/autos/StudentAutoRoutines.java): 4-level student exercise kit (`./gradlew checkExercises`) and 2026 `FUEL` Hub shooting autonomous sandbox (`./gradlew renderAuto` with [`"Hub to Depot.path"`](src/main/deploy/pathplanner/paths/Hub%20to%20Depot.path)).
@@ -24,7 +24,7 @@
 ---
 
 ## 2. Target Robots & RoboRIO / CANivore Hardware Rules (`RobotIdentity`)
-Robots identify at boot via `/home/lvuser/robot-identity.txt` first (exact token), then `RobotController.getSerialNumber()`, then legacy `RobotController.getComments()`, falling back to roboRIO-safe `FUEL` with a `DriverStation.reportError`:
+Robots identify ONCE at boot via `RobotIdentity.detect()` / `RobotIdentity.detectResult()`: `-Dflux.robotIdentity` system property override (naming invalid typos explicitly in the returned warning), then `/home/lvuser/robot-identity.txt` (exact token), then `RobotController.getSerialNumber()`, then legacy `RobotController.getComments()`, falling back to roboRIO-safe `FUEL` with a `DriverStation.reportError`. (`COMP_2027` targets SystemCore; `COMP_2027:roborio_fallback` is the roboRIO CAN-bus overlay column in `parameters.csv`.)
 
 | Robot ID (`RobotIdentity`) | Controller | CAN Bus Mapping | Vision & Superstructure Mode |
 | :--- | :--- | :--- | :--- |
@@ -39,10 +39,24 @@ Robots identify at boot via `/home/lvuser/robot-identity.txt` first (exact token
 
 ---
 
-## 3. Package Boundaries (`frc.lib.*` vs. `frc.robot.*`) & Loop Standards
-1. **`frc.lib.*` (`46` Core Engine Classes) vs. `frc.robot.*` (`9` 2026 `FUEL` / `CORAL` Classes):**
+## 3. Package Boundaries (`frc.lib.*` vs. `frc.robot.*`), SSOT & Loop Standards
+1. **`frc.lib.*` (Core Engine) vs. `frc.robot.*` (2026 `FUEL` / `CORAL` / `CHASSIS_3` Robot Wiring):**
    - `frc.lib.*` (`drive`, `vision`, `mechanism`, `safety`, `commands`, `util`) must **never** import `frc.robot.*` (enforced by `Tier1ArchitectureHygieneTest.testFrcLibNeverImportsFrcRobotMechanisms`).
-   - Students edit `frc.robot.*` (`RobotContainer.java`, `Superstructure.java`, `ShotCalculator.java`, `ShotCalibrationCmd.java`, `StudentAutoRoutines.java`, `StudentExercises.java`) and `src/main/deploy/configs/{mechanisms,range_table}.csv`.
+   - `RobotContainer.java` stays strictly `< 450` lines by delegating to focused adapters (`RobotIoFactory`, `ConfigChangeWatchdog`, `LiveTuningController`, `CanBusMonitor`, `PowerProtectionLoop`, `AutoChooserCoordinator`, `OperatorBindings`).
+   - Students edit `frc.robot.*` (`Superstructure.java`, `ShotCalculator.java`, `ShotCalibrationCmd.java`, `StudentAutoRoutines.java`, `StudentExercises.java`) and `src/main/deploy/configs/{mechanisms,range_table}.csv`.
+
+### Single Source of Truth (`SSOT`)
+
+| Key / Parameter Group | Source of Truth | Primary Consumer(s) |
+| :--- | :--- | :--- |
+| Swerve chassis geometry, speed/current caps, CAN buses, `fieldProfile`, `brownoutShedThresholdVolts` | [`src/main/deploy/configs/parameters.csv`](src/main/deploy/configs/parameters.csv) | `SwerveConfig`, `FieldFrame`, `FaultSupervisor`, `RobotIoFactory`, `LiveTuningController` |
+| Swerve CAN IDs, CANcoder offsets, motor inversions | [`src/main/deploy/configs/swerve_modules.csv`](src/main/deploy/configs/swerve_modules.csv) | `SwerveConfig`, `ModuleIOTalonFX` |
+| Mechanism CAN IDs, gear ratios, PID/FF gains, `moiKgM2`, current/soft limits | [`src/main/deploy/configs/mechanisms.csv`](src/main/deploy/configs/mechanisms.csv) | `RobotIoFactory`, `MechanismIOTalonFX`, `MechanismIOSim` |
+| Shooter RPS, Hood rotations, and Time-of-Flight presets (no hardcoded `DEFAULT_*` constants) | [`src/main/deploy/configs/range_table.csv`](src/main/deploy/configs/range_table.csv) | `ShotCalculator`, `OperatorBindings`, `AutoChooserCoordinator`, `StudentAutoRoutines`, `StudentExercises` |
+| Camera extrinsics & optional custom AprilTag poses | [`src/main/deploy/configs/cameras.csv`](src/main/deploy/configs/cameras.csv) & optional `apriltags.csv` | `RobotIoFactory`, `FieldPositions.loadAprilTagLayout`, `VisionIOPhotonVision`, `VisionIOSim` |
+| Battery nicknames & nominal `R_int` | [`src/main/deploy/configs/batteries.csv`](src/main/deploy/configs/batteries.csv) | `BatteryMonitor` |
+| Active profile overlay, channel & release checksum | [`src/main/deploy/configs/releases.csv`](src/main/deploy/configs/releases.csv) & `active-profile.txt` | `ConfigChangeWatchdog.loadBootConfig`, `FluxFig` |
+| Robot-state heartbeat & `run-meta.json` wire schema | `FluxContracts` in [`libs/fluxfig-1.0.0.jar`](libs/fluxfig-1.0.0.jar) | `LogFileManager`, `Robot`, `FluxTray`, `FluxProcessor` |
 2. **Pure AdvantageKit IO & Zero `SmartDashboard` / `Preferences`:**
    - Subsystems interact with hardware strictly via `*IO` interfaces (`ModuleIO`, `GyroIO`, `VisionIO`, `MechanismIO`, `BatteryIO`) with matching `*IOSim` implementations.
    - `SmartDashboard`, `SendableChooser`, `Preferences`, and `java.awt.*` in `src/main/java/` are banned by Tier 1 CI. Use `Logger.recordOutput("Subsystem/Key", value)` and `LoggedTunableNumber`.

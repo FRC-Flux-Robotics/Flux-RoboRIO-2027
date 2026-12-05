@@ -39,6 +39,7 @@ public final class BackTo2026Translator {
     // WPILib 2027 alpha-8 Fields / AprilTag
     {"org.wpilib.fields.Fields", "edu.wpi.first.apriltag.AprilTagFields"},
     {"org.wpilib.fields.Field", "edu.wpi.first.apriltag.AprilTagFieldLayout"},
+    {"org.wpilib.apriltag.", "edu.wpi.first.apriltag."},
     // Specific math & units subpackages (before generic org.wpilib.math.)
     {"org.wpilib.math.linalg.Matrix", "edu.wpi.first.math.Matrix"},
     {"org.wpilib.math.linalg.VecBuilder", "edu.wpi.first.math.VecBuilder"},
@@ -47,7 +48,8 @@ public final class BackTo2026Translator {
     {"org.wpilib.networktables.", "edu.wpi.first.networktables."},
     {"org.wpilib.math.", "edu.wpi.first.math."},
     {"org.wpilib.units.", "edu.wpi.first.units."},
-    // WPILib 2027 alpha-8 HAL, simulation, util, system, framework, driverstation (before catch-all)
+    // WPILib 2027 alpha-8 HAL, simulation, util, system, framework, driverstation (before
+    // catch-all)
     {"org.wpilib.hardware.hal.", "edu.wpi.first.hal."},
     {"org.wpilib.simulation.", "edu.wpi.first.wpilibj.simulation."},
     {"org.wpilib.util.Alert", "edu.wpi.first.wpilibj.Alert"},
@@ -128,12 +130,10 @@ public final class BackTo2026Translator {
     {"org.wpilib.wpilibj2.command.", "edu.wpi.first.wpilibj2.command."},
     {"org.wpilib.vision.apriltag.Fields", "edu.wpi.first.apriltag.AprilTagFields"},
     {
-      "org.wpilib.vision.apriltag.AprilTagFieldLayout",
-      "edu.wpi.first.apriltag.AprilTagFieldLayout"
+      "org.wpilib.vision.apriltag.AprilTagFieldLayout", "edu.wpi.first.apriltag.AprilTagFieldLayout"
     },
     {"org.wpilib.vision.apriltag.", "edu.wpi.first.apriltag."},
     {"org.wpilib.apriltag.AprilTagFields", "edu.wpi.first.apriltag.AprilTagFields"},
-    {"org.wpilib.apriltag.", "edu.wpi.first.apriltag."},
     {"org.wpilib.math.system.plant.DCMotor", "edu.wpi.first.math.system.plant.DCMotor"},
     {"org.wpilib.wpilibj.simulation.", "edu.wpi.first.wpilibj.simulation."},
     {"org.wpilib.wpilibj.", "edu.wpi.first.wpilibj."},
@@ -164,6 +164,9 @@ public final class BackTo2026Translator {
     Set<String> chooserVars = collectGenericTypedVars(javaSource, CHOOSER_TYPE_PREFIX);
     Set<String> collectionVars = collectGenericTypedVars(javaSource, COLLECTION_TYPE_PREFIX);
     boolean hasReflectField = javaSource.contains("java.lang.reflect.Field");
+    boolean hasWpiFieldImport =
+        javaSource.contains("import org.wpilib.fields.Field;")
+            || javaSource.contains("import org.wpilib.fields.*;");
     boolean hasAllianceImport =
         javaSource.contains("edu.wpi.first.wpilibj.DriverStation.Alliance")
             || javaSource.contains("import org.wpilib.driverstation.Alliance;");
@@ -175,13 +178,15 @@ public final class BackTo2026Translator {
 
     return transformCodeSegments(
         prepared,
-        code -> translateCodeSegment2027To2026(
-            code,
-            chooserVars,
-            collectionVars,
-            hasReflectField,
-            hasDriverStationImport,
-            hasAllianceImport));
+        code ->
+            translateCodeSegment2027To2026(
+                code,
+                chooserVars,
+                collectionVars,
+                hasReflectField,
+                hasWpiFieldImport,
+                hasDriverStationImport,
+                hasAllianceImport));
   }
 
   private static String translateCodeSegment2027To2026(
@@ -189,6 +194,7 @@ public final class BackTo2026Translator {
       Set<String> chooserVars,
       Set<String> collectionVars,
       boolean hasReflectField,
+      boolean hasWpiFieldImport,
       boolean hasDriverStationImport,
       boolean hasAllianceImport) {
     String out = code;
@@ -205,7 +211,7 @@ public final class BackTo2026Translator {
               "DriverStation.Alliance");
     }
     out = rewriteChooserCalls(out, chooserVars, collectionVars, true);
-    if (!hasReflectField) {
+    if (hasWpiFieldImport && !hasReflectField) {
       out = out.replaceAll("(?<![.\\w])Field\\b", "AprilTagFieldLayout");
     }
     out =
@@ -241,8 +247,7 @@ public final class BackTo2026Translator {
 
     String out =
         transformCodeSegments(
-            javaSource,
-            code -> translateCodeSegment2026To2027(code, chooserVars, collectionVars));
+            javaSource, code -> translateCodeSegment2026To2027(code, chooserVars, collectionVars));
     if (hasCodeToken(out, "CANPort.CAN_S")) {
       out = insertImportSorted(out, "org.wpilib.hardware.bus.CANPort");
     }
@@ -257,7 +262,9 @@ public final class BackTo2026Translator {
       out = out.replace(rule[1], rule[0]);
     }
     // Unimported qualified DriverStation.Alliance in 2026 code -> org.wpilib.driverstation.Alliance
-    out = out.replaceAll("(?<![.\\w])DriverStation\\.Alliance\\b", "org.wpilib.driverstation.Alliance");
+    out =
+        out.replaceAll(
+            "(?<![.\\w])DriverStation\\.Alliance\\b", "org.wpilib.driverstation.Alliance");
     out = rewriteChooserCalls(out, chooserVars, collectionVars, false);
     // AprilTagFieldLayout -> Field (alpha-8 org.wpilib.fields.Field)
     out = out.replaceAll("(?<![.\\w])AprilTagFieldLayout\\b", "Field");
@@ -270,7 +277,8 @@ public final class BackTo2026Translator {
         out.replaceAll(
             "\\.withCANBusName\\(\\s*(\"[^\"]+\"|\u0001\\d+\u0002)\\s*\\)",
             ".withNetwork(new CANBus($1))");
-    out = out.replaceAll("new\\s+CANBus\\(\\s*\"can_s(\\d+)\"\\s*\\)", "new CANBus(CANPort.CAN_S$1)");
+    out =
+        out.replaceAll("new\\s+CANBus\\(\\s*\"can_s(\\d+)\"\\s*\\)", "new CANBus(CANPort.CAN_S$1)");
     return out;
   }
 
@@ -309,7 +317,10 @@ public final class BackTo2026Translator {
         masked.add(source.substring(i, end));
         unmaskedCode.append('\u0001').append(idx).append('\u0002');
         i = end;
-      } else if (c == '"' && i + 2 < n && source.charAt(i + 1) == '"' && source.charAt(i + 2) == '"') {
+      } else if (c == '"'
+          && i + 2 < n
+          && source.charAt(i + 1) == '"'
+          && source.charAt(i + 2) == '"') {
         int end = source.indexOf("\"\"\"", i + 3);
         end = (end < 0) ? n : end + 3;
         int idx = masked.size();
@@ -400,7 +411,10 @@ public final class BackTo2026Translator {
     return found[0];
   }
 
-  /** Collects variable/field identifiers declared with generic types (supports nested {@code <...>}). */
+  /**
+   * Collects variable/field identifiers declared with generic types (supports nested {@code
+   * <...>}).
+   */
   private static Set<String> collectGenericTypedVars(String javaSource, Pattern typePrefix) {
     Set<String> vars = new LinkedHashSet<>();
     transformCodeSegments(
@@ -446,7 +460,9 @@ public final class BackTo2026Translator {
   private static String rewriteChooserCalls(
       String code, Set<String> chooserVars, Set<String> collectionVars, boolean to2026) {
     String methodRegex =
-        to2026 ? "\\b([A-Za-z_][A-Za-z0-9_]*)\\.(addDefault|add)\\(" : "\\b([A-Za-z_][A-Za-z0-9_]*)\\.(addDefault|add)Option\\(";
+        to2026
+            ? "\\b([A-Za-z_][A-Za-z0-9_]*)\\.(addDefault|add)\\("
+            : "\\b([A-Za-z_][A-Za-z0-9_]*)\\.(addDefault|add)Option\\(";
     Pattern p = Pattern.compile(methodRegex);
     Matcher m = p.matcher(code);
     StringBuilder sb = new StringBuilder(code.length());
@@ -533,8 +549,7 @@ public final class BackTo2026Translator {
     }
     String body =
         source.replaceAll(
-            "(?m)^import\\s+(?:edu\\.wpi\\.first\\.wpilibj|org\\.wpilib)\\.DriverStation;\\R?",
-            "");
+            "(?m)^import\\s+(?:edu\\.wpi\\.first\\.wpilibj|org\\.wpilib)\\.DriverStation;\\R?", "");
     List<String> needed = new ArrayList<>();
     if (hasCodeToken(body, "DriverStationErrors.")) {
       needed.add("import org.wpilib.driverstation.DriverStationErrors;");

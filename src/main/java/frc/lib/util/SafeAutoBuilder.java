@@ -1,5 +1,6 @@
 package frc.lib.util;
 
+import com.pathplanner.lib.auto.AutoBuilder;
 import com.pathplanner.lib.auto.NamedCommands;
 import com.pathplanner.lib.path.PathPlannerPath;
 import edu.wpi.first.math.MathUtil;
@@ -9,6 +10,8 @@ import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Filesystem;
+import edu.wpi.first.wpilibj.RobotBase;
+import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.Subsystem;
@@ -22,6 +25,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
@@ -30,28 +35,35 @@ import java.util.regex.Pattern;
 import org.littletonrobotics.junction.Logger;
 
 /**
- * Pre-flight and runtime autonomous path safety validator, deterministic PathPlanner {@code .path}
- * follower, and command decorator using pure AdvantageKit {@code Logger.recordOutput("Auto/...",
- * ...)} telemetry (zero SmartDashboard).
+ * Pre-flight and runtime autonomous path safety validator, native PathPlanner {@link
+ * AutoBuilder#followPath(PathPlannerPath)} wrapper (with deterministic fallback when {@link
+ * AutoBuilder} is unconfigured in headless unit tests), and loop-counted timeout decorator using
+ * pure AdvantageKit {@code Logger.recordOutput("Auto/...", ...)} telemetry.
  */
 public final class SafeAutoBuilder {
 
   public static final double DEFAULT_MAX_ANGULAR_SPEED_RAD_PER_SEC = 4.71;
 
-  private static volatile String lastStatus = "READY";
-  private static volatile String lastCancelReason = "";
+  /**
+   * Required inward safety inset from field/shop walls ({@code -0.20 m}) passed to {@link
+   * FieldFrame#isInsideField(double, double, double)}.
+   */
+  public static final double PATH_FIELD_INSET_MARGIN_METERS = -0.20;
+
+  private static final AtomicReference<String> LAST_STATUS = new AtomicReference<>("READY");
+  private static final AtomicReference<String> LAST_CANCEL_REASON = new AtomicReference<>("");
 
   private SafeAutoBuilder() {}
 
   /** Resets the in-memory diagnostic state prior to simulating or running an autonomous routine. */
   public static void clearLastDiagnostic() {
-    lastStatus = "READY";
-    lastCancelReason = "";
+    LAST_STATUS.set("READY");
+    LAST_CANCEL_REASON.set("");
   }
 
   /** Returns the most recent {@code Auto/Status} string recorded by {@link SafeAutoBuilder}. */
   public static String getLastStatus() {
-    return lastStatus;
+    return LAST_STATUS.get();
   }
 
   /**
@@ -59,7 +71,7 @@ public final class SafeAutoBuilder {
    * if all paths passed pre-flight and runtime checks.
    */
   public static String getLastCancelReason() {
-    return lastCancelReason;
+    return LAST_CANCEL_REASON.get();
   }
 
   private record PathRotationStop(double waypointPos, Rotation2d rotation) {}
@@ -82,10 +94,110 @@ public final class SafeAutoBuilder {
 
   /** Result of deterministic pre-flight path validation. */
   public record PreflightReport(
-      boolean passed,
-      double startErrorMeters,
-      boolean insideFieldBounds,
-      String statusMessage) {}
+      boolean passed, double startErrorMeters, boolean insideFieldBounds, String statusMessage) {}
+
+  /** Audits a candidate autonomous path against an explicit {@link FieldFrame}. */
+  public static PreflightReport auditPath(
+      List<Pose2d> pathPoses,
+      Pose2d currentRobotPose,
+      double pathMaxVelMps,
+      Limits limits,
+      FieldFrame frame) {
+    Limits effectiveLimits = (limits != null) ? limits : Limits.DEFAULT;
+    FieldFrame activeFrame = (frame != null) ? frame : FieldPositions.getActiveFrame();
+    if (pathPoses == null || pathPoses.isEmpty()) {
+      LAST_CANCEL_REASON.set("Empty path poses");
+      LAST_STATUS.set("BLOCKED: Empty path poses");
+      return new PreflightReport(false, 0.0, false, "Empty path poses");
+    }
+    if (currentRobotPose == null
+        || !Double.isFinite(currentRobotPose.getX())
+        || !Double.isFinite(currentRobotPose.getY())
+        || !Double.isFinite(pathMaxVelMps)) {
+      String msg = "Non-finite robot pose or path velocity";
+      LAST_CANCEL_REASON.set(msg);
+      LAST_STATUS.set("BLOCKED: " + msg);
+      Logger.recordOutput("Auto/PreflightPassed", false);
+      Logger.recordOutput("Auto/CancelReason", msg);
+      return new PreflightReport(false, Double.POSITIVE_INFINITY, false, msg);
+    }
+
+    if (pathMaxVelMps > effectiveLimits.maxVelocityMps()) {
+      String msg =
+          String.format(
+              Locale.US,
+              "Path velocity %.2f m/s exceeds limit %.2f m/s",
+              pathMaxVelMps,
+              effectiveLimits.maxVelocityMps());
+      LAST_CANCEL_REASON.set(msg);
+      LAST_STATUS.set("BLOCKED: " + msg);
+      Logger.recordOutput("Auto/PreflightPassed", false);
+      Logger.recordOutput("Auto/CancelReason", msg);
+      return new PreflightReport(false, 0.0, true, msg);
+    }
+
+    if (pathMaxVelMps < effectiveLimits.minEffectiveSpeedMps()) {
+      String msg =
+          String.format(
+              Locale.US,
+              "Path velocity %.2f m/s below deadband floor %.2f m/s",
+              pathMaxVelMps,
+              effectiveLimits.minEffectiveSpeedMps());
+      LAST_CANCEL_REASON.set(msg);
+      LAST_STATUS.set("BLOCKED: " + msg);
+      Logger.recordOutput("Auto/PreflightPassed", false);
+      Logger.recordOutput("Auto/CancelReason", msg);
+      return new PreflightReport(false, 0.0, true, msg);
+    }
+
+    Pose2d expectedStart = pathPoses.get(0);
+    double startErrM =
+        currentRobotPose.getTranslation().getDistance(expectedStart.getTranslation());
+    Logger.recordOutput("Auto/StartErrorM", startErrM);
+    if (startErrM > effectiveLimits.maxStartErrorM()) {
+      String msg =
+          String.format(
+              Locale.US,
+              "Start pose error %.2f m exceeds limit %.2f m (robot at (%.2f, %.2f), path expects"
+                  + " (%.2f, %.2f) — call drive.setPose(...) first)",
+              startErrM,
+              effectiveLimits.maxStartErrorM(),
+              currentRobotPose.getX(),
+              currentRobotPose.getY(),
+              expectedStart.getX(),
+              expectedStart.getY());
+      LAST_CANCEL_REASON.set(msg);
+      LAST_STATUS.set("BLOCKED: " + msg);
+      Logger.recordOutput("Auto/PreflightPassed", false);
+      Logger.recordOutput("Auto/CancelReason", msg);
+      return new PreflightReport(false, startErrM, true, msg);
+    }
+
+    FieldProfile profile = activeFrame.effectiveFieldProfile();
+    for (Pose2d p : pathPoses) {
+      if (p == null
+          || !activeFrame.isInsideField(p.getX(), p.getY(), PATH_FIELD_INSET_MARGIN_METERS)) {
+        String msg =
+            String.format(
+                Locale.US,
+                "Waypoint (%.2f, %.2f) exits %s bounds (inset %.2f m)",
+                (p != null) ? p.getX() : Double.NaN,
+                (p != null) ? p.getY() : Double.NaN,
+                profile.name(),
+                Math.abs(PATH_FIELD_INSET_MARGIN_METERS));
+        LAST_CANCEL_REASON.set(msg);
+        LAST_STATUS.set("BLOCKED: " + msg);
+        Logger.recordOutput("Auto/PreflightPassed", false);
+        Logger.recordOutput("Auto/CancelReason", msg);
+        return new PreflightReport(false, startErrM, false, msg);
+      }
+    }
+
+    LAST_STATUS.set("READY");
+    Logger.recordOutput("Auto/PreflightPassed", true);
+    Logger.recordOutput("Auto/CancelReason", "");
+    return new PreflightReport(true, startErrM, true, "READY");
+  }
 
   /**
    * Audits a candidate autonomous path against starting pose alignment, velocity bounds, and active
@@ -98,83 +210,9 @@ public final class SafeAutoBuilder {
       Limits limits,
       CoordinateSystem sys,
       FieldProfile profile) {
-    if (pathPoses == null || pathPoses.isEmpty()) {
-      lastCancelReason = "Empty path poses";
-      lastStatus = "BLOCKED: Empty path poses";
-      return new PreflightReport(false, 0.0, false, "Empty path poses");
-    }
-
-    if (pathMaxVelMps > limits.maxVelocityMps()) {
-      String msg =
-          String.format(
-              Locale.US,
-              "Path velocity %.2f m/s exceeds limit %.2f m/s",
-              pathMaxVelMps,
-              limits.maxVelocityMps());
-      lastCancelReason = msg;
-      lastStatus = "BLOCKED: " + msg;
-      Logger.recordOutput("Auto/PreflightPassed", false);
-      Logger.recordOutput("Auto/CancelReason", msg);
-      return new PreflightReport(false, 0.0, true, msg);
-    }
-
-    if (pathMaxVelMps < limits.minEffectiveSpeedMps()) {
-      String msg =
-          String.format(
-              Locale.US,
-              "Path velocity %.2f m/s below deadband floor %.2f m/s",
-              pathMaxVelMps,
-              limits.minEffectiveSpeedMps());
-      lastCancelReason = msg;
-      lastStatus = "BLOCKED: " + msg;
-      Logger.recordOutput("Auto/PreflightPassed", false);
-      Logger.recordOutput("Auto/CancelReason", msg);
-      return new PreflightReport(false, 0.0, true, msg);
-    }
-
-    Pose2d expectedStart = pathPoses.get(0);
-    double startErrM =
-        currentRobotPose.getTranslation().getDistance(expectedStart.getTranslation());
-    Logger.recordOutput("Auto/StartErrorM", startErrM);
-    if (startErrM > limits.maxStartErrorM()) {
-      String msg =
-          String.format(
-              Locale.US,
-              "Start pose error %.2f m exceeds limit %.2f m (robot at (%.2f, %.2f), path expects (%.2f, %.2f) — call drive.setPose(...) first)",
-              startErrM,
-              limits.maxStartErrorM(),
-              currentRobotPose.getX(),
-              currentRobotPose.getY(),
-              expectedStart.getX(),
-              expectedStart.getY());
-      lastCancelReason = msg;
-      lastStatus = "BLOCKED: " + msg;
-      Logger.recordOutput("Auto/PreflightPassed", false);
-      Logger.recordOutput("Auto/CancelReason", msg);
-      return new PreflightReport(false, startErrM, true, msg);
-    }
-
-    for (Pose2d p : pathPoses) {
-      if (!FieldPositions.isInsideField(p.getX(), p.getY(), 0.20, sys, profile)) {
-        String msg =
-            String.format(
-                Locale.US,
-                "Waypoint (%.2f, %.2f) exits %s bounds",
-                p.getX(),
-                p.getY(),
-                profile.name());
-        lastCancelReason = msg;
-        lastStatus = "BLOCKED: " + msg;
-        Logger.recordOutput("Auto/PreflightPassed", false);
-        Logger.recordOutput("Auto/CancelReason", msg);
-        return new PreflightReport(false, startErrM, false, msg);
-      }
-    }
-
-    lastStatus = "READY";
-    Logger.recordOutput("Auto/PreflightPassed", true);
-    Logger.recordOutput("Auto/CancelReason", "");
-    return new PreflightReport(true, startErrM, true, "READY");
+    FieldFrame frame =
+        FieldPositions.getActiveFrame().withCoordinateSystem(sys).withFieldProfile(profile);
+    return auditPath(pathPoses, currentRobotPose, pathMaxVelMps, limits, frame);
   }
 
   /** Wraps an autonomous command with pre-flight and runtime path/collision monitoring. */
@@ -197,7 +235,10 @@ public final class SafeAutoBuilder {
         () -> 0.020);
   }
 
-  /** Wraps an autonomous command with pre-flight and runtime path/collision monitoring at {@code dt}. */
+  /**
+   * Wraps an autonomous command with pre-flight and runtime path/collision monitoring at {@code
+   * dt}.
+   */
   public static Command wrap(
       Command innerCommand,
       List<Pose2d> pathPoses,
@@ -207,13 +248,15 @@ public final class SafeAutoBuilder {
       Consumer<ChassisSpeeds> stopConsumer,
       Limits limits,
       DoubleSupplier loopPeriodSecSupplier) {
+    Runnable safeStop =
+        (stopConsumer != null) ? () -> stopConsumer.accept(new ChassisSpeeds()) : () -> {};
     return wrap(
         innerCommand,
         pathPoses,
         pathMaxVelMps,
         poseSupplier,
         velocitySupplier,
-        () -> stopConsumer.accept(new ChassisSpeeds()),
+        safeStop,
         limits,
         loopPeriodSecSupplier);
   }
@@ -231,42 +274,77 @@ public final class SafeAutoBuilder {
       Runnable stopAction,
       Limits limits,
       DoubleSupplier loopPeriodSecSupplier) {
+    return wrap(
+        innerCommand,
+        () -> pathPoses,
+        pathMaxVelMps,
+        poseSupplier,
+        velocitySupplier,
+        stopAction,
+        limits,
+        loopPeriodSecSupplier,
+        FieldPositions::getActiveFrame);
+  }
+
+  /** Full dynamic-pose / {@link FieldFrame}-injected safety wrapper. */
+  public static Command wrap(
+      Command innerCommand,
+      Supplier<List<Pose2d>> pathPosesSupplier,
+      double pathMaxVelMps,
+      Supplier<Pose2d> poseSupplier,
+      Supplier<ChassisSpeeds> velocitySupplier,
+      Runnable stopAction,
+      Limits limits,
+      DoubleSupplier loopPeriodSecSupplier,
+      Supplier<FieldFrame> fieldFrameSupplier) {
+    Command safeInner = (innerCommand != null) ? innerCommand : Commands.none();
+    Supplier<List<Pose2d>> safePosesSupplier =
+        (pathPosesSupplier != null) ? pathPosesSupplier : List::of;
+    Supplier<Pose2d> safePoseSupplier = (poseSupplier != null) ? poseSupplier : () -> Pose2d.kZero;
+    Supplier<ChassisSpeeds> safeVelSupplier =
+        (velocitySupplier != null) ? velocitySupplier : ChassisSpeeds::new;
     DoubleSupplier safeDtSupplier =
         (loopPeriodSecSupplier != null) ? loopPeriodSecSupplier : () -> 0.020;
     Runnable safeStopAction = (stopAction != null) ? stopAction : () -> {};
+    Limits safeLimits = (limits != null) ? limits : Limits.DEFAULT;
+    Supplier<FieldFrame> safeFrameSupplier =
+        (fieldFrameSupplier != null) ? fieldFrameSupplier : FieldPositions::getActiveFrame;
+
     return new Command() {
       private boolean cancelled = false;
+      private boolean innerInitialized = false;
       private double prevSpeed = 0.0;
       private int collisionCycles = 0;
 
       {
-        addRequirements(innerCommand.getRequirements().toArray(new Subsystem[0]));
+        addRequirements(safeInner.getRequirements().toArray(new Subsystem[0]));
       }
 
       @Override
       public void initialize() {
         cancelled = false;
+        innerInitialized = false;
         prevSpeed = 0.0;
         collisionCycles = 0;
         PreflightReport report =
             auditPath(
-                pathPoses,
-                poseSupplier.get(),
+                safePosesSupplier.get(),
+                safePoseSupplier.get(),
                 pathMaxVelMps,
-                limits,
-                FieldPositions.getCoordinateSystem(),
-                FieldPositions.getFieldProfile());
+                safeLimits,
+                safeFrameSupplier.get());
         if (!report.passed()) {
           cancelled = true;
-          lastCancelReason = report.statusMessage();
-          lastStatus = "BLOCKED: " + report.statusMessage();
+          LAST_CANCEL_REASON.set(report.statusMessage());
+          LAST_STATUS.set("BLOCKED: " + report.statusMessage());
           DriverStation.reportWarning("[SafeAuto] " + report.statusMessage(), false);
           Logger.recordOutput("Auto/Status", "BLOCKED: " + report.statusMessage());
           return;
         }
-        lastStatus = "Running";
+        LAST_STATUS.set("Running");
         Logger.recordOutput("Auto/Status", "Running");
-        innerCommand.initialize();
+        safeInner.initialize();
+        innerInitialized = true;
       }
 
       @Override
@@ -274,17 +352,18 @@ public final class SafeAutoBuilder {
         if (cancelled) {
           return;
         }
-        innerCommand.execute();
+        safeInner.execute();
 
-        ChassisSpeeds speeds = velocitySupplier.get();
-        double speed = Math.hypot(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond);
-        double allowedSpeed = pathMaxVelMps * (1.0 + limits.speedOvershootFraction());
+        ChassisSpeeds speeds = safeVelSupplier.get();
+        double speed =
+            (speeds != null) ? Math.hypot(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond) : 0.0;
+        double allowedSpeed = pathMaxVelMps * (1.0 + safeLimits.speedOvershootFraction());
         Logger.recordOutput("Auto/CurrentSpeedMps", speed);
 
         if (speed > allowedSpeed) {
           cancelled = true;
-          lastCancelReason = "Speed overshoot";
-          lastStatus = "CANCELLED: Speed overshoot";
+          LAST_CANCEL_REASON.set("Speed overshoot");
+          LAST_STATUS.set("CANCELLED: Speed overshoot");
           Logger.recordOutput("Auto/Status", "CANCELLED: Speed overshoot");
           safeStopAction.run();
           return;
@@ -292,16 +371,17 @@ public final class SafeAutoBuilder {
 
         double dt = Math.max(0.002, safeDtSupplier.getAsDouble());
         double decel = (prevSpeed - speed) / dt;
-        if (decel > limits.collisionDecelMps2() && prevSpeed > limits.collisionMinSpeedMps()) {
+        if (decel > safeLimits.collisionDecelMps2()
+            && prevSpeed > safeLimits.collisionMinSpeedMps()) {
           collisionCycles++;
         } else {
           collisionCycles = 0;
         }
         prevSpeed = speed;
-        if (collisionCycles >= limits.collisionCyclesRequired()) {
+        if (collisionCycles >= safeLimits.collisionCyclesRequired()) {
           cancelled = true;
-          lastCancelReason = "Collision detected";
-          lastStatus = "CANCELLED: Collision detected";
+          LAST_CANCEL_REASON.set("Collision detected");
+          LAST_STATUS.set("CANCELLED: Collision detected");
           Logger.recordOutput("Auto/Status", "CANCELLED: Collision detected");
           safeStopAction.run();
         }
@@ -309,29 +389,34 @@ public final class SafeAutoBuilder {
 
       @Override
       public boolean isFinished() {
-        return cancelled || innerCommand.isFinished();
+        return cancelled || safeInner.isFinished();
       }
 
       @Override
       public void end(boolean interrupted) {
-        if (!cancelled) {
-          innerCommand.end(interrupted);
-          lastStatus = interrupted ? "Interrupted" : "Done";
-          Logger.recordOutput("Auto/Status", interrupted ? "Interrupted" : "Done");
-        } else {
+        if (innerInitialized) {
+          safeInner.end(cancelled || interrupted);
+          innerInitialized = false;
+        }
+        if (cancelled) {
           safeStopAction.run();
+        } else {
+          if (interrupted) {
+            safeStopAction.run();
+          }
+          String status = interrupted ? "Interrupted" : "Done";
+          LAST_STATUS.set(status);
+          Logger.recordOutput("Auto/Status", status);
         }
       }
     };
   }
 
   /**
-   * Builds a PathPlanner path-following command wrapped in pre-flight and runtime
-   * collision/overshoot guards. Steps deterministically along {@link
-   * PathPlannerPath#getPathPoses()} at {@code loopPeriodSecSupplier} per cycle while interpolating
-   * {@code rotationTargets} and triggering {@link NamedCommands} for {@code eventMarkers}, so
-   * execution is identical on the real robot and in fast-forward {@code ./gradlew renderAuto}
-   * simulation.
+   * Builds a PathPlanner path-following command wrapped in pre-flight and runtime safety guards,
+   * using native {@link AutoBuilder#followPath(PathPlannerPath)} when configured for {@code
+   * driveSubsystem} and falling back deterministically for headless unit tests where {@link
+   * AutoBuilder} is unconfigured.
    */
   public static Command followPathCommand(
       String pathName,
@@ -358,6 +443,10 @@ public final class SafeAutoBuilder {
       Supplier<ChassisSpeeds> velocitySupplier,
       Consumer<ChassisSpeeds> robotRelativeVelocityConsumer,
       double maxAngularSpeedRadPerSec) {
+    Runnable fallbackStop =
+        (robotRelativeVelocityConsumer != null)
+            ? () -> robotRelativeVelocityConsumer.accept(new ChassisSpeeds())
+            : () -> {};
     return followPathCommand(
         pathName,
         driveSubsystem,
@@ -365,8 +454,9 @@ public final class SafeAutoBuilder {
         poseSupplier,
         velocitySupplier,
         robotRelativeVelocityConsumer,
-        () -> robotRelativeVelocityConsumer.accept(new ChassisSpeeds()),
-        maxAngularSpeedRadPerSec);
+        fallbackStop,
+        maxAngularSpeedRadPerSec,
+        FieldPositions::getActiveFrame);
   }
 
   public static Command followPathCommand(
@@ -378,53 +468,97 @@ public final class SafeAutoBuilder {
       Consumer<ChassisSpeeds> robotRelativeVelocityConsumer,
       Runnable stopOutputsAction,
       double maxAngularSpeedRadPerSec) {
+    return followPathCommand(
+        pathName,
+        driveSubsystem,
+        loopPeriodSecSupplier,
+        poseSupplier,
+        velocitySupplier,
+        robotRelativeVelocityConsumer,
+        stopOutputsAction,
+        maxAngularSpeedRadPerSec,
+        FieldPositions::getActiveFrame);
+  }
+
+  public static Command followPathCommand(
+      String pathName,
+      Subsystem driveSubsystem,
+      DoubleSupplier loopPeriodSecSupplier,
+      Supplier<Pose2d> poseSupplier,
+      Supplier<ChassisSpeeds> velocitySupplier,
+      Consumer<ChassisSpeeds> robotRelativeVelocityConsumer,
+      Runnable stopOutputsAction,
+      double maxAngularSpeedRadPerSec,
+      Supplier<FieldFrame> fieldFrameSupplier) {
     try {
       PathPlannerPath path = PathPlannerPath.fromPathFile(pathName);
       String rawJson = readPathJson(pathName);
       boolean localOrigin = isLocalOriginPath(rawJson);
+      Supplier<FieldFrame> safeFrameSupplier =
+          (fieldFrameSupplier != null) ? fieldFrameSupplier : FieldPositions::getActiveFrame;
+      FieldFrame initialFrame = safeFrameSupplier.get();
 
-      List<Pose2d> poses = transformPathPosesForActiveSystem(path.getPathPoses(), localOrigin);
       double maxVel = path.getGlobalConstraints().maxVelocityMPS();
       double maxAccel = path.getGlobalConstraints().maxAccelerationMPSSq();
-      Rotation2d endRotation =
-          transformRotationForActiveSystem(path.getGoalEndState().rotation(), localOrigin);
-      Rotation2d rawStartRotation =
-          path.getStartingHolonomicPose().map(Pose2d::getRotation).orElse(Rotation2d.kZero);
-      Rotation2d startRotation = transformRotationForActiveSystem(rawStartRotation, localOrigin);
-
-      int numSegments = Math.max(1, countWaypoints(rawJson) - 1);
-      List<PathRotationStop> rotStops =
-          parseRotationStops(rawJson, numSegments, startRotation, endRotation, localOrigin);
-      List<PathEventStop> eventStops = parseEventStops(rawJson);
       Runnable safeStopAction =
           (stopOutputsAction != null)
               ? stopOutputsAction
-              : () -> robotRelativeVelocityConsumer.accept(new ChassisSpeeds());
+              : (robotRelativeVelocityConsumer != null
+                  ? () -> robotRelativeVelocityConsumer.accept(new ChassisSpeeds())
+                  : () -> {});
 
-      Command rawCmd =
-          createDeterministicPathCommand(
+      Supplier<List<Pose2d>> activePosesSupplier =
+          () -> {
+            FieldFrame frame = safeFrameSupplier.get();
+            if (localOrigin) {
+              return path.getPathPoses();
+            }
+            PathPlannerPath oriented =
+                (!path.preventFlipping && frame.isRedAlliance()) ? path.flipPath() : path;
+            return transformPathPosesForFrame(oriented.getPathPoses(), frame, false);
+          };
+
+      Command fallbackCmd =
+          buildDeterministicFallbackCommand(
               pathName,
-              poses,
+              path,
+              rawJson,
+              localOrigin,
               maxVel,
               maxAccel,
               Math.max(0.5, maxAngularSpeedRadPerSec),
-              numSegments,
-              rotStops,
-              eventStops,
+              activePosesSupplier,
+              safeFrameSupplier,
               driveSubsystem,
               loopPeriodSecSupplier,
               poseSupplier,
               robotRelativeVelocityConsumer,
               safeStopAction);
+
+      Command rawCmd = fallbackCmd;
+      if (AutoBuilder.isConfigured()
+          && !localOrigin
+          && initialFrame.coordinateSystem() == CoordinateSystem.WALL_BLUE_2026) {
+        Command nativeFollow = AutoBuilder.followPath(path);
+        if (driveSubsystem == null || nativeFollow.getRequirements().contains(driveSubsystem)) {
+          rawCmd =
+              RobotBase.isReal()
+                  ? nativeFollow
+                  : createNativeWithFastForwardFallback(
+                      nativeFollow, fallbackCmd, loopPeriodSecSupplier);
+        }
+      }
+
       return wrap(
           rawCmd,
-          poses,
+          activePosesSupplier,
           maxVel,
           poseSupplier,
           velocitySupplier,
           safeStopAction,
           Limits.DEFAULT,
-          loopPeriodSecSupplier);
+          loopPeriodSecSupplier,
+          safeFrameSupplier);
     } catch (Exception e) {
       DriverStation.reportError("Failed to load PathPlanner path: " + pathName, e.getStackTrace());
       Logger.recordOutput("Auto/Status", "LOAD_ERROR: " + pathName);
@@ -434,17 +568,27 @@ public final class SafeAutoBuilder {
 
   /** Returns the expected starting pose of a PathPlanner path if present on disk. */
   public static Optional<Pose2d> getPathStartingPose(String pathName) {
+    return getPathStartingPose(pathName, FieldPositions.getActiveFrame());
+  }
+
+  /** Returns the expected starting pose of a PathPlanner path resolved for {@code frame}. */
+  public static Optional<Pose2d> getPathStartingPose(String pathName, FieldFrame frame) {
+    FieldFrame activeFrame = (frame != null) ? frame : FieldPositions.getActiveFrame();
     try {
       PathPlannerPath path = PathPlannerPath.fromPathFile(pathName);
       boolean localOrigin = isLocalOriginPath(readPathJson(pathName));
-      Optional<Pose2d> holonomicStart = path.getStartingHolonomicPose();
+      PathPlannerPath oriented =
+          (!localOrigin && !path.preventFlipping && activeFrame.isRedAlliance())
+              ? path.flipPath()
+              : path;
+      Optional<Pose2d> holonomicStart = oriented.getStartingHolonomicPose();
       if (holonomicStart.isPresent()) {
-        return Optional.of(transformPoseForActiveSystem(holonomicStart.get(), localOrigin));
+        return Optional.of(transformPoseForFrame(holonomicStart.get(), activeFrame, localOrigin));
       }
-      List<Pose2d> poses = path.getPathPoses();
+      List<Pose2d> poses = oriented.getPathPoses();
       return poses.isEmpty()
           ? Optional.empty()
-          : Optional.of(transformPoseForActiveSystem(poses.get(0), localOrigin));
+          : Optional.of(transformPoseForFrame(poses.get(0), activeFrame, localOrigin));
     } catch (Exception e) {
       return Optional.empty();
     }
@@ -459,36 +603,180 @@ public final class SafeAutoBuilder {
     return withLoopTimeout(command, timeoutSeconds, 0.020);
   }
 
-  /** Wraps {@code command} with a deterministic loop-count timeout parameterized on {@code dt}. */
+  /**
+   * Wraps {@code command} with an exact, idempotent loop-count timeout parameterized on {@code dt}.
+   * Runs {@code command.execute()} at most {@code maxLoops = round(timeoutSeconds / dt)} times
+   * regardless of how many times {@link Command#isFinished()} is polled.
+   */
   public static Command withLoopTimeout(
       Command command, double timeoutSeconds, double loopPeriodSec) {
+    if (command == null || !Double.isFinite(timeoutSeconds) || timeoutSeconds <= 0.0) {
+      return Commands.none();
+    }
     double safeDt = (Double.isFinite(loopPeriodSec) && loopPeriodSec > 0.0) ? loopPeriodSec : 0.020;
     final int maxLoops = Math.max(1, (int) Math.round(timeoutSeconds / safeDt));
-    final int[] loops = {0};
-    return command
-        .beforeStarting(() -> loops[0] = 0)
-        .until(
-            () -> {
-              loops[0]++;
-              return loops[0] >= maxLoops;
-            });
+    return new Command() {
+      private int executedLoops = 0;
+
+      {
+        addRequirements(command.getRequirements().toArray(new Subsystem[0]));
+      }
+
+      @Override
+      public void initialize() {
+        executedLoops = 0;
+        command.initialize();
+      }
+
+      @Override
+      public void execute() {
+        command.execute();
+        executedLoops++;
+      }
+
+      @Override
+      public boolean isFinished() {
+        return executedLoops >= maxLoops || command.isFinished();
+      }
+
+      @Override
+      public void end(boolean interrupted) {
+        command.end(interrupted || !command.isFinished());
+      }
+    };
   }
 
   /**
    * Pauses a command sequence for {@code durationSeconds} using deterministic 50 Hz (20 ms) loop
-   * counting rather than wall-clock {@code Commands.waitSeconds}, advancing identically on the real
-   * robot and in fast-forward {@code ./gradlew renderAuto} simulation.
+   * counting rather than wall-clock {@code Commands.waitSeconds}.
    */
   public static Command waitLoopSeconds(double durationSeconds) {
     return waitLoopSeconds(durationSeconds, 0.020);
   }
 
-  /** Pauses a command sequence for {@code durationSeconds} parameterized on loop period {@code dt}. */
+  /**
+   * Pauses a command sequence for {@code durationSeconds} parameterized on loop period {@code dt}.
+   */
   public static Command waitLoopSeconds(double durationSeconds, double loopPeriodSec) {
-    if (durationSeconds <= 0.0) {
+    if (!Double.isFinite(durationSeconds) || durationSeconds <= 0.0) {
       return Commands.none();
     }
     return withLoopTimeout(Commands.idle(), durationSeconds, loopPeriodSec);
+  }
+
+  private static Command buildDeterministicFallbackCommand(
+      String pathName,
+      PathPlannerPath path,
+      String rawJson,
+      boolean localOrigin,
+      double maxVel,
+      double maxAccel,
+      double maxAngularSpeedRadPerSec,
+      Supplier<List<Pose2d>> activePosesSupplier,
+      Supplier<FieldFrame> fieldFrameSupplier,
+      Subsystem driveSubsystem,
+      DoubleSupplier loopPeriodSecSupplier,
+      Supplier<Pose2d> poseSupplier,
+      Consumer<ChassisSpeeds> robotRelativeVelocityConsumer,
+      Runnable stopOutputsAction) {
+    Set<Subsystem> reqs = (driveSubsystem != null) ? Set.of(driveSubsystem) : Set.of();
+    return Commands.defer(
+        () -> {
+          FieldFrame frame = fieldFrameSupplier.get();
+          List<Pose2d> poses = activePosesSupplier.get();
+          boolean flipForRed = !localOrigin && !path.preventFlipping && frame.isRedAlliance();
+          PathPlannerPath oriented = flipForRed ? path.flipPath() : path;
+          Rotation2d endRotation =
+              transformRotationForFrame(oriented.getGoalEndState().rotation(), frame, localOrigin);
+          Rotation2d rawStartRotation =
+              oriented.getStartingHolonomicPose().map(Pose2d::getRotation).orElse(Rotation2d.kZero);
+          Rotation2d startRotation =
+              transformRotationForFrame(rawStartRotation, frame, localOrigin);
+
+          int numSegments = Math.max(1, countWaypoints(rawJson) - 1);
+          List<PathRotationStop> rotStops =
+              parseRotationStops(
+                  rawJson, numSegments, startRotation, endRotation, frame, localOrigin, flipForRed);
+          List<PathEventStop> eventStops = parseEventStops(rawJson);
+          return createDeterministicPathCommand(
+              pathName,
+              poses,
+              maxVel,
+              maxAccel,
+              maxAngularSpeedRadPerSec,
+              numSegments,
+              rotStops,
+              eventStops,
+              driveSubsystem,
+              loopPeriodSecSupplier,
+              poseSupplier,
+              robotRelativeVelocityConsumer,
+              stopOutputsAction);
+        },
+        reqs);
+  }
+
+  /**
+   * Executes native PathPlanner {@link AutoBuilder#followPath(PathPlannerPath)} whenever FPGA time
+   * advances with {@code dt} (all real-time and {@code SimHooks}-stepped runs), falling back to the
+   * {@code dt}-stepped follower only in fast-forward headless JUnit loops where {@link
+   * Timer#getFPGATimestamp()} remains stationary across consecutive ticks.
+   */
+  private static Command createNativeWithFastForwardFallback(
+      Command nativeFollow, Command fallbackCmd, DoubleSupplier loopPeriodSecSupplier) {
+    DoubleSupplier safeDtSupplier =
+        (loopPeriodSecSupplier != null) ? loopPeriodSecSupplier : () -> 0.020;
+    return new Command() {
+      private boolean usingFallback = false;
+      private double startFpgaSec = 0.0;
+      private int nativeTicks = 0;
+
+      {
+        addRequirements(nativeFollow.getRequirements().toArray(new Subsystem[0]));
+        addRequirements(fallbackCmd.getRequirements().toArray(new Subsystem[0]));
+      }
+
+      @Override
+      public void initialize() {
+        usingFallback = false;
+        nativeTicks = 0;
+        startFpgaSec = Timer.getFPGATimestamp();
+        nativeFollow.initialize();
+      }
+
+      @Override
+      public void execute() {
+        if (!usingFallback) {
+          nativeTicks++;
+          double dt = Math.max(0.002, safeDtSupplier.getAsDouble());
+          double fpgaElapsed = Timer.getFPGATimestamp() - startFpgaSec;
+          if (nativeTicks >= 3 && fpgaElapsed < nativeTicks * dt * 0.20) {
+            nativeFollow.end(true);
+            fallbackCmd.initialize();
+            usingFallback = true;
+          }
+        }
+        if (usingFallback) {
+          fallbackCmd.execute();
+        } else {
+          nativeFollow.execute();
+        }
+      }
+
+      @Override
+      public boolean isFinished() {
+        return usingFallback ? fallbackCmd.isFinished() : nativeFollow.isFinished();
+      }
+
+      @Override
+      public void end(boolean interrupted) {
+        if (usingFallback) {
+          fallbackCmd.end(interrupted);
+        } else {
+          nativeFollow.end(interrupted);
+        }
+      }
+    };
   }
 
   private static Command createDeterministicPathCommand(
@@ -513,6 +801,11 @@ public final class SafeAutoBuilder {
               + poses.get(i).getTranslation().getDistance(poses.get(i - 1).getTranslation());
     }
     final double totalLength = (n > 0) ? cumDist[n - 1] : 0.0;
+    DoubleSupplier safeDtSupplier =
+        (loopPeriodSecSupplier != null) ? loopPeriodSecSupplier : () -> 0.020;
+    Supplier<Pose2d> safePoseSupplier = (poseSupplier != null) ? poseSupplier : () -> Pose2d.kZero;
+    Consumer<ChassisSpeeds> safeVelConsumer =
+        (robotRelativeVelocityConsumer != null) ? robotRelativeVelocityConsumer : speeds -> {};
 
     return new Command() {
       private double sMeters = 0.0;
@@ -521,7 +814,9 @@ public final class SafeAutoBuilder {
       private final boolean[] eventFired = new boolean[eventStops.size()];
 
       {
-        addRequirements(driveSubsystem);
+        if (driveSubsystem != null) {
+          addRequirements(driveSubsystem);
+        }
       }
 
       @Override
@@ -538,11 +833,11 @@ public final class SafeAutoBuilder {
       @Override
       public void execute() {
         if (n < 2 || totalLength < 1e-4) {
-          robotRelativeVelocityConsumer.accept(new ChassisSpeeds());
+          safeVelConsumer.accept(new ChassisSpeeds());
           return;
         }
         loops++;
-        double dt = loopPeriodSecSupplier.getAsDouble();
+        double dt = Math.max(0.002, safeDtSupplier.getAsDouble());
 
         int segIdx = 0;
         while (segIdx + 1 < n - 1 && cumDist[segIdx + 1] < sMeters) {
@@ -573,7 +868,6 @@ public final class SafeAutoBuilder {
         double tx = dSeg.getX() / dNorm;
         double ty = dSeg.getY() / dNorm;
 
-        // Reduce cruise speed slightly through tight mid-path intake turns (e.g. Depot U-turn)
         double localMaxVel =
             (numSegments >= 4 && waypointRelPos >= 0.85 && waypointRelPos <= 3.60)
                 ? Math.min(maxVel, 2.20)
@@ -602,7 +896,7 @@ public final class SafeAutoBuilder {
                 .interpolate(poses.get(nextSeg + 1).getTranslation(), nextFrac);
         Rotation2d targetHeading = interpolateHeading(rotStops, waypointRelPos);
 
-        Pose2d currentPose = poseSupplier.get();
+        Pose2d currentPose = safePoseSupplier.get();
         double vxCmd = tx * speedMps + 3.2 * (targetTranslation.getX() - currentPose.getX());
         double vyCmd = ty * speedMps + 3.2 * (targetTranslation.getY() - currentPose.getY());
         double cmdMag = Math.hypot(vxCmd, vyCmd);
@@ -616,19 +910,19 @@ public final class SafeAutoBuilder {
         double omegaCmd =
             MathUtil.clamp(yawErr * 5.5, -maxAngularSpeedRadPerSec, maxAngularSpeedRadPerSec);
 
-        robotRelativeVelocityConsumer.accept(
+        safeVelConsumer.accept(
             ChassisSpeeds.fromFieldRelativeSpeeds(
                 vxCmd, vyCmd, omegaCmd, currentPose.getRotation()));
       }
 
       @Override
       public boolean isFinished() {
-        if (n < 2) {
+        if (n < 2 || totalLength < 1e-4) {
           return true;
         }
         double endDist =
-            poseSupplier.get().getTranslation().getDistance(poses.get(n - 1).getTranslation());
-        double dt = loopPeriodSecSupplier.getAsDouble();
+            safePoseSupplier.get().getTranslation().getDistance(poses.get(n - 1).getTranslation());
+        double dt = Math.max(0.002, safeDtSupplier.getAsDouble());
         int maxLoops = (int) Math.ceil(((totalLength / 0.80) + 2.5) / dt);
         return (sMeters >= totalLength - 0.02 && endDist < 0.18) || loops >= maxLoops;
       }
@@ -653,7 +947,10 @@ public final class SafeAutoBuilder {
       if (Files.exists(localPath)) {
         return Files.readString(localPath, StandardCharsets.UTF_8);
       }
-    } catch (Exception ignored) {
+    } catch (Exception e) {
+      DriverStation.reportWarning(
+          "SafeAutoBuilder: failed to read raw path JSON for '" + pathName + "': " + e.getMessage(),
+          false);
     }
     return "";
   }
@@ -675,26 +972,27 @@ public final class SafeAutoBuilder {
     return json != null && LOCAL_ORIGIN_FOLDER_PATTERN.matcher(json).find();
   }
 
-  private static Pose2d transformPoseForActiveSystem(Pose2d wallBluePose, boolean localOrigin) {
-    return localOrigin ? wallBluePose : FieldPositions.fromWallBlue(wallBluePose);
+  private static Pose2d transformPoseForFrame(
+      Pose2d wallBluePose, FieldFrame frame, boolean localOrigin) {
+    return localOrigin ? wallBluePose : frame.fromWallBlue(wallBluePose);
   }
 
-  private static Rotation2d transformRotationForActiveSystem(
-      Rotation2d wallBlueRot, boolean localOrigin) {
-    if (localOrigin || FieldPositions.getCoordinateSystem() == CoordinateSystem.WALL_BLUE_2026) {
+  private static Rotation2d transformRotationForFrame(
+      Rotation2d wallBlueRot, FieldFrame frame, boolean localOrigin) {
+    if (localOrigin || frame.coordinateSystem() == CoordinateSystem.WALL_BLUE_2026) {
       return wallBlueRot;
     }
     return wallBlueRot.plus(Rotation2d.kPi);
   }
 
-  private static List<Pose2d> transformPathPosesForActiveSystem(
-      List<Pose2d> rawPoses, boolean localOrigin) {
-    if (localOrigin || FieldPositions.getCoordinateSystem() == CoordinateSystem.WALL_BLUE_2026) {
+  private static List<Pose2d> transformPathPosesForFrame(
+      List<Pose2d> rawPoses, FieldFrame frame, boolean localOrigin) {
+    if (localOrigin || frame.coordinateSystem() == CoordinateSystem.WALL_BLUE_2026) {
       return rawPoses;
     }
     List<Pose2d> transformed = new ArrayList<>(rawPoses.size());
     for (Pose2d pose : rawPoses) {
-      transformed.add(FieldPositions.fromWallBlue(pose));
+      transformed.add(frame.fromWallBlue(pose));
     }
     return transformed;
   }
@@ -704,7 +1002,9 @@ public final class SafeAutoBuilder {
       int numSegments,
       Rotation2d startRot,
       Rotation2d endRot,
-      boolean localOrigin) {
+      FieldFrame frame,
+      boolean localOrigin,
+      boolean flipForRed) {
     List<PathRotationStop> stops = new ArrayList<>();
     stops.add(new PathRotationStop(0.0, startRot));
     Pattern p =
@@ -714,9 +1014,11 @@ public final class SafeAutoBuilder {
     while (m.find()) {
       double pos = Double.parseDouble(m.group(1));
       double deg = Double.parseDouble(m.group(2));
-      stops.add(
-          new PathRotationStop(
-              pos, transformRotationForActiveSystem(Rotation2d.fromDegrees(deg), localOrigin)));
+      Rotation2d stopRot = Rotation2d.fromDegrees(deg);
+      if (flipForRed) {
+        stopRot = stopRot.plus(Rotation2d.kPi);
+      }
+      stops.add(new PathRotationStop(pos, transformRotationForFrame(stopRot, frame, localOrigin)));
     }
     stops.add(new PathRotationStop(numSegments, endRot));
     return stops;

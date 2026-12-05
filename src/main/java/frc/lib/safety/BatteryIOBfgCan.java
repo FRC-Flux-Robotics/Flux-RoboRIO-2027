@@ -43,6 +43,7 @@ public class BatteryIOBfgCan implements BatteryIO, AutoCloseable {
   private int cycleCount = 0;
   private int chargeState = 0;
   private int framesReceived = 0;
+  private boolean hasPowerFrame = false;
   private double lastFrameTimestampSec = Double.NEGATIVE_INFINITY;
 
   public BatteryIOBfgCan(String auxCanBus) {
@@ -61,16 +62,14 @@ public class BatteryIOBfgCan implements BatteryIO, AutoCloseable {
     }
     this.auxCanBus = auxCanBus;
     this.deviceId = deviceId;
-    this.clockSecSupplier =
-        (clockSecSupplier != null) ? clockSecSupplier : Timer::getFPGATimestamp;
+    this.clockSecSupplier = (clockSecSupplier != null) ? clockSecSupplier : Timer::getFPGATimestamp;
   }
 
   /**
    * Packs a 29-bit FRC Extended CAN arbitration ID: {@code [deviceType:5 | manufacturer:8 |
    * apiId:10 | deviceId:6]}.
    */
-  public static int buildArbitrationId(
-      int deviceType, int manufacturer, int apiId, int deviceId) {
+  public static int buildArbitrationId(int deviceType, int manufacturer, int apiId, int deviceId) {
     return ((deviceType & 0x1F) << 24)
         | ((manufacturer & 0xFF) << 16)
         | ((apiId & 0x3FF) << 6)
@@ -119,8 +118,7 @@ public class BatteryIOBfgCan implements BatteryIO, AutoCloseable {
   }
 
   /** Encodes an 8-byte little-endian PWF {@code Power} frame ({@link #API_ID_POWER}). */
-  public static byte[] encodePowerFrame(
-      double currentAmps, double voltageVolts, double dodMah) {
+  public static byte[] encodePowerFrame(double currentAmps, double voltageVolts, double dodMah) {
     int currentMa = (int) Math.round(currentAmps * 1000.0);
     int voltageMv = Math.max(0, Math.min(65535, (int) Math.round(voltageVolts * 1000.0)));
     int dodSignedMah = Math.max(-32768, Math.min(32767, (int) Math.round(dodMah)));
@@ -207,8 +205,9 @@ public class BatteryIOBfgCan implements BatteryIO, AutoCloseable {
         voltageVolts = v;
         currentAmps = i;
         consumedChargeMah = dodMah;
-        if (v < minVoltageVolts || framesReceived == 1) {
+        if (!hasPowerFrame || v < minVoltageVolts) {
           minVoltageVolts = v;
+          hasPowerFrame = true;
         }
         if (Math.abs(i) > peakCurrentAmps) {
           peakCurrentAmps = Math.abs(i);
@@ -369,9 +368,7 @@ public class BatteryIOBfgCan implements BatteryIO, AutoCloseable {
         break;
       }
     }
-    return (nonNullLen > 0)
-        ? new String(data, 0, nonNullLen, StandardCharsets.US_ASCII)
-        : "";
+    return (nonNullLen > 0) ? new String(data, 0, nonNullLen, StandardCharsets.US_ASCII) : "";
   }
 
   private static int readLeU16(byte[] data, int off) {
@@ -383,8 +380,7 @@ public class BatteryIOBfgCan implements BatteryIO, AutoCloseable {
   }
 
   private static int readLeI24(byte[] data, int off) {
-    int raw =
-        (data[off] & 0xFF) | ((data[off + 1] & 0xFF) << 8) | ((data[off + 2] & 0xFF) << 16);
+    int raw = (data[off] & 0xFF) | ((data[off + 1] & 0xFF) << 8) | ((data[off + 2] & 0xFF) << 16);
     if ((raw & 0x800000) != 0) {
       raw |= 0xFF000000;
     }

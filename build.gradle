@@ -24,10 +24,11 @@ deploy {
                     jvmArgs.add("-XX:+UseSerialGC")
                     jvmArgs.add("-XX:MaxGCPauseMillis=50")
                     jvmArgs.add("-XX:+HeapDumpOnOutOfMemoryError")
+                    jvmArgs.add("-XX:HeapDumpPath=/tmp/flux-oom.hprof")
                 }
 
                 frcStaticFileDeploy(getArtifactTypeClass('FileTreeArtifact')) {
-                    files = project.fileTree('src/main/deploy')
+                    files = project.fileTree('src/main/deploy') + project.fileTree("$buildDir/tmp/deploy-stamp")
                     directory = '/home/lvuser/deploy'
                     deleteOldFiles = false
                 }
@@ -148,23 +149,48 @@ tasks.register('updateStudentDocs') {
     }
 }
 
-// Task: checkStudentDocs — Verifies STUDENTS.md, STUDENT-CHANGELOG.md, and docs/class-map.* are in sync with live Java sources
+// Task: checkStudentDocs — Read-only verification that STUDENTS.md, STUDENT-CHANGELOG.md, and class maps are synced
 tasks.register('checkStudentDocs', Test) {
     group = 'flux'
-    description = 'Verifies STUDENTS.md, STUDENT-CHANGELOG.md, and class maps are synchronized with live Java classes.'
-    dependsOn 'updateStudentDocs'
+    description = 'Read-only check verifying STUDENTS.md, STUDENT-CHANGELOG.md, and class maps match live Java classes.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
     filter {
         includeTestsMatching "frc.simharness.Tier1ArchitectureHygieneTest.testStudentDocsAndChangelogSynced"
     }
+    outputs.upToDateWhen { false }
+}
+wpi.java.configureTestTasks(tasks.named('checkStudentDocs').get())
+
+def findGoogleJavaFormat = {
+    for (String candidate : ["/usr/bin/google-java-format", "google-java-format"]) {
+        try {
+            def p = new ProcessBuilder(candidate, "--version").start()
+            if (p.waitFor() == 0) {
+                return candidate
+            }
+        } catch (Exception ignored) {}
+    }
+    return null
 }
 
-// Tasks: spotlessApply / spotlessCheck — Normalizes trailing whitespace & LF line endings across Java sources
+// Tasks: spotlessApply / spotlessCheck — Runs google-java-format when available + UTF-8 LF/trailing-whitespace checks
 tasks.register('spotlessApply') {
     group = 'formatting'
-    description = 'Normalizes UTF-8 LF line endings and trims trailing whitespace across Java source files.'
+    description = 'Formats Java sources with google-java-format (when installed) and normalizes UTF-8 LF line endings.'
     doLast {
-        fileTree('src').matching { include '**/*.java' }.each { File f ->
+        def files = fileTree('src').matching { include '**/*.java' }.files.sort()
+        def gjf = findGoogleJavaFormat()
+        if (gjf != null && !files.isEmpty()) {
+            def cmd = [gjf, "-i"] + files.collect { it.absolutePath }
+            def proc = new ProcessBuilder(cmd).directory(projectDir).inheritIO().start()
+            int rc = proc.waitFor()
+            if (rc != 0) {
+                throw new GradleException("google-java-format failed with exit code ${rc}")
+            }
+        }
+        files.each { File f ->
             String original = f.getText('UTF-8')
             String normalized = original.replace('\r\n', '\n').split('\n', -1).collect { it.replaceAll(/[ \t]+$/, '') }.join('\n')
             if (!normalized.endsWith('\n')) {
@@ -179,10 +205,11 @@ tasks.register('spotlessApply') {
 
 tasks.register('spotlessCheck') {
     group = 'formatting'
-    description = 'Checks (read-only) that Java source files have clean UTF-8 LF line endings and no trailing whitespace.'
+    description = 'Read-only check for google-java-format compliance (when installed) and UTF-8 LF line endings.'
     doLast {
+        def files = fileTree('src').matching { include '**/*.java' }.files.sort()
         List<String> dirty = []
-        fileTree('src').matching { include '**/*.java' }.each { File f ->
+        files.each { File f ->
             String original = f.getText('UTF-8')
             String normalized = original.replace('\r\n', '\n').split('\n', -1).collect { it.replaceAll(/[ \t]+$/, '') }.join('\n')
             if (!normalized.endsWith('\n')) {
@@ -194,6 +221,32 @@ tasks.register('spotlessCheck') {
         }
         if (!dirty.isEmpty()) {
             throw new GradleException("spotlessCheck failed on ${dirty.size()} file(s); run ./gradlew spotlessApply:\n  " + dirty.join('\n  '))
+        }
+        def gjf = findGoogleJavaFormat()
+        if (gjf != null && !files.isEmpty() && !"true".equalsIgnoreCase(System.getProperty("flux.skipGjf"))) {
+            def cmd = [gjf, "--dry-run", "--set-exit-if-changed"] + files.collect { it.absolutePath }
+            def proc = new ProcessBuilder(cmd).directory(projectDir).start()
+            def out = proc.inputStream.text.trim()
+            int rc = proc.waitFor()
+            if (rc != 0) {
+                throw new GradleException("google-java-format --dry-run failed; run ./gradlew spotlessApply:\n" + out)
+            }
+        }
+    }
+}
+
+// Task: forwardTo2027 — Lists the frc.lib.* files drifted from lib-sync-base for M5.3 forward-porting
+tasks.register('forwardTo2027') {
+    group = 'flux'
+    description = 'Prints the deterministic frc.lib.* diff manifest from lib-sync-base for M5.3 forward-porting.'
+    doLast {
+        def proc = new ProcessBuilder("git", "diff", "--stat", "lib-sync-base", "--", "src/main/java/frc/lib")
+            .directory(projectDir)
+            .inheritIO()
+            .start()
+        int rc = proc.waitFor()
+        if (rc != 0) {
+            throw new GradleException("forwardTo2027: git diff lib-sync-base failed (rc=${rc}); ensure lib-sync-base tag exists.")
         }
     }
 }
@@ -207,20 +260,24 @@ tasks.register('backTo2026') {
 
 def resolveFluxPkgMeta = { String platform ->
     def gitSha = "00000000"
-    def gitDirty = false
+    def gitDirty = true
+    boolean gitAvailable = false
     try {
         def shaProc = new ProcessBuilder("git", "rev-parse", "--short=8", "HEAD").directory(projectDir).start()
         if (shaProc.waitFor() == 0) {
             def out = shaProc.inputStream.text.trim()
-            if (out) gitSha = out
-        }
-        def dirtyProc = new ProcessBuilder("git", "status", "--porcelain").directory(projectDir).start()
-        if (dirtyProc.waitFor() == 0) {
-            gitDirty = !dirtyProc.inputStream.text.trim().isEmpty()
+            if (out ==~ /^[0-9a-fA-F]{8}$/ && out != "00000000") {
+                gitSha = out.toLowerCase(java.util.Locale.ROOT)
+                def dirtyProc = new ProcessBuilder("git", "status", "--porcelain").directory(projectDir).start()
+                if (dirtyProc.waitFor() == 0) {
+                    gitDirty = !dirtyProc.inputStream.text.trim().isEmpty()
+                    gitAvailable = true
+                }
+            }
         }
     } catch (Exception ignored) {}
     def requestedChannel = project.findProperty('channel')?.toString()?.trim()?.toUpperCase()
-    def pkgChannel = gitDirty ? "EXPERIMENTAL" : (requestedChannel ?: "STABLE")
+    def pkgChannel = (!gitAvailable || gitDirty) ? "EXPERIMENTAL" : (requestedChannel ?: "STABLE")
     def pkgName = "${pkgChannel}_v${project.version}_${platform}"
     return [
         gitSha: gitSha,
@@ -234,15 +291,18 @@ def resolveFluxPkgMeta = { String platform ->
 
 def fluxPkgMeta = resolveFluxPkgMeta("roborio-2026")
 
-// Task: generateFluxPkgManifest — Generates manifest.json required by FluxTray.jar PackageDeployer
+// Task: generateFluxPkgManifest — Generates manifest.json & deploy-stamp.json at execution time (fail-closed)
 tasks.register('generateFluxPkgManifest') {
     group = 'flux'
-    description = 'Generates manifest.json (targetPlatform=roborio-2026, gitSha, configSha) for .fluxpkg.zip.'
+    description = 'Generates manifest.json and deploy-stamp.json (targetPlatform=roborio-2026, gitSha, configSha).'
     dependsOn 'syncLocalFluxFig'
     outputs.upToDateWhen { false }
     doLast {
+        def liveMeta = resolveFluxPkgMeta("roborio-2026")
         def manifestDir = file("$buildDir/tmp/fluxpkg")
         manifestDir.mkdirs()
+        def stampDir = file("$buildDir/tmp/deploy-stamp")
+        stampDir.mkdirs()
 
         def javaExe = new File(System.getProperty("java.home"), "bin/java").absolutePath
         if (!new File(javaExe).exists()) javaExe = "java"
@@ -290,26 +350,39 @@ tasks.register('generateFluxPkgManifest') {
                 throw new GradleException("generateFluxPkgManifest: ADR-005 active username violation in ${fieldName}")
             }
         }
-        checkAdr005Clean("packageName", fluxPkgMeta.packageName)
-        checkAdr005Clean("channel", fluxPkgMeta.channel)
-        checkAdr005Clean("gitSha", fluxPkgMeta.gitSha)
+        checkAdr005Clean("packageName", liveMeta.packageName)
+        checkAdr005Clean("channel", liveMeta.channel)
+        checkAdr005Clean("gitSha", liveMeta.gitSha)
         checkAdr005Clean("configSha", configSha)
         checkAdr005Clean("authorLaptop", authorLaptop)
 
         def jsonStr = { Object s -> groovy.json.JsonOutput.toJson(s.toString()) }
         def manifestJson = """{
-  "packageName": ${jsonStr(fluxPkgMeta.packageName)},
+  "packageName": ${jsonStr(liveMeta.packageName)},
   "targetPlatform": "roborio-2026",
-  "channel": ${jsonStr(fluxPkgMeta.channel)},
-  "gitSha": ${jsonStr(fluxPkgMeta.gitSha)},
-  "gitDirty": ${fluxPkgMeta.gitDirty},
+  "channel": ${jsonStr(liveMeta.channel)},
+  "gitSha": ${jsonStr(liveMeta.gitSha)},
+  "gitDirty": ${liveMeta.gitDirty},
   "configSha": ${jsonStr(configSha)},
   "authorLaptop": ${jsonStr(authorLaptop)}
 }
 """
         new File(manifestDir, "manifest.json").setText(manifestJson, "UTF-8")
+
+        def deployStampJson = """{
+  "packageName": ${jsonStr(liveMeta.packageName)},
+  "channel": ${jsonStr(liveMeta.channel)},
+  "gitSha": ${jsonStr(liveMeta.gitSha)},
+  "gitDirty": ${liveMeta.gitDirty},
+  "configSha": ${jsonStr(configSha)},
+  "deployMethod": "gradle"
+}
+"""
+        new File(stampDir, "deploy-stamp.json").setText(deployStampJson, "UTF-8")
     }
 }
+
+jar.dependsOn 'generateFluxPkgManifest'
 
 // Task: buildFluxPkg — Creates self-contained .fluxpkg.zip for FluxTray.jar
 tasks.register('buildFluxPkg', Zip) {
@@ -327,12 +400,19 @@ tasks.register('buildFluxPkg', Zip) {
     }
     doFirst {
         delete fileTree(dir: destinationDirectory.get().asFile, include: '*_fluxpkg.zip')
+        def liveMeta = resolveFluxPkgMeta("roborio-2026")
+        if (archiveFileName.get() != liveMeta.archiveName) {
+            throw new GradleException(
+                "buildFluxPkg: workspace git state changed during build (configured=${archiveFileName.get()}, live=${liveMeta.archiveName}); re-run clean build."
+            )
+        }
     }
     doLast {
+        def liveMeta = resolveFluxPkgMeta("roborio-2026")
         copy {
             from archiveFile.get().asFile
             into destinationDirectory.get().asFile
-            rename { fluxPkgMeta.aliasName }
+            rename { liveMeta.aliasName }
         }
     }
 }
@@ -419,7 +499,7 @@ tasks.register('verifyWpilog', Test) {
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
-    systemProperty 'flux.wpilogDurationSec', (project.findProperty('durationSec') ?: '30')
+    systemProperty 'flux.wpilogDurationSec', (System.getProperty('flux.wpilogDurationSec') ?: project.findProperty('durationSec') ?: '30')
     def requestedIdentity = System.getProperty('flux.robotIdentity') ?: project.findProperty('robotIdentity')
     if (requestedIdentity != null && !requestedIdentity.toString().isBlank()) {
         systemProperty 'flux.robotIdentity', requestedIdentity.toString().trim()

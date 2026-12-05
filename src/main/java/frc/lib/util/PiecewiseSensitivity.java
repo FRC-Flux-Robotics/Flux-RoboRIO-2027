@@ -32,12 +32,7 @@ public class PiecewiseSensitivity {
   }
 
   public PiecewiseSensitivity(
-      String keyPrefix,
-      double xStart,
-      double xMiddle,
-      double yStart,
-      double yMiddle,
-      double yMax) {
+      String keyPrefix, double xStart, double xMiddle, double yStart, double yMiddle, double yMax) {
     tunableXStart = new LoggedTunableNumber(keyPrefix + "/xStart", xStart);
     tunableXMiddle = new LoggedTunableNumber(keyPrefix + "/xMiddle", xMiddle);
     tunableYStart = new LoggedTunableNumber(keyPrefix + "/yStart", yStart);
@@ -46,14 +41,23 @@ public class PiecewiseSensitivity {
     set(xStart, xMiddle, yStart, yMiddle, yMax);
   }
 
-  public final void set(
-      double xStart, double xMiddle, double yStart, double yMiddle, double yMax) {
+  public final void set(double xStart, double xMiddle, double yStart, double yMiddle, double yMax) {
+    if (!Double.isFinite(xStart)
+        || !Double.isFinite(xMiddle)
+        || !Double.isFinite(yStart)
+        || !Double.isFinite(yMiddle)
+        || !Double.isFinite(yMax)) {
+      return;
+    }
     this.xStart = MathUtil.clamp(xStart, 0.0, 0.95);
     this.xMiddle = MathUtil.clamp(xMiddle, this.xStart, 1.0);
     this.yStart = MathUtil.clamp(yStart, 0.0, 1.0);
     this.yMiddle = MathUtil.clamp(yMiddle, this.yStart, 1.0);
     this.yMax = MathUtil.clamp(yMax, this.yMiddle, 1.0);
-    this.slope1 = (this.xStart < this.xMiddle) ? (this.yMiddle - this.yStart) / (this.xMiddle - this.xStart) : 0.0;
+    this.slope1 =
+        (this.xStart < this.xMiddle)
+            ? (this.yMiddle - this.yStart) / (this.xMiddle - this.xStart)
+            : 0.0;
     this.slope2 = (this.xMiddle < 1.0) ? (this.yMax - this.yMiddle) / (1.0 - this.xMiddle) : 0.0;
   }
 
@@ -87,6 +91,9 @@ public class PiecewiseSensitivity {
   }
 
   public double transfer(double x) {
+    if (!Double.isFinite(x)) {
+      return 0.0;
+    }
     double xAbs = Math.abs(x);
     if (xAbs < xStart) {
       return 0.0;

@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23212020' stroke='%232B7BFF' stroke-width='4'/%3E%3Cpolygon points='36,8 16,35 30,35 26,56 48,28 34,28' fill='%232B7BFF'/%3E%3C/svg%3E" />
+  <title>FLUX Robotics (FRC 10413) — Flux-RoboRIO-2027 Interactive Class &amp; Dependency Map</title>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --black: #212020;
+      --royal: #254BA0;
+      --flux-blue: #2B7BFF;
+      --silver: #BFBFBF;
+      --light-silver: #DEDEDE;
+      --bg: #F2F3F5;
+      --card: #FFFFFF;
+      --muted: #5A606E;
+      --green: #0D6E52;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px 24px 44px 24px;
+      background: var(--bg);
+      color: var(--black);
+      font-family: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+    }
+    a { color: var(--royal); text-decoration: none; font-weight: 600; }
+    a:hover { color: var(--flux-blue); text-decoration: underline; }
+    .container { max-width: 1480px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+    .header {
+      background: var(--card);
+      border-top: 6px solid var(--royal);
+      border-radius: 10px;
+      padding: 16px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      box-shadow: 0 2px 8px rgba(33, 32, 32, 0.08);
+    }
+    .header-left { display: flex; align-items: center; gap: 18px; }
+    .logo { height: 58px; width: auto; border-radius: 6px; border: 1px solid var(--light-silver); }
+    .brand-title {
+      font-family: 'Archivo Black', 'Space Grotesk', sans-serif;
+      font-size: 21px;
+      letter-spacing: 0.02em;
+      color: var(--black);
+      margin: 4px 0 3px 0;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 5px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 700;
+      font-family: 'Space Grotesk', sans-serif;
+      cursor: pointer;
+      border: 1.5px solid var(--light-silver);
+      background: var(--card);
+      color: var(--black);
+      transition: all 0.15s ease;
+    }
+    .btn:hover { border-color: var(--flux-blue); color: var(--royal); background: #F8FAFF; text-decoration: none; }
+    .btn.active { background: var(--royal); border-color: var(--royal); color: #FFFFFF; }
+    .layout { display: grid; grid-template-columns: 1.88fr 1fr; gap: 16px; align-items: start; }
+    @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--light-silver);
+      border-radius: 10px;
+      padding: 16px 18px;
+      box-shadow: 0 2px 6px rgba(33, 32, 32, 0.05);
+    }
+    .graph-panel {
+      background: var(--black);
+      border-top: 5px solid var(--flux-blue);
+      border-radius: 10px;
+      padding: 14px;
+      box-shadow: 0 3px 10px rgba(33, 32, 32, 0.14);
+      overflow-x: auto;
+    }
+    .node-box { cursor: pointer; transition: opacity 0.15s ease; }
+    .chip {
+      display: inline-block;
+      margin: 2px;
+      padding: 4px 9px;
+      border-radius: 5px;
+      background: var(--bg);
+      color: var(--black);
+      border: 1px solid var(--silver);
+      font-size: 12px;
+      font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--flux-blue); background: #EBF2FF; color: var(--royal); }
+    .chip-test { border-color: var(--royal); background: rgba(37, 75, 160, 0.09); color: var(--royal); }
+    .chip-test:hover { background: var(--royal); color: #FFFFFF; text-decoration: none; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--light-silver); vertical-align: top; }
+    th {
+      background: var(--black);
+      color: #FFFFFF;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 700;
+    }
+    tr.row-item { cursor: pointer; transition: background 0.12s ease; }
+    tr.row-item:nth-child(even) td { background: #F9FAFB; }
+    tr.row-item:hover td { background: #EBF2FF; }
+    tr.row-item.selected td { background: #DCE8FF; border-top: 1px solid var(--flux-blue); border-bottom: 1px solid var(--flux-blue); }
+    .search-input {
+      background: var(--bg);
+      border: 1.5px solid var(--silver);
+      color: var(--black);
+      padding: 7px 12px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-family: 'Space Grotesk', sans-serif;
+      min-width: 240px;
+    }
+    .search-input:focus { outline: none; border-color: var(--flux-blue); background: #FFFFFF; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="header-left">
+        <img class="logo" src="__LOGO_URL__" alt="FLUX Robotics Team 10413 Logo" />
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="badge" style="background:var(--black);color:#FFFFFF;">FRC Team 10413 · FLUX Robotics</span>
+            <span class="badge" style="background:var(--royal);color:#FFFFFF;">Auto-Synced via ./gradlew updateStudentDocs</span>
+          </div>
+          <div class="brand-title">FLUX-ROBORIO-2027 — CLASS &amp; DEPENDENCY EXPLORER</div>
+          <div style="color:var(--muted);font-size:13px;">
+            Flows <b>Left &rarr; Right</b> from <b>1. Robot &amp; Container</b> (<code>Main</code>, <code>Robot</code>, <code>RobotContainer</code>, <code>Superstructure</code>) &rarr; <b>2. Subsystems, Vision &amp; Safety</b> &rarr; <b>3. Hardware/Sim IO</b> &rarr; <b>4. Config, CAN &amp; Log Utils</b>.
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;">
+        <div style="display:flex;gap:14px;font-size:12.5px;color:var(--black);font-weight:600;flex-wrap:wrap;">
+          <span><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:#254BA0;border:1.5px solid #2B7BFF;vertical-align:middle;margin-right:4px;"></span><b>frc.robot.*</b> (Entry &amp; 2026 FUEL/CORAL Specific)</span>
+          <span><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:#2B303A;border:1.5px solid #BFBFBF;vertical-align:middle;margin-right:4px;"></span><b>frc.lib.*</b> (Core Shared Library, forward-ported in M5.3)</span>
+          <span><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:#0D6E52;border:1.5px solid #10B981;vertical-align:middle;margin-right:4px;"></span><b>FluxFig JAR</b></span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn" id="btn-show-all" onclick="toggleShowAll()">Show All Connections</button>
+          <a class="btn" href="https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="layout">
+      <div class="graph-panel">
+        <svg id="graph-svg" viewBox="0 0 980 480" width="100%"></svg>
+      </div>
+      <div class="panel" id="inspector" style="position:sticky;top:16px;border-top:5px solid var(--royal);"></div>
+    </div>
+
+    <div class="panel" style="border-top:5px solid var(--black);">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;" id="filter-pills">
+          <button class="btn active" data-filter="ALL" onclick="setFilter('ALL')">All Classes</button>
+          <button class="btn" data-filter="ROBOT" onclick="setFilter('ROBOT')">1. Robot &amp; Container (frc.robot)</button>
+          <button class="btn" data-filter="SUBSYS" onclick="setFilter('SUBSYS')">2. Subsystems, Vision &amp; Safety</button>
+          <button class="btn" data-filter="IO" onclick="setFilter('IO')">3. Hardware &amp; Sim IO (*IO)</button>
+          <button class="btn" data-filter="UTIL" onclick="setFilter('UTIL')">4. Config, CAN &amp; Log Utils</button>
+          <button class="btn" data-filter="TESTS" onclick="setFilter('TESTS')">5-Tier Verification Tests</button>
+        </div>
+        <input type="text" id="search-box" class="search-input" placeholder="Search class, package, or method..." oninput="renderTable()" />
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:190px;">Class</th>
+              <th style="width:185px;">Package &amp; Scope</th>
+              <th style="width:70px;">Lines</th>
+              <th>Purpose &amp; Public API</th>
+              <th style="width:220px;">Relations &amp; Tests</th>
+            </tr>
+          </thead>
+          <tbody id="class-table-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const NODES = __NODES_JSON__;
+    const EDGES = __EDGES_JSON__;
+    const TESTS = __TESTS_JSON__;
+    let selectedId = "RobotContainer";
+    let showAllEdges = false;
+    let activeFilter = "ALL";
+
+    function escHtml(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function selectNode(id) {
+      selectedId = id;
+      showAllEdges = false;
+      document.getElementById("btn-show-all").classList.remove("active");
+      render();
+      renderTable();
+    }
+
+    function toggleShowAll() {
+      showAllEdges = !showAllEdges;
+      document.getElementById("btn-show-all").classList.toggle("active", showAllEdges);
+      render();
+    }
+
+    function setFilter(f) {
+      activeFilter = f;
+      document.querySelectorAll("#filter-pills .btn").forEach(b => {
+        b.classList.toggle("active", b.getAttribute("data-filter") === f);
+      });
+      renderTable();
+    }
+
+    function render() {
+      const svg = document.getElementById("graph-svg");
+      const cols = {0: [], 1: [], 2: [], 3: []};
+      NODES.forEach(n => cols[n.col].push(n));
+      const maxRows = Math.max(...Object.values(cols).map(c => c.length));
+      svg.setAttribute("viewBox", "0 0 980 " + Math.max(480, 56 + maxRows * 66));
+      const colX = [16, 260, 504, 748];
+      const boxW = 216;
+      const boxH = 50;
+      const pos = {};
+      Object.keys(cols).forEach(c => {
+        cols[c].forEach((n, r) => {
+          pos[n.id] = { x: colX[c], y: 40 + r * 66 };
+        });
+      });
+
+      const connNodes = new Set([selectedId]);
+      const connEdges = new Set();
+      EDGES.forEach(([u, v], idx) => {
+        if (showAllEdges || u === selectedId || v === selectedId) {
+          connNodes.add(u);
+          connNodes.add(v);
+          connEdges.add(idx);
+        }
+      });
+
+      let out = `<defs>
+        <marker id="arr-hi" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#2B7BFF"/>
+        </marker>
+        <marker id="arr-lo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#BFBFBF"/>
+        </marker>
+      </defs>`;
+
+      const headers = [
+        "1. ROBOT & CONTAINER",
+        "2. SUBSYSTEMS, VISION & SAFETY",
+        "3. HARDWARE & SIM IO (*IO)",
+        "4. CONFIG, CAN & LOG UTILS"
+      ];
+      headers.forEach((h, i) => {
+        out += `<text x="${colX[i] + 4}" y="22" fill="#2B7BFF" font-family="'Space Grotesk', sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.05em">${escHtml(h)}</text>`;
+      });
+
+      EDGES.forEach(([u, v], idx) => {
+        if (!pos[u] || !pos[v]) return;
+        const p1 = pos[u], p2 = pos[v];
+        const act = connEdges.has(idx);
+        let d = "";
+        if (p1.x === p2.x) {
+          const sy = p1.y < p2.y ? p1.y + boxH : p1.y;
+          const ey = p1.y < p2.y ? p2.y : p2.y + boxH;
+          d = `M ${p1.x + boxW/2} ${sy} L ${p2.x + boxW/2} ${ey}`;
+        } else {
+          const sx = p1.x < p2.x ? p1.x + boxW : p1.x;
+          const ex = p1.x < p2.x ? p2.x : p2.x + boxW;
+          const sy = p1.y + boxH/2, ey = p2.y + boxH/2;
+          const mx = (sx + ex) / 2;
+          d = `M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ey}, ${ex} ${ey}`;
+        }
+        out += `<path d="${d}" fill="none" stroke="${act ? '#2B7BFF' : '#BFBFBF'}" stroke-width="${act ? 2.3 : 1.1}" opacity="${act ? 0.98 : 0.18}" marker-end="url(#${act ? 'arr-hi' : 'arr-lo'})"/>`;
+      });
+
+      NODES.forEach(n => {
+        const p = pos[n.id];
+        const sel = n.id === selectedId;
+        const conn = showAllEdges || connNodes.has(n.id);
+        let fill = "#2B303A", stroke = sel ? "#2B7BFF" : "#BFBFBF", subColor = "#DEDEDE";
+        if (n.id === "FluxFig") {
+          fill = "#0D6E52";
+          stroke = sel ? "#FFFFFF" : "#10B981";
+          subColor = "#A7F3D0";
+        } else if (n.pkg.startsWith("frc.robot")) {
+          fill = "#254BA0";
+          stroke = sel ? "#FFFFFF" : "#2B7BFF";
+          subColor = "#DEDEDE";
+        }
+        out += `<g class="node-box" transform="translate(${p.x}, ${p.y})" opacity="${conn ? 1.0 : 0.28}" onclick="selectNode('${escHtml(n.id)}')">
+          <rect width="${boxW}" height="${boxH}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="${sel ? 2.8 : 1.4}"/>
+          <text x="12" y="20" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">${escHtml(n.id)}</text>
+          <text x="12" y="38" fill="${subColor}" font-family="'Space Grotesk', sans-serif" font-size="11">${escHtml(n.pkg)} · ${n.lines}L</text>
+        </g>`;
+      });
+
+      svg.innerHTML = out;
+
+      const n = NODES.find(x => x.id === selectedId) || NODES[0];
+      const dependsOn = EDGES.filter(([u, v]) => u === n.id).map(([u, v]) => v);
+      const usedBy = EDGES.filter(([u, v]) => v === n.id).map(([u, v]) => u);
+      const scopeTag = n.id === "FluxFig"
+        ? `<span class="badge" style="background:var(--green);color:#FFFFFF;">Shared JAR</span>`
+        : n.pkg.startsWith("frc.robot")
+          ? `<span class="badge" style="background:var(--royal);color:#FFFFFF;">Separate per Repo (2026 FUEL/CORAL)</span>`
+          : `<span class="badge" style="background:var(--black);color:#FFFFFF;">Core Engine (M5.3 Forward-Port)</span>`;
+
+      const testChips = (n.testedBy || []).map(tid => {
+        const tObj = TESTS.find(t => t.id === tid);
+        const url = tObj ? tObj.ghUrl : "#";
+        return `<a class="chip chip-test" href="${escHtml(url)}" target="_blank" rel="noopener noreferrer" title="Open test on GitHub">${escHtml(tid)} ↗</a>`;
+      }).join("");
+
+      document.getElementById("inspector").innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h2 style="margin:0;font-size:19px;font-family:ui-monospace,monospace;color:var(--black);">${escHtml(n.id)}</h2>
+          ${scopeTag}
+        </div>
+        <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:12px;color:var(--muted);font-family:ui-monospace,monospace;">${escHtml(n.relPath)} (${n.lines}L)</span>
+          <a class="btn" style="padding:4px 10px;font-size:11.5px;background:var(--royal);color:#FFFFFF;border-color:var(--royal);" href="${escHtml(n.ghUrl)}" target="_blank" rel="noopener noreferrer">View Source on GitHub ↗</a>
+        </div>
+        <p style="margin:12px 0;padding:12px;background:var(--bg);border-left:4px solid var(--flux-blue);border-radius:6px;font-size:13px;line-height:1.55;color:var(--black);">${escHtml(n.summary)}</p>
+        <div style="font-size:11.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;">Public Constructors &amp; Methods</div>
+        <ul style="margin:6px 0 14px 0;padding-left:18px;font-family:ui-monospace,monospace;font-size:12px;color:var(--royal);line-height:1.65;font-weight:600;">
+          ${n.methods.length ? n.methods.map(m => `<li>${escHtml(m)}</li>`).join('') : '<li>(Entry / Data Class)</li>'}
+        </ul>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;border-top:1px solid var(--light-silver);padding-top:12px;font-size:12px;">
+          <div>
+            <div style="color:var(--muted);font-weight:700;margin-bottom:4px;">Uses / Calls &rarr; (${dependsOn.length})</div>
+            ${dependsOn.length ? dependsOn.map(id => `<span class="chip" onclick="selectNode('${escHtml(id)}')">${escHtml(id)}</span>`).join('') : '<span style="color:var(--muted)">Zero internal deps</span>'}
+          </div>
+          <div>
+            <div style="color:var(--muted);font-weight:700;margin-bottom:4px;">&larr; Called / Used By (${usedBy.length})</div>
+            ${usedBy.length ? usedBy.map(id => `<span class="chip" onclick="selectNode('${escHtml(id)}')">${escHtml(id)}</span>`).join('') : '<span style="color:var(--muted)">JVM Entry Point</span>'}
+          </div>
+        </div>
+        <div style="border-top:1px solid var(--light-silver);margin-top:12px;padding-top:10px;font-size:12px;">
+          <div style="color:var(--muted);font-weight:700;margin-bottom:4px;">Verified By JUnit 5 Gate Tests (${(n.testedBy || []).length})</div>
+          ${testChips || '<span style="color:var(--muted)">Covered by Tier 1 Architecture Hygiene Gate</span>'}
+        </div>
+      `;
+    }
+
+    function renderTable() {
+      const q = (document.getElementById("search-box").value || "").toLowerCase().trim();
+      const tbody = document.getElementById("class-table-body");
+
+      if (activeFilter === "TESTS") {
+        const rows = TESTS.filter(t => !q || t.id.toLowerCase().includes(q) || t.summary.toLowerCase().includes(q));
+        tbody.innerHTML = rows.map(t => `
+          <tr class="row-item" onclick="window.open('${escHtml(t.ghUrl)}', '_blank', 'noopener,noreferrer')">
+            <td style="font-family:ui-monospace,monospace;font-weight:700;">
+              <a href="${escHtml(t.ghUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(t.name)} ↗</a>
+            </td>
+            <td><span class="badge" style="background:var(--royal);color:#FFFFFF;">frc.simharness (Test)</span></td>
+            <td style="font-family:ui-monospace,monospace;font-weight:600;">${t.lines}L</td>
+            <td>${escHtml(t.summary)}</td>
+            <td style="color:var(--muted);font-size:12px;">Click row to open JUnit 5 test source on GitHub</td>
+          </tr>
+        `).join("");
+        return;
+      }
+
+      const filtered = NODES.filter(n => {
+        if (activeFilter === "ROBOT" && n.col !== 0) return false;
+        if (activeFilter === "SUBSYS" && n.col !== 1) return false;
+        if (activeFilter === "IO" && n.col !== 2) return false;
+        if (activeFilter === "UTIL" && n.col !== 3) return false;
+        if (q) {
+          const hay = (n.id + " " + n.pkg + " " + n.summary + " " + n.methods.join(" ")).toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      tbody.innerHTML = filtered.map(n => {
+        const dependsOn = EDGES.filter(([u, v]) => u === n.id).map(([u, v]) => v);
+        const usedBy = EDGES.filter(([u, v]) => v === n.id).map(([u, v]) => u);
+        const scopeBadge = n.id === "FluxFig"
+          ? `<span class="badge" style="background:var(--green);color:#FFFFFF;">JAR</span>`
+          : n.pkg.startsWith("frc.robot")
+            ? `<span class="badge" style="background:var(--royal);color:#FFFFFF;">2026 FUEL/CORAL</span>`
+            : `<span class="badge" style="background:var(--black);color:#FFFFFF;">Core Lib</span>`;
+        return `
+          <tr class="row-item ${n.id === selectedId ? 'selected' : ''}" onclick="selectNode('${escHtml(n.id)}')">
+            <td style="font-family:ui-monospace,monospace;font-weight:700;">
+              <div>${escHtml(n.id)}</div>
+              <div style="margin-top:4px;font-size:11.5px;font-weight:600;">
+                <a href="${escHtml(n.ghUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">GitHub Source ↗</a>
+              </div>
+            </td>
+            <td>
+              <div style="font-family:ui-monospace,monospace;font-size:12px;color:var(--muted);margin-bottom:4px;">${escHtml(n.pkg)}</div>
+              ${scopeBadge}
+            </td>
+            <td style="font-family:ui-monospace,monospace;font-weight:600;">${n.lines}L</td>
+            <td>
+              <div style="margin-bottom:6px;line-height:1.45;">${escHtml(n.summary)}</div>
+              <div style="font-family:ui-monospace,monospace;font-size:11.5px;color:var(--royal);font-weight:600;">
+                ${n.methods.slice(0, 4).map(escHtml).join(" · ")}
+              </div>
+            </td>
+            <td style="font-size:12px;">
+              <div><b style="color:var(--muted);">Uses &rarr;:</b> ${dependsOn.length ? dependsOn.map(escHtml).join(", ") : "—"}</div>
+              <div style="margin-top:3px;"><b style="color:var(--muted);">&larr; Used by:</b> ${usedBy.length ? usedBy.map(escHtml).join(", ") : "—"}</div>
+              <div style="margin-top:3px;color:var(--royal);font-weight:600;"><b style="color:var(--muted);">Tests:</b> ${(n.testedBy || []).length ? n.testedBy.map(escHtml).join(", ") : "Tier1Hygiene"}</div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    render();
+    renderTable();
+  </script>
+</body>
+</html>

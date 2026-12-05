@@ -6,7 +6,7 @@
 ![Tier 4 Chaos Match](docs/badges/tier4-chaos-match.svg)
 ![Tier 5 NYTR Replay](docs/badges/tier5-nytr-replay.svg)
 
-RoboRIO 2.0 + CTRE CANivore robot repository for **FRC Team 10413 (FLUX Robotics)** (`FUEL`, `CORAL`, `CHASSIS_3`, and `COMP_2027:roborio_fallback`). Consumes the shared **`frc.lib.*`** core engine (`drive`, `vision`, `mechanism`, `safety` including `BatteryIO`, `commands`, `util`) 1:1 from [`Flux-SystemCore-2027`](https://github.com/FRC-Flux-Robotics/Flux-SystemCore-2027) via `./gradlew backTo2026`, while maintaining **2026 `FUEL`-only shooting mechanisms, math, and calibration commands** (`Superstructure`, `ShotCalculator`, `ShotCalibrationCmd`, `range_table.csv`) exclusively inside `src/main/java/frc/robot/`.
+RoboRIO 2.0 + CTRE CANivore robot repository for **FRC Team 10413 (FLUX Robotics)** (`FUEL`, `CORAL`, `CHASSIS_3`, and `COMP_2027:roborio_fallback`). Maintains the standalone WPILib 2026 **`frc.lib.*`** core engine (`drive`, `vision`, `mechanism`, `safety` including `BatteryIO`, `commands`, `util` — forward-translatable to [`Flux-SystemCore-2027`](https://github.com/FRC-Flux-Robotics/Flux-SystemCore-2027) via `./gradlew forwardTo2027`), paired with **2026 `FUEL`-only shooting mechanisms, math, and calibration commands** (`Superstructure`, `ShotCalculator`, `ShotCalibrationCmd`, `range_table.csv`) exclusively inside `src/main/java/frc/robot/`.
 
 ---
 
@@ -21,7 +21,7 @@ RoboRIO 2.0 + CTRE CANivore robot repository for **FRC Team 10413 (FLUX Robotics
 ---
 
 ## Student Quick-Start (Zero Cloud Access Needed) & 2026 Hub Shooting Cycle
-Students only need **2 required installs** + **3 optional tools** to edit, simulate, and render 3D autonomous routines on the **2026 REBUILT field** (`FUEL` robot with floor `FUEL` ball intake, `ShotCalculator` Shoot-on-the-Move aiming, and 3D parabolic shots into the Blue Hub at `(4.63m, 4.21m, Z=1.83m)`) with zero physical robot or cloud credentials:
+Students only need **2 required installs** + **3 optional tools** to edit, simulate, and render 3D autonomous routines on the **2026 REBUILT field** (`FUEL` robot with floor `FUEL` ball intake, `ShotCalculator` Shoot-on-the-Move aiming, and 3D parabolic shots into the Blue Hub at `(4.626m, 4.035m, Z=1.83m)`) with zero physical robot or cloud credentials:
 1. **WPILib 2026 VS Code Installer (includes JDK 17 & GradleRIO)** — required.
 2. **Git** — required.
 3. **PathPlanner GUI** (`winget install MJansen4857.PathPlanner` on Windows or [GitHub Releases](https://github.com/mjansen4857/pathplanner/releases)) — optional; open this repository root (`File -> Open Project`) to visually draw or edit splines under **Paths** (`src/main/deploy/pathplanner/paths/*.path`), then call `resetPoseToPathStart(drive, "My Path")` + `withLoopTimeout(drive.followPathCommand("My Path"), 5.5)` in [`StudentAutoRoutines.java`](src/main/java/frc/robot/autos/StudentAutoRoutines.java) *(note: `renderAuto` executes `.path` files wired in `StudentAutoRoutines.java`, not GUI `.auto` files)*.
@@ -39,6 +39,7 @@ Students only need **2 required installs** + **3 optional tools** to edit, simul
    ./gradlew renderAuto -Pauto="Fixed Code Moves"    # Renders Track A Fixed Code Moves example
    ./gradlew renderAuto -Pauto="PathPlanner 2-Path"  # Renders Track B Hub to Depot + Collect chain
    ./gradlew renderAuto -Pauto="Hub to Depot"        # Renders Hub to Depot showcase
+   ./gradlew renderAuto -Pauto="Custom-Field Multi-Waypoint"  # Renders M3.4 4-waypoint circuit
    ```
    *(If `../FluxProcessor` is not cloned locally, Gradle automatically shallow-clones public `FRC-Flux-Robotics/FluxProcessor` into gitignored `build/tools/FluxProcessor`.)*
 3. **Watch:** Open `build/auto-sim/student-auto.html` (full interactive 3D Hub + Depot + `FUEL` ball browser viewer, zero `ffmpeg` required) or `build/auto-sim/student-auto.mp4`.
@@ -67,11 +68,11 @@ Every commit and manual `gcloud builds submit` runs all 5 verification tiers hea
 
 | Tier | Status Check Context | What It Verifies & Quantitative Gate |
 | :--- | :--- | :--- |
-| **Tier 1** | `flux/tier-1-hygiene` | `0` forbidden `SmartDashboard`/`Preferences` calls, `0` per-loop `ControlRequest` allocations, `BackTo2026` 1:1 sync, and [`STUDENTS.md`](STUDENTS.md) / [`STUDENT-CHANGELOG.md`](STUDENT-CHANGELOG.md) sync. |
+| **Tier 1** | `flux/tier-1-hygiene` | `0` forbidden `SmartDashboard`/`Preferences` calls, `0` per-loop `ControlRequest` allocations, ADR-005 / Markdown link / `.gitignore` hygiene, and [`STUDENTS.md`](STUDENTS.md) / [`STUDENT-CHANGELOG.md`](STUDENT-CHANGELOG.md) sync. |
 | **Tier 2** | `flux/tier-2-solvers` | `FluxFig` 1-cell controller fallback & SHA-256, `FieldPositions` 2026 $\leftrightarrow$ 2027 coordinate bijection ($\le 0.01\text{ mm}$), `VirtualGeofence` 10,000-vector $5\text{ m} \times 3\text{ m}$ shop stress (`0` breaches), `ZeroPriorBootstrapSolver` `AX=XB` camera extrinsics ($\le 5.0\text{ mm}$, $\le 0.5^\circ$), and `ShotCalculator` Shoot-on-the-Move & `Superstructure` shot-release interlock. |
 | **Tier 3** | `flux/tier-3-ctre-sim` | Real C++ CTRE Phoenix 6 `TalonFXSimState` + `DCMotorSim` closed-loop Kraken X60 velocity tracking ($\pm 0.37\text{ RPS}$) and hardware configurator register readback (`60.0 A` Stator / `40.0 A` Supply, blocking `.withSlipCurrent(120 A)` overwrites). |
-| **Tier 4** | `flux/tier-4-chaos-match` | 150-second (7,500-loop) 50x fast-forward full match simulation (`SimHooks.stepTiming(0.020)`) with `FaultSupervisor` injecting a $28\text{ m}\Omega$ weak battery ($V_{\min} \ge 7.50\text{ V}$, `0` brownouts), $+12\text{ cm}$ bent camera mount (`80 ms` quarantine), 2 indexer stall jams (`2/2` `-4V` reverse auto-clears), 3s AprilTag blackout, and steer CANcoder fault. |
-| **Tier 5** | `flux/tier-5-nytr-replay` | Binary `.wpilog` replay of **2026 NYTR Qual 53 (`Blue 3`, `FUEL`)** acceleration & shot load demand through the 2027 `60 A`/`40 A` clamp + `FaultSupervisor`, proving `0` enable dropouts ($V_{\min} = 9.33\text{ V}$) vs. `15` mid-match dropouts ($V_{\min} = 6.23\text{ V}$) in legacy 2026. |
+| **Tier 4** | `flux/tier-4-chaos-match` | Loop-counted 150-second (7,500-loop) real `*IOSim` + `VirtualBatterySim` match stress test with `FaultSupervisor` injecting a $28\text{ m}\Omega$ weak battery ($V_{\min} \ge 7.50\text{ V}$, `0` brownouts), $+12\text{ cm}$ bent camera mount (`80 ms` quarantine), 2 indexer stall jams (`2/2` `-4V` reverse auto-clears), 3s AprilTag blackout, and steer CANcoder fault. |
+| **Tier 5** | `flux/tier-5-nytr-replay` | Real binary `.wpilog` replay (`WPILOGReader` over committed `src/test/resources/replay/roborio-2027-sim-drive.wpilog` + child-JVM `./gradlew verifyReplay` `< 1 cm` pose parity), verifying `0` enable dropouts and measured battery floor $V_{\min} \ge 9.00\text{ V}$ through the 2027 `60 A`/`40 A` clamp + `FaultSupervisor`. |
 | **Package** | `flux/packages` | Builds and publishes `STABLE_v2027.1.0_roborio-2026_fluxpkg.zip` with `manifest.json`, embedded `.java` sources, and `FluxFig` CSV configs for 4-second offline deployment via `FluxTray.jar`. |
 
 ---

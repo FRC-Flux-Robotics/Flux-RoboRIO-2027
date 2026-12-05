@@ -1,5 +1,6 @@
 package frc.robot;
 
+import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation3d;
 import edu.wpi.first.wpilibj.DriverStation;
@@ -38,18 +39,15 @@ public class Superstructure extends SubsystemBase {
   public static final double DEFAULT_TILTER_DEPLOY_ROT = -17.0;
   public static final double DEFAULT_TILTER_CLIMB_ROT = -6.0;
   public static final double DEFAULT_SHOOTER_IDLE_RPS = 0.0;
-  public static final double DEFAULT_SHORT_SHOOTER_RPS = 33.33;
-  public static final double DEFAULT_SHORT_HOOD_ROT = 0.0;
-  public static final double DEFAULT_MID_SHOOTER_RPS = 36.67;
-  public static final double DEFAULT_MID_HOOD_ROT = 3.90;
-  public static final double DEFAULT_LONG_SHOOTER_RPS = 40.0;
-  public static final double DEFAULT_LONG_HOOD_ROT = 8.85;
+  public static final double MAX_SHOOTER_RPS = 40.0;
   public static final double SHOOTER_TOLERANCE_RPS = 2.0;
   public static final double HOOD_TOLERANCE_ROT = 0.15;
   public static final double AIM_HEADING_TOLERANCE_RAD = Math.toRadians(5.0);
   public static final double TILTER_MAX_PITCH_DEG = 65.0;
   public static final double HOOD_MAX_ROT = 12.5;
   public static final double HOOD_MAX_PITCH_DEG = 38.0;
+
+  private static final double UNZEROED_WARNING_INTERVAL_SEC = 2.5;
 
   private final VelocityMechanism intake;
   private final PositionMechanism tilter;
@@ -80,7 +78,6 @@ public class Superstructure extends SubsystemBase {
   private int virtualGamePieceCount = 1;
   private boolean shotDischargedInCurrentBurst = false;
   private boolean pendingTunableRefresh = false;
-  private static final double UNZEROED_WARNING_INTERVAL_SEC = 2.5;
 
   private double lastUnzeroedWarningSec = Double.NEGATIVE_INFINITY;
   private boolean intakeUnjamming = false;
@@ -107,27 +104,48 @@ public class Superstructure extends SubsystemBase {
     this.faultSupervisor = faultSupervisor;
   }
 
+  private static double clampShooterRps(double shooterRps) {
+    if (!Double.isFinite(shooterRps) || shooterRps <= 0.0) {
+      return 0.0;
+    }
+    return MathUtil.clamp(shooterRps, 0.0, MAX_SHOOTER_RPS);
+  }
+
+  private static double clampHoodRot(double hoodRotations) {
+    if (!Double.isFinite(hoodRotations)) {
+      return 0.0;
+    }
+    return MathUtil.clamp(hoodRotations, 0.0, HOOD_MAX_ROT);
+  }
+
+  private static double sanitizeHeadingErrorRad(double headingErrorRad) {
+    return Double.isFinite(headingErrorRad) ? Math.abs(headingErrorRad) : Double.POSITIVE_INFINITY;
+  }
+
   /** Transitions the 2026 superstructure to the requested state and applies safety interlocks. */
   public void requestState(State desiredState) {
-    if (desiredState == State.INTAKING && state != State.INTAKING && virtualGamePieceCount < 3) {
+    State safeState = (desiredState != null) ? desiredState : State.IDLE;
+    if (safeState == State.INTAKING && state != State.INTAKING && virtualGamePieceCount < 3) {
       virtualGamePieceCount++;
     }
-    if (desiredState != State.SHOOTING) {
+    if (safeState != State.SHOOTING) {
       shotDischargedInCurrentBurst = false;
       aimHeadingErrorRad = Double.POSITIVE_INFINITY;
       shotInRange = false;
     }
-    if (desiredState == State.IDLE) {
+    if (safeState == State.IDLE) {
       targetShooterRps = 0.0;
       targetHoodRot = 0.0;
     }
-    state = desiredState;
+    state = safeState;
     applyStateSetpoints(false);
   }
 
-  /** Updates the latest chassis heading error and ballistic range gate for {@link #isReadyToFire()}. */
+  /**
+   * Updates the latest chassis heading error and ballistic range gate for {@link #isReadyToFire()}.
+   */
   public void updateShotAimStatus(double headingErrorRad, boolean inRange) {
-    aimHeadingErrorRad = Math.abs(headingErrorRad);
+    aimHeadingErrorRad = sanitizeHeadingErrorRad(headingErrorRad);
     shotInRange = inRange;
   }
 
@@ -142,9 +160,13 @@ public class Superstructure extends SubsystemBase {
 
   public void applyShotSolution(
       ShotSolution solution, boolean fireWhenReady, double headingErrorRad, boolean inRange) {
-    targetShooterRps = solution.shooterRps();
-    targetHoodRot = solution.hoodRotations();
-    aimHeadingErrorRad = Math.abs(headingErrorRad);
+    if (solution == null) {
+      requestState(State.IDLE);
+      return;
+    }
+    targetShooterRps = clampShooterRps(solution.shooterRps());
+    targetHoodRot = clampHoodRot(solution.hoodRotations());
+    aimHeadingErrorRad = sanitizeHeadingErrorRad(headingErrorRad);
     shotInRange = inRange;
     State nextState = fireWhenReady ? State.SHOOTING : State.PREPPING_SHOT;
     if (nextState != State.SHOOTING) {
@@ -155,8 +177,8 @@ public class Superstructure extends SubsystemBase {
   }
 
   public void prepShot(double shooterRps, double hoodRotations) {
-    targetShooterRps = shooterRps;
-    targetHoodRot = hoodRotations;
+    targetShooterRps = clampShooterRps(shooterRps);
+    targetHoodRot = clampHoodRot(hoodRotations);
     aimHeadingErrorRad = Double.POSITIVE_INFINITY;
     shotInRange = false;
     shotDischargedInCurrentBurst = false;
@@ -164,15 +186,16 @@ public class Superstructure extends SubsystemBase {
     applyStateSetpoints(false);
   }
 
-  public void shoot(double shooterRps, double hoodRotations) {
-    shoot(shooterRps, hoodRotations, 0.0, true);
-  }
-
+  /**
+   * Commands the 2026 superstructure to spin up and feed only when shooter velocity, hood position
+   * and connection, chassis heading error, and ballistic range all satisfy {@link
+   * #isReadyToFire()}.
+   */
   public void shoot(
       double shooterRps, double hoodRotations, double headingErrorRad, boolean inRange) {
-    targetShooterRps = shooterRps;
-    targetHoodRot = hoodRotations;
-    aimHeadingErrorRad = Math.abs(headingErrorRad);
+    targetShooterRps = clampShooterRps(shooterRps);
+    targetHoodRot = clampHoodRot(hoodRotations);
+    aimHeadingErrorRad = sanitizeHeadingErrorRad(headingErrorRad);
     shotInRange = inRange;
     if (state != State.SHOOTING) {
       shotDischargedInCurrentBurst = false;
@@ -210,7 +233,9 @@ public class Superstructure extends SubsystemBase {
         feeder.stop();
         shooter.stop();
         tilter.setPosition(tilterStowRot.get());
-        hood.setPosition(0.0);
+        if (hood.getCurrentCommand() == null) {
+          hood.setPosition(0.0);
+        }
       }
       case INTAKING -> {
         clearJamChannel(FaultSupervisor.JAM_CHANNEL_FEEDER);
@@ -259,6 +284,7 @@ public class Superstructure extends SubsystemBase {
         indexer.setVelocity(-indexerRps.get());
         feeder.setVelocity(-feederRps.get());
         shooter.stop();
+        hood.setPosition(0.0);
       }
       case PREPPING_SHOT -> {
         clearAllJamChannels();
@@ -275,7 +301,9 @@ public class Superstructure extends SubsystemBase {
         tilter.setPosition(tilterStowRot.get());
         shooter.setVelocity(targetShooterRps);
         hood.setPosition(targetHoodRot);
-        // Safety interlock: only feed once shooter, hood, chassis aim heading, and range are ready
+        // Safety interlock: only feed once shooter, hood, chassis aim heading, and range are ready.
+        // Preserve active jam counters across transient flywheel/yaw sag; only state exit clears
+        // them.
         if (isReadyToFire()) {
           if (tickJamSupervisor) {
             double filteredIndexerV =
@@ -317,8 +345,6 @@ public class Superstructure extends SubsystemBase {
             }
           }
         } else {
-          clearJamChannel(FaultSupervisor.JAM_CHANNEL_INDEXER);
-          clearJamChannel(FaultSupervisor.JAM_CHANNEL_FEEDER);
           shotDischargedInCurrentBurst = false;
           indexer.stop();
           feeder.stop();
@@ -337,12 +363,14 @@ public class Superstructure extends SubsystemBase {
   }
 
   /**
-   * Returns true when the dual shooter, hood, chassis aim heading error, and ballistic range are
-   * all within tolerance (enforcing the shot-release interlock).
+   * Returns true when the dual shooter, connected hood, chassis aim heading error, and ballistic
+   * range are all within tolerance (enforcing the shot-release interlock).
    */
   public boolean isReadyToFire() {
     return targetShooterRps > 10.0
+        && shooter.isConnected()
         && shooter.atTarget()
+        && hood.isConnected()
         && hood.atTarget()
         && shotInRange
         && Double.isFinite(aimHeadingErrorRad)
@@ -365,7 +393,8 @@ public class Superstructure extends SubsystemBase {
       if ((nowSec - lastUnzeroedWarningSec) >= UNZEROED_WARNING_INTERVAL_SEC) {
         lastUnzeroedWarningSec = nowSec;
         DriverStation.reportWarning(
-            "Superstructure: Tilter/Hood not zeroed since boot — stow and press Operator Back to confirm zero.",
+            "Superstructure: Tilter/Hood not zeroed since boot — stow and press Operator Back to"
+                + " confirm zero.",
             false);
       }
     }
@@ -376,10 +405,8 @@ public class Superstructure extends SubsystemBase {
     }
 
     double tilterPitchRad =
-        (tilter.getPosition() / DEFAULT_TILTER_DEPLOY_ROT)
-            * Math.toRadians(TILTER_MAX_PITCH_DEG);
-    double hoodPitchRad =
-        (hood.getPosition() / HOOD_MAX_ROT) * Math.toRadians(HOOD_MAX_PITCH_DEG);
+        (tilter.getPosition() / DEFAULT_TILTER_DEPLOY_ROT) * Math.toRadians(TILTER_MAX_PITCH_DEG);
+    double hoodPitchRad = (hood.getPosition() / HOOD_MAX_ROT) * Math.toRadians(HOOD_MAX_PITCH_DEG);
     mechPoses[0] = new Pose3d(0.32, 0.0, 0.18, new Rotation3d(0.0, tilterPitchRad, 0.0));
     mechPoses[1] = new Pose3d(-0.12, 0.0, 0.46, new Rotation3d(0.0, -hoodPitchRad, 0.0));
 

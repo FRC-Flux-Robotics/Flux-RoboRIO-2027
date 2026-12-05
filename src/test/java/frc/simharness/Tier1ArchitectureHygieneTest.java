@@ -4,7 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import frc.lib.fluxfig.FluxFig;
+import frc.lib.fluxfig.FluxFig.MechanismSpec;
 import frc.lib.util.BackTo2026Translator;
+import frc.robot.util.ShotCalculator;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -14,6 +17,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -72,11 +76,11 @@ public class Tier1ArchitectureHygieneTest {
             && content.contains("periodic(")) {
           allocViolations++;
         }
-        if (p.getFileName().toString().equals("ModuleIOTalonFX.java")
+        if (content.matches("(?s).*\\bimplements\\s+[^\\{]*\\bModuleIO\\b.*")
             && content.contains("new CurrentLimitsConfigs(")) {
           allocViolations++;
         }
-        if (p.getFileName().toString().equals("MechanismIOTalonFX.java")
+        if (content.matches("(?s).*\\bimplements\\s+[^\\{]*\\bMechanismIO\\b.*")
             && content.contains("setPID(")
             && content.substring(content.indexOf("setPID(")).contains("new Slot0Configs(")) {
           allocViolations++;
@@ -138,7 +142,8 @@ public class Tier1ArchitectureHygieneTest {
             && !agentsText.contains("(FRC-TEAMS.md)")
             && !agentsText.contains("(New_Robot/")
             && !agentsText.contains("copies `dist/fluxfig.jar` into `../"),
-        "Per-repo AGENTS.md must be 100% standalone with no broken parent-workspace links or cross-repo write instructions");
+        "Per-repo AGENTS.md must be 100% standalone with no broken parent-workspace links or"
+            + " cross-repo write instructions");
 
     String studentsText = Files.readString(studentsMd, StandardCharsets.UTF_8);
     String svgText = Files.readString(classMapSvg, StandardCharsets.UTF_8);
@@ -170,8 +175,7 @@ public class Tier1ArchitectureHygieneTest {
     Path elasticComp = Paths.get("elastic-competition.json");
     Path elasticTest = Paths.get("elastic-test.json");
     Path ppSettings = Paths.get("src/main/deploy/pathplanner/settings.json");
-    Path shopShuttlePath =
-        Paths.get("src/main/deploy/pathplanner/paths/Shop_Center_Shuttle.path");
+    Path shopShuttlePath = Paths.get("src/main/deploy/pathplanner/paths/Shop_Center_Shuttle.path");
     Path preKickoffPath =
         Paths.get("src/main/deploy/pathplanner/paths/PreKickoff_2Piece_Template.path");
 
@@ -204,6 +208,19 @@ public class Tier1ArchitectureHygieneTest {
     String containerJava =
         Files.readString(
             Paths.get("src/main/java/frc/robot/RobotContainer.java"), StandardCharsets.UTF_8);
+    String watchdogJava =
+        Files.readString(
+            Paths.get("src/main/java/frc/robot/ConfigChangeWatchdog.java"), StandardCharsets.UTF_8);
+    String bindingsJava =
+        Files.readString(
+            Paths.get("src/main/java/frc/robot/OperatorBindings.java"), StandardCharsets.UTF_8);
+    String powerJava =
+        Files.readString(
+            Paths.get("src/main/java/frc/robot/PowerProtectionLoop.java"), StandardCharsets.UTF_8);
+
+    long containerLineCount =
+        Files.readAllLines(Paths.get("src/main/java/frc/robot/RobotContainer.java")).size();
+    int detectCallCount = countOccurrences(robotJava, "RobotIdentity.detect()");
 
     int missingHooks = 0;
     if (!robotJava.contains("SignalLogger.enableAutoLogging(false)")) missingHooks++;
@@ -220,22 +237,28 @@ public class Tier1ArchitectureHygieneTest {
         || !robotJava.contains("testInit(")) {
       missingHooks++;
     }
-    if (!robotJava.contains("RobotIdentity.detect()")
+    if (detectCallCount != 1
         || !identityJava.contains("/sys/firmware/devicetree/base/serial-number")
         || !identityJava.contains("/home/lvuser/robot-identity.txt")) {
       missingHooks++;
     }
-    if (!robotJava.contains("autonomousInit(") || !robotJava.contains("teleopInit(")) missingHooks++;
-    if (containerJava.contains("fluxFig.reloadIfChanged()")
-        || !containerJava.contains("FluxFig/RestartRequired")) {
+    if (!robotJava.contains("autonomousInit(") || !robotJava.contains("teleopInit("))
+      missingHooks++;
+    if (robotJava.indexOf("updateVisionOrientation()") < 0
+        || robotJava.indexOf("updateVisionOrientation()")
+            > robotJava.indexOf("CommandScheduler.getInstance().run()")) {
       missingHooks++;
     }
-    if (!containerJava.contains(".b().whileTrue(")
-        || !containerJava.contains("isPitTestAllowed")) {
+    if (containerJava.contains("fluxFig.reloadIfChanged()")
+        || !watchdogJava.contains("FluxFig/RestartRequired")) {
+      missingHooks++;
+    }
+    if (!bindingsJava.contains(".b())") || !bindingsJava.contains("isPitTestAllowed")) {
       missingHooks++;
     }
     if (!containerJava.contains("setRobotOrientation(")) missingHooks++;
-    if (!containerJava.contains("getBatteryVoltage()")) missingHooks++;
+    if (!powerJava.contains("getBatteryVoltage()")) missingHooks++;
+    if (containerLineCount >= 450) missingHooks++;
 
     PrecisionReporter.recordLowerIsBetter(
         1,
@@ -246,51 +269,31 @@ public class Tier1ArchitectureHygieneTest {
         0.0,
         "hooks");
 
+    assertEquals(
+        0,
+        missingHooks,
+        "All Robot/Logger/Lifecycle hooks must be wired (containerLines="
+            + containerLineCount
+            + ", detectCalls="
+            + detectCallCount
+            + ")");
     assertTrue(
-        robotJava.contains("SignalLogger.enableAutoLogging(false)"),
-        "Robot.java must disable CTRE .hoot auto-logging when AdvantageKit is active");
-    assertTrue(
-        robotJava.contains("WPILOGWriter") && robotJava.contains("NT4Publisher"),
-        "Robot.java must register WPILOGWriter and NT4Publisher receivers");
-    assertTrue(
-        robotJava.contains("Logger.start()"),
-        "Robot.java must call Logger.start() so AdvantageKit records .wpilog and NT4 outputs");
-    assertTrue(
-        robotJava.indexOf("ConfigSHA256") >= 0
-            && robotJava.indexOf("ConfigSHA256") < robotJava.indexOf("Logger.start()"),
-        "Robot.java must record ConfigSHA256 metadata BEFORE Logger.start()");
-    assertTrue(
-        robotJava.contains("setBrownoutVoltage(")
-            && robotJava.contains("LiveWindow.disableAllTelemetry()")
-            && robotJava.contains("LoggedPowerDistribution")
-            && robotJava.contains("writeRobotStateFile(")
-            && robotJava.contains("testInit("),
-        "Robot.java must configure 6.0V brownout, disable LiveWindow telemetry, log PowerDistribution, write /tmp/flux-robot-state, and isolate testInit()");
-    assertTrue(
-        robotJava.contains("RobotIdentity.detect()")
-            && identityJava.contains("/sys/firmware/devicetree/base/serial-number")
-            && identityJava.contains("/home/lvuser/robot-identity.txt"),
-        "Robot.java must resolve RobotIdentity.detect() with roboRIO/SystemCore tag and device-tree fallbacks");
-    assertTrue(
-        robotJava.contains("autonomousInit(") && robotJava.contains("teleopInit("),
-        "Robot.java must implement autonomousInit() and teleopInit()");
+        containerLineCount < 450,
+        "RobotContainer.java must stay decomposed strictly < 450 lines (actual="
+            + containerLineCount
+            + ")");
+    assertEquals(
+        1, detectCallCount, "Robot.java must call RobotIdentity.detect() exactly once per boot");
+  }
 
-    assertTrue(
-        !containerJava.contains("fluxFig.reloadIfChanged()")
-            && containerJava.contains("FluxFig/RestartRequired"),
-        "RobotContainer.disabledPeriodic() must require restart instead of overwriting boot ConfigSHA256");
-    assertTrue(
-        (containerJava.contains(".b().whileTrue(")
-                || (containerJava.contains("driverController.b())")
-                    && containerJava.contains(".whileTrue(Commands.run(drive::stopWithX")))
-            && containerJava.contains("isPitTestAllowed"),
-        "RobotContainer must bind X-Lock with .whileTrue(...) and gate pit/homing commands behind !FMS && Test");
-    assertTrue(
-        containerJava.contains("setRobotOrientation("),
-        "RobotContainer.periodicUpdate() must feed gyro orientation to Vision for MT1->MT2 handoff");
-    assertTrue(
-        containerJava.contains("getBatteryVoltage()"),
-        "RobotContainer.periodicUpdate() must read RobotController.getBatteryVoltage() on real hardware");
+  private static int countOccurrences(String text, String token) {
+    int count = 0;
+    int idx = 0;
+    while ((idx = text.indexOf(token, idx)) >= 0) {
+      count++;
+      idx += token.length();
+    }
+    return count;
   }
 
   @Test
@@ -330,13 +333,16 @@ public class Tier1ArchitectureHygieneTest {
             + "  LoggedNetworkChooser<Command> autoChooser;\n"
             + "  CommandGamepad driverController;\n"
             + "  CANBus bus = new CANBus(CANPort.CAN_S2);\n"
-            + "  SwerveDrivetrainConstants dr = new SwerveDrivetrainConstants().withNetwork(new CANBus(CANPort.CAN_S0));\n"
-            + "  SwerveDrivetrainConstants dr2 = new SwerveDrivetrainConstants().withNetwork(bus);\n"
+            + "  SwerveDrivetrainConstants dr = new SwerveDrivetrainConstants().withNetwork(new"
+            + " CANBus(CANPort.CAN_S0));\n"
+            + "  SwerveDrivetrainConstants dr2 = new"
+            + " SwerveDrivetrainConstants().withNetwork(bus);\n"
             + "  boolean d = RobotState.isDisabled() && RobotState.isFMSAttached();\n"
             + "  Object a = MatchState.getAlliance().orElse(Alliance.RED);\n"
             + "  Pose2d p = Pose2d.ZERO;\n"
             + "  Rotation2d r = Rotation2d.ZERO;\n"
-            + "  SwerveModuleVelocity v = kinematics.toSwerveModuleVelocities(new ChassisVelocities())[0];\n"
+            + "  SwerveModuleVelocity v = kinematics.toSwerveModuleVelocities(new"
+            + " ChassisVelocities())[0];\n"
             + "  Field f = Field.loadField(Fields.FRC_2026_REBUILT_WELDED);\n"
             + "  double nowSec = Timer.getTimestamp();\n"
             + "  double fpgaSec = RobotController.getTime() / 1.0e9;\n"
@@ -380,13 +386,15 @@ public class Tier1ArchitectureHygieneTest {
     assertTrue(
         translated2026.contains("DriverStation.isDisabled() && DriverStation.isFMSAttached()"));
     assertTrue(translated2026.contains("DriverStation.getAlliance().orElse(Alliance.Red)"));
-    assertTrue(translated2026.contains("Pose2d.kZero") && translated2026.contains("Rotation2d.kZero"));
+    assertTrue(
+        translated2026.contains("Pose2d.kZero") && translated2026.contains("Rotation2d.kZero"));
     assertTrue(
         translated2026.contains(
             "SwerveModuleState v = kinematics.toSwerveModuleStates(new ChassisSpeeds())[0];"));
     assertTrue(
         translated2026.contains(
-            "AprilTagFieldLayout f = AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltWelded);"));
+            "AprilTagFieldLayout f ="
+                + " AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltWelded);"));
     assertTrue(translated2026.contains("double nowSec = Timer.getFPGATimestamp();"));
     assertTrue(translated2026.contains("double fpgaSec = RobotController.getFPGATime() / 1.0e6;"));
     assertTrue(translated2026.contains("items.add(\"keep-list-add\");"));
@@ -468,38 +476,42 @@ public class Tier1ArchitectureHygieneTest {
     assertTrue(
         buildGradle.contains("generateFluxPkgManifest")
             && buildGradle.contains("\"targetPlatform\": \"roborio-2026\"")
-            && buildGradle.contains("gitDirty ? \"EXPERIMENTAL\"")
+            && buildGradle.contains("(!gitAvailable || gitDirty) ? \"EXPERIMENTAL\"")
             && buildGradle.contains("_fluxpkg.zip")
             && buildGradle.contains("from(\"$buildDir/tmp/fluxpkg/manifest.json\")"),
-        "build.gradle must generate manifest.json with targetPlatform=roborio-2026, EXPERIMENTAL dirty channel guard, and package into _fluxpkg.zip");
+        "build.gradle must generate manifest.json with targetPlatform=roborio-2026, EXPERIMENTAL"
+            + " dirty/unknown-git channel guard, and package into _fluxpkg.zip");
 
-    String mechanismsCsv =
-        Files.readString(
-            Paths.get("src/main/deploy/configs/mechanisms.csv"), StandardCharsets.UTF_8);
+    // Semantic FluxFig record assertions (replacing brittle raw CSV substring checks)
+    FluxFig fig = FluxFig.load(Paths.get("src/main/deploy/configs"), "FUEL");
     assertTrue(
-        mechanismsCsv.contains("followerMotorId,invertFollower,motorInverted,gearRatio")
-            && mechanismsCsv.contains(
-                "COMP_2027,ElevatorLeader,10,can_s2,60.0,40.0,60.0,ELEVATOR_STATIC,2.40,0.0,0.08,0.18,0.115,0.012,0.38,0.0,48.5,11,false,false,1.0")
-            && mechanismsCsv.contains("COMP_2027,IntakeRoller,14,can_s2")
-            && mechanismsCsv.contains("COMP_2027,SwerveDriveFL")
-            && mechanismsCsv.contains("FUEL,SwerveDriveFL,1,Drivetrain,60.0,40.0,60.0,NONE,0.90,0.0,0.0,0.14,0.79,0.10,0.0")
-            && mechanismsCsv.contains("FUEL,Intake,1,Mech")
-            && mechanismsCsv.contains("FUEL,Tilter,20,Mech,50.0,40.0,50.0,NONE,2.40,0.0,0.10,0.12,0.15,0.010,0.0")
-            && mechanismsCsv.contains("FUEL,Indexer,4,Mech")
-            && mechanismsCsv.contains("FUEL,Feeder,3,Mech")
-            && mechanismsCsv.contains("FUEL,Shooter,11,Mech")
-            && mechanismsCsv.contains("FUEL,Hood,12,Mech,40.0,25.0,40.0,NONE,2.80,0.0,0.05,0.16,0.150,0.010,0.0")
-            && !mechanismsCsv.contains(",6.75"),
-        "mechanisms.csv must use the 21-column schema with wheel-RPS swerve gains, NONE/0.0 gravity on geared FUEL Tilter/Hood, all 6 FUEL shooting mechanisms, ElevatorLeader followerMotorId=11, and 6.3947 swerve gearRatio");
+        fig.validateStrict().isEmpty(), "Deployed FluxFig configs must pass validateStrict()");
+    MechanismSpec compElevator = fig.getMechanismSpec("COMP_2027", "ElevatorLeader");
+    assertEquals("ELEVATOR_STATIC", compElevator.gravityType());
+    assertEquals(11, compElevator.followerMotorId());
+    assertTrue(compElevator.moiKgM2() > 0.0);
 
-    String rangeTableCsv =
-        Files.readString(
-            Paths.get("src/main/deploy/configs/range_table.csv"), StandardCharsets.UTF_8);
-    assertTrue(
-        rangeTableCsv.contains("distanceMeters,shooterRps,hoodRotations,timeOfFlightSec")
-            && rangeTableCsv.contains("1.22,33.33,0.00,0.22")
-            && rangeTableCsv.contains("4.67,40.00,8.85,0.62"),
-        "range_table.csv must contain the 4-column FUEL shooting interpolation header and proven NYTR 33.33-40.00 RPS rows");
+    MechanismSpec fuelDrive = fig.getMechanismSpec("FUEL", "SwerveDriveFL");
+    assertEquals(6.3947, fuelDrive.gearRatio(), 1e-3);
+    assertEquals(0.90, fuelDrive.kP(), 1e-3);
+    assertEquals(0.79, fuelDrive.kV(), 1e-3);
+    assertTrue(fuelDrive.statorLimitAmps() <= 60.0 && fuelDrive.supplyLimitAmps() <= 40.0);
+
+    for (String mech : List.of("Intake", "Tilter", "Indexer", "Feeder", "Shooter", "Hood")) {
+      MechanismSpec spec = fig.getMechanismSpec("FUEL", mech);
+      assertEquals("Mech", spec.canBus(), "FUEL " + mech + " must reside on Mech CANivore");
+      assertTrue(spec.statorLimitAmps() <= 60.0 && spec.supplyLimitAmps() <= 40.0);
+      assertTrue(spec.moiKgM2() > 0.0, "FUEL " + mech + " must declare positive moiKgM2");
+    }
+    assertEquals("NONE", fig.getMechanismSpec("FUEL", "Tilter").gravityType());
+    assertEquals("NONE", fig.getMechanismSpec("FUEL", "Hood").gravityType());
+
+    ShotCalculator shotCalc = ShotCalculator.fromFluxFig(fig);
+    assertFalse(shotCalc.isEmpty(), "range_table.csv must populate ShotCalculator");
+    assertEquals(33.33, shotCalc.getShortRangePreset().shooterRps(), 1e-2);
+    assertEquals(0.0, shotCalc.getShortRangePreset().hoodRotations(), 1e-2);
+    assertEquals(40.00, shotCalc.getLongRangePreset().shooterRps(), 1e-2);
+    assertEquals(8.85, shotCalc.getLongRangePreset().hoodRotations(), 1e-2);
   }
 
   @Test
@@ -562,10 +574,12 @@ public class Tier1ArchitectureHygieneTest {
             + "  }\n"
             + "  void test(Object o) {\n"
             + "    AprilTagFieldLayout x = (AprilTagFieldLayout) o;\n"
-            + "    AprilTagFieldLayout.OriginPosition p = AprilTagFieldLayout.OriginPosition.kBlueWall;\n"
+            + "    AprilTagFieldLayout.OriginPosition p ="
+            + " AprilTagFieldLayout.OriginPosition.kBlueWall;\n"
             + "    itemsInChooser.add(\"NotAChooserCall\");\n"
             + "    nestedPicker.addOption(\"C\", () -> null);\n"
-            + "    boolean red = DriverStation.getAlliance().orElse(DriverStation.Alliance.Blue) == DriverStation.Alliance.Red;\n"
+            + "    boolean red = DriverStation.getAlliance().orElse(DriverStation.Alliance.Blue) =="
+            + " DriverStation.Alliance.Red;\n"
             + "  }\n"
             + "}\n";
 
@@ -617,12 +631,15 @@ public class Tier1ArchitectureHygieneTest {
     String gradleText = Files.readString(buildGradle, StandardCharsets.UTF_8);
     assertFalse(
         gradleText.contains("getHostName(") || gradleText.contains("InetAddress.getLocalHost"),
-        "build.gradle generateFluxPkgManifest must never embed InetAddress.getLocalHost().getHostName()");
+        "build.gradle generateFluxPkgManifest must never embed"
+            + " InetAddress.getLocalHost().getHostName()");
 
     Path stagedManifest = Paths.get("build/tmp/fluxpkg/manifest.json");
     assertTrue(
         Files.isRegularFile(stagedManifest),
-        "Expected generated manifest.json at " + stagedManifest + " (test must depend on generateFluxPkgManifest)");
+        "Expected generated manifest.json at "
+            + stagedManifest
+            + " (test must depend on generateFluxPkgManifest)");
     auditFluxPkgManifestJson(
         stagedManifest, Files.readString(stagedManifest, StandardCharsets.UTF_8));
 
@@ -631,7 +648,8 @@ public class Tier1ArchitectureHygieneTest {
       List<Path> zips;
       try (Stream<Path> walk = Files.list(packagesDir)) {
         zips =
-            walk.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith("_fluxpkg.zip"))
+            walk.filter(p ->
+                    Files.isRegularFile(p) && p.getFileName().toString().endsWith("_fluxpkg.zip"))
                 .toList();
       }
       for (Path zipPath : zips) {
@@ -653,7 +671,8 @@ public class Tier1ArchitectureHygieneTest {
     String googleSrc = "/google/" + "src/";
     String activeUser = System.getProperty("user.name", "").trim();
     Pattern nonRobotHome =
-        Pattern.compile("/home/(?!lvuser(?:/|$|\\s))[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+        Pattern.compile(
+            "/home/(?!(?:lvuser|systemcore)(?:/|$|\\s))[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
     Pattern macUsersHome = Pattern.compile("/Users/[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
 
     assertAdr005CleanText(
@@ -672,8 +691,7 @@ public class Tier1ArchitectureHygieneTest {
         json.toLowerCase(java.util.Locale.ROOT).contains("c:\\users\\"),
         source.getFileName() + " manifest.json contains Windows user path");
 
-    Matcher shaMatcher =
-        Pattern.compile("\"configSha\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
+    Matcher shaMatcher = Pattern.compile("\"configSha\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
     assertTrue(
         shaMatcher.find(),
         source.getFileName() + " manifest.json missing valid quoted configSha field");
@@ -682,15 +700,12 @@ public class Tier1ArchitectureHygieneTest {
         configSha.matches("[0-9a-fA-F]{8}") && !"00000000".equals(configSha),
         source.getFileName() + " manifest.json has invalid or fail-open configSha: " + configSha);
 
-    Matcher authorMatcher =
-        Pattern.compile("\"authorLaptop\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+    Matcher authorMatcher = Pattern.compile("\"authorLaptop\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
     assertTrue(
-        authorMatcher.find(),
-        source.getFileName() + " manifest.json missing authorLaptop field");
+        authorMatcher.find(), source.getFileName() + " manifest.json missing authorLaptop field");
     String author = authorMatcher.group(1);
     assertTrue(
-        !author.isBlank(),
-        source.getFileName() + " manifest.json authorLaptop must be non-blank");
+        !author.isBlank(), source.getFileName() + " manifest.json authorLaptop must be non-blank");
     if (!activeUser.isBlank()
         && !"lvuser".equalsIgnoreCase(activeUser)
         && !"root".equalsIgnoreCase(activeUser)
@@ -720,7 +735,8 @@ public class Tier1ArchitectureHygieneTest {
     String googleSrc = "/google/" + "src/";
     String activeUser = System.getProperty("user.name", "").trim();
     Pattern nonRobotHome =
-        Pattern.compile("/home/(?!lvuser(?:/|$|\\s))[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+        Pattern.compile(
+            "/home/(?!(?:lvuser|systemcore)(?:/|$|\\s))[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
     Pattern macUsersHome = Pattern.compile("/Users/[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
 
     ByteBuffer buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
@@ -873,7 +889,131 @@ public class Tier1ArchitectureHygieneTest {
         googleSrc,
         activeUser,
         nonRobotHome,
-        macUsersHome);
+        macUsersHome,
+        false);
+
+    String rawUtf16Le = new String(data, StandardCharsets.UTF_16LE);
+    assertAdr005CleanText(
+        file,
+        "raw-utf16le",
+        rawUtf16Le,
+        usrLocalGoogle,
+        corpHost,
+        corpAltHost,
+        depotGoogle3,
+        googleSrc,
+        activeUser,
+        nonRobotHome,
+        macUsersHome,
+        false);
+  }
+
+  @Test
+  public void testStdTestHygieneAdr005LinksSizeAndIgnoreFiles() throws IOException {
+    // Verify AGENTS.md size < 24 KB
+    Path agentsMd = Paths.get("AGENTS.md");
+    assertTrue(
+        Files.size(agentsMd) < 24L * 1024L,
+        "AGENTS.md must stay concise < 24 KB (actual=" + Files.size(agentsMd) + " bytes)");
+
+    // Verify .gitignore & .gcloudignore required entries
+    String gitignore = Files.readString(Paths.get(".gitignore"), StandardCharsets.UTF_8);
+    assertTrue(
+        gitignore.contains(".env*")
+            && gitignore.contains(".gradle-cache/")
+            && gitignore.contains("tools/"),
+        ".gitignore must ignore .env*, .gradle-cache/, and tools/");
+    String gcloudignore = Files.readString(Paths.get(".gcloudignore"), StandardCharsets.UTF_8);
+    assertTrue(
+        gcloudignore.contains("!src/test/resources/replay/*.wpilog"),
+        ".gcloudignore must include !src/test/resources/replay/*.wpilog");
+
+    // Verify relative Markdown links across top-level docs resolve to real files
+    Pattern mdLink = Pattern.compile("\\[[^\\]]+\\]\\(([^)\\s#]+)(?:#[^)]*)?\\)");
+    for (String docName :
+        List.of("README.md", "AGENTS.md", "STUDENTS.md", "STUDENT-CHANGELOG.md")) {
+      Path docPath = Paths.get(docName);
+      String text = Files.readString(docPath, StandardCharsets.UTF_8);
+      Matcher m = mdLink.matcher(text);
+      while (m.find()) {
+        String target = m.group(1).trim();
+        if (target.startsWith("http://")
+            || target.startsWith("https://")
+            || target.startsWith("mailto:")) {
+          continue;
+        }
+        String decoded = target.replace("%20", " ");
+        Path resolved = docPath.toAbsolutePath().getParent().resolve(decoded).normalize();
+        assertTrue(
+            Files.exists(resolved),
+            docName + " contains broken relative Markdown link: (" + target + ")");
+      }
+    }
+
+    // Full case-folded ADR-005 scan across tracked text sources & docs
+    String usrLocalGoogle = "/usr/" + "local/google";
+    String corpHost = "." + "c.googlers" + ".com";
+    String corpAltHost = "." + "corp.googlers" + ".com";
+    String depotGoogle3 = "//" + "depot/google3";
+    String googleSrc = "/google/" + "src/";
+    String activeUser = System.getProperty("user.name", "").trim();
+    Pattern nonRobotHome =
+        Pattern.compile(
+            "/home/(?!(?:lvuser|systemcore)(?:/|$|\\s))[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+    Pattern macUsersHome = Pattern.compile("/Users/[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+
+    List<Path> scanRoots =
+        List.of(
+            Paths.get("src"),
+            Paths.get("scripts"),
+            Paths.get("docs"),
+            Paths.get("README.md"),
+            Paths.get("AGENTS.md"),
+            Paths.get("STUDENTS.md"),
+            Paths.get("STUDENT-CHANGELOG.md"),
+            Paths.get("build.gradle"),
+            Paths.get("cloudbuild.yaml"));
+    for (Path root : scanRoots) {
+      if (!Files.exists(root)) {
+        continue;
+      }
+      List<Path> files;
+      if (Files.isRegularFile(root)) {
+        files = List.of(root);
+      } else {
+        try (Stream<Path> walk = Files.walk(root)) {
+          files =
+              walk.filter(Files::isRegularFile)
+                  .filter(p -> {
+                    String n = p.getFileName().toString().toLowerCase(Locale.ROOT);
+                    return n.endsWith(".java")
+                        || n.endsWith(".md")
+                        || n.endsWith(".csv")
+                        || n.endsWith(".json")
+                        || n.endsWith(".py")
+                        || n.endsWith(".gradle")
+                        || n.endsWith(".yaml")
+                        || n.endsWith(".svg");
+                  })
+                  .toList();
+        }
+      }
+      for (Path p : files) {
+        String content = Files.readString(p, StandardCharsets.UTF_8);
+        assertAdr005CleanText(
+            p,
+            "source",
+            content,
+            usrLocalGoogle,
+            corpHost,
+            corpAltHost,
+            depotGoogle3,
+            googleSrc,
+            activeUser,
+            nonRobotHome,
+            macUsersHome);
+      }
+    }
   }
 
   private static void assertAdr005CleanText(
@@ -888,20 +1028,62 @@ public class Tier1ArchitectureHygieneTest {
       String activeUser,
       Pattern nonRobotHome,
       Pattern macUsersHome) {
+    assertAdr005CleanText(
+        file,
+        location,
+        text,
+        usrLocalGoogle,
+        corpHost,
+        corpAltHost,
+        depotGoogle3,
+        googleSrc,
+        activeUser,
+        nonRobotHome,
+        macUsersHome,
+        true);
+  }
+
+  private static void assertAdr005CleanText(
+      Path file,
+      String location,
+      String text,
+      String usrLocalGoogle,
+      String corpHost,
+      String corpAltHost,
+      String depotGoogle3,
+      String googleSrc,
+      String activeUser,
+      Pattern nonRobotHome,
+      Pattern macUsersHome,
+      boolean checkTildeHome) {
+    String lower = text.toLowerCase(Locale.ROOT);
+    String winUsers = "c:" + "\\users\\";
+    String fileUri = "file:" + "///";
+    String tildeHome = "~" + "/";
     String violation = null;
-    if (text.contains(usrLocalGoogle)) {
+    if (lower.contains(usrLocalGoogle)) {
       violation = "corp-home-prefix";
-    } else if (text.contains(corpHost) || text.contains(corpAltHost)) {
+    } else if (lower.contains(corpHost) || lower.contains(corpAltHost)) {
       violation = "corp-hostname";
-    } else if (text.contains(depotGoogle3) || text.contains(googleSrc)) {
+    } else if (lower.contains(depotGoogle3) || lower.contains(googleSrc)) {
       violation = "internal-repo-path";
+    } else if (lower.contains(winUsers)) {
+      violation = "windows-user-path";
+    } else if (lower.contains(fileUri)) {
+      violation = "file-uri-path";
+    } else if (checkTildeHome && lower.contains(tildeHome)) {
+      violation = "tilde-home-path";
     } else if (nonRobotHome.matcher(text).find()) {
       violation = "non-lvuser-home-path";
     } else if (macUsersHome.matcher(text).find()) {
       violation = "workstation-users-path";
     } else if (!activeUser.isBlank()
-        && !"lvuser".equals(activeUser)
-        && (text.contains("/" + activeUser + "/") || text.contains(" " + activeUser + " "))) {
+        && !"lvuser".equalsIgnoreCase(activeUser)
+        && !"root".equalsIgnoreCase(activeUser)
+        && !"runner".equalsIgnoreCase(activeUser)
+        && !"cloudbuild".equalsIgnoreCase(activeUser)
+        && !"local".equalsIgnoreCase(activeUser)
+        && lower.contains(activeUser.toLowerCase(Locale.ROOT))) {
       violation = "active-user-token";
     }
     assertTrue(

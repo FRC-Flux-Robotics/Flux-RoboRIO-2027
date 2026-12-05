@@ -41,17 +41,8 @@
       gap: 16px;
       box-shadow: 0 2px 8px rgba(33, 32, 32, 0.08);
     }
-    .header-left {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-    }
-    .logo {
-      height: 58px;
-      width: auto;
-      border-radius: 6px;
-      border: 1px solid var(--light-silver);
-    }
+    .header-left { display: flex; align-items: center; gap: 18px; }
+    .logo { height: 58px; width: auto; border-radius: 6px; border: 1px solid var(--light-silver); }
     .brand-title {
       font-family: 'Archivo Black', 'Space Grotesk', sans-serif;
       font-size: 21px;
@@ -83,26 +74,10 @@
       color: var(--black);
       transition: all 0.15s ease;
     }
-    .btn:hover {
-      border-color: var(--flux-blue);
-      color: var(--royal);
-      background: #F8FAFF;
-      text-decoration: none;
-    }
-    .btn.active {
-      background: var(--royal);
-      border-color: var(--royal);
-      color: #FFFFFF;
-    }
-    .layout {
-      display: grid;
-      grid-template-columns: 1.88fr 1fr;
-      gap: 16px;
-      align-items: start;
-    }
-    @media (max-width: 1080px) {
-      .layout { grid-template-columns: 1fr; }
-    }
+    .btn:hover { border-color: var(--flux-blue); color: var(--royal); background: #F8FAFF; text-decoration: none; }
+    .btn.active { background: var(--royal); border-color: var(--royal); color: #FFFFFF; }
+    .layout { display: grid; grid-template-columns: 1.88fr 1fr; gap: 16px; align-items: start; }
+    @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
     .panel {
       background: var(--card);
       border: 1px solid var(--light-silver);
@@ -132,32 +107,11 @@
       font-family: ui-monospace, SFMono-Regular, monospace;
       cursor: pointer;
     }
-    .chip:hover {
-      border-color: var(--flux-blue);
-      background: #EBF2FF;
-      color: var(--royal);
-    }
-    .chip-test {
-      border-color: var(--royal);
-      background: rgba(37, 75, 160, 0.09);
-      color: var(--royal);
-    }
-    .chip-test:hover {
-      background: var(--royal);
-      color: #FFFFFF;
-      text-decoration: none;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13px;
-    }
-    th, td {
-      text-align: left;
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--light-silver);
-      vertical-align: top;
-    }
+    .chip:hover { border-color: var(--flux-blue); background: #EBF2FF; color: var(--royal); }
+    .chip-test { border-color: var(--royal); background: rgba(37, 75, 160, 0.09); color: var(--royal); }
+    .chip-test:hover { background: var(--royal); color: #FFFFFF; text-decoration: none; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--light-silver); vertical-align: top; }
     th {
       background: var(--black);
       color: #FFFFFF;
@@ -180,11 +134,7 @@
       font-family: 'Space Grotesk', sans-serif;
       min-width: 240px;
     }
-    .search-input:focus {
-      outline: none;
-      border-color: var(--flux-blue);
-      background: #FFFFFF;
-    }
+    .search-input:focus { outline: none; border-color: var(--flux-blue); background: #FFFFFF; }
   </style>
 </head>
 <body>
@@ -199,19 +149,19 @@
           </div>
           <div class="brand-title">FLUX-ROBORIO-2027 — CLASS &amp; DEPENDENCY EXPLORER</div>
           <div style="color:var(--muted);font-size:13px;">
-            Flows <b>Left &rarr; Right</b> from <b>1. Robot &amp; Container</b> (`Main`, `Robot`, `RobotContainer`, `Superstructure`) &rarr; <b>2. Subsystems, Vision &amp; Safety</b> &rarr; <b>3. Hardware/Sim IO</b> &rarr; <b>4. Config, CAN &amp; Log Utils</b>.
+            Flows <b>Left &rarr; Right</b> from <b>1. Robot &amp; Container</b> (<code>Main</code>, <code>Robot</code>, <code>RobotContainer</code>, <code>Superstructure</code>) &rarr; <b>2. Subsystems, Vision &amp; Safety</b> &rarr; <b>3. Hardware/Sim IO</b> &rarr; <b>4. Config, CAN &amp; Log Utils</b>.
           </div>
         </div>
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;">
         <div style="display:flex;gap:14px;font-size:12.5px;color:var(--black);font-weight:600;flex-wrap:wrap;">
           <span><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:#254BA0;border:1.5px solid #2B7BFF;vertical-align:middle;margin-right:4px;"></span><b>frc.robot.*</b> (Entry &amp; 2026 FUEL/CORAL Specific)</span>
-          <span><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:#2B303A;border:1.5px solid #BFBFBF;vertical-align:middle;margin-right:4px;"></span><b>frc.lib.*</b> (Synced via <code>backTo2026</code>)</span>
+          <span><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:#2B303A;border:1.5px solid #BFBFBF;vertical-align:middle;margin-right:4px;"></span><b>frc.lib.*</b> (Core Shared Library, forward-ported in M5.3)</span>
           <span><span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:#0D6E52;border:1.5px solid #10B981;vertical-align:middle;margin-right:4px;"></span><b>FluxFig JAR</b></span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn" id="btn-show-all" onclick="toggleShowAll()">Show All Connections</button>
-          <a class="btn" href="https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027" target="_blank" rel="noopener">GitHub Repo ↗</a>
+          <a class="btn" href="https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
         </div>
       </div>
     </div>
@@ -265,9 +215,7 @@
     "methods": [
       "void main(String... args)"
     ],
-    "testedBy": [
-      "Tier1ArchitectureHygieneTest"
-    ],
+    "testedBy": [],
     "col": 0
   },
   {
@@ -276,8 +224,8 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/Robot.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/Robot.java",
-    "lines": 458,
-    "summary": "LoggedRobot lifecycle for `Flux-RoboRIO-2027` (`FUEL` / `CORAL` / `CHASSIS_3`): AdvantageKit {@link Mode#REAL}, {@link Mode#SIM}, and deterministic {@link Mode#REPLAY} (WPILOGReader + `setUseTiming(false)`), 50 Hz control loop via FluxFig, `ConfigSHA256` metadata recorded before {@link Logger#start()}, `6.0 V` roboRIO brownout floor, LoggedPowerDistribution logging, atomic `/tmp/flux-robot-state` lockout heartbeat for `FluxTray`, batched CAN signal refresh, main-thread RT priority `1`, and isolated {@link #testInit()}.",
+    "lines": 500,
+    "summary": "LoggedRobot lifecycle for `Flux-RoboRIO-2027` (`FUEL` / `CORAL` / `CHASSIS_3`): single-boot RobotIdentity &amp; FluxFig resolution, AdvantageKit {@link Mode#REAL} / {@link Mode#SIM} / {@link Mode#REPLAY}, `ConfigSHA256` and sanitized `LogDirectory` metadata recorded before {@link Logger#start()}, `6.0 V` roboRIO brownout floor, orientation push before {@link CommandScheduler#run()}, and isolated {@link #testInit()}.",
     "methods": [
       "Path DEFAULT_ROBOT_STATE_FILE = Path.of(\"/tmp/flux-robot-state\")",
       "Robot()",
@@ -291,9 +239,8 @@
     "testedBy": [
       "DesktopReplayVerificationTest",
       "DesktopWpilogTelemetryTest",
-      "Tier1ArchitectureHygieneTest",
-      "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest"
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest"
     ],
     "col": 0
   },
@@ -303,27 +250,88 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/RobotContainer.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/RobotContainer.java",
-    "lines": 1513,
-    "summary": "Unified 2026 roboRIO robot container configured dynamically by RobotIdentity and FluxFig CSVs (eliminating legacy `FuelRobotContainer` subclassing).",
+    "lines": 417,
+    "summary": "Unified 2026 roboRIO robot container coordinating RobotIoFactory, ConfigChangeWatchdog, LiveTuningController, CanBusMonitor, PowerProtectionLoop, AutoChooserCoordinator, and OperatorBindings.",
     "methods": [
       "Translation2d HUB_TARGET_METERS = new Translation2d(4.626, 4.035)",
       "Pose2d BLUE_HUB_ALIGN_POSE = new Pose2d(2.5, 4.1, Rotation2d.kZero)",
       "String SAFE_DEFAULT_AUTO_NAME = \"Do Nothing (Safe Default)\"",
-      "RobotContainer(RobotIdentity identity)",
       "RobotContainer(RobotIdentity identity, Path configDir, boolean forceSimIo)",
       "RobotContainer(",
       "RobotContainer(",
-      "RobotContainer("
+      "RobotContainer(",
+      "boolean isPitTestAllowed()"
     ],
     "testedBy": [
-      "DesktopWpilogTelemetryTest",
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "StudentAutoRenderTest",
       "StudentAutoSimExporter",
       "StudentExercisesTest",
-      "Tier1ArchitectureHygieneTest",
       "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest",
-      "Tier5NytrReplayGateTest"
+      "Tier4ChaosMatchSimTest"
+    ],
+    "col": 0
+  },
+  {
+    "id": "RobotIoFactory",
+    "name": "RobotIoFactory.java",
+    "pkg": "frc.robot",
+    "relPath": "src/main/java/frc/robot/RobotIoFactory.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/RobotIoFactory.java",
+    "lines": 585,
+    "summary": "Hardware/Simulation/Replay IO wiring factory for RobotContainer: instantiates `REAL`, `SIM`, `REPLAY`, and Ghost IO adapters with {@link FieldPositions#loadAprilTagLayout}, VisionSystemSim, CarpetSlipSim, and VirtualBatterySim-coupled MechanismIOSim.",
+    "methods": [
+      "WiredHardware create(",
+      "-> throw new IllegalStateException(\"Unsupported Robot.Mode: \" + robotMode)",
+      "-> createDisconnectedBatteryIo(auxCanBus)",
+      "String getAuxCanBus()"
+    ],
+    "testedBy": [],
+    "col": 0
+  },
+  {
+    "id": "OperatorBindings",
+    "name": "OperatorBindings.java",
+    "pkg": "frc.robot",
+    "relPath": "src/main/java/frc/robot/OperatorBindings.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/OperatorBindings.java",
+    "lines": 326,
+    "summary": "Configures Driver (Port 0) and Operator (Port 1) Xbox bindings with strict {@link RobotModeTriggers#teleop()}, `!DriverStation.isTest()`, and non-FMS WPILib Test pit-check gating, collision-free Intake/Outtake bumper handoff, and superstructure-guarded encoder reset and homing triggers.",
+    "methods": [
+      "void configure(",
+      "boolean resetMechanismEncodersIfIdleAndStowed(",
+      "Command createSafeHoodHomingCommand(",
+      "Command createManualJogCommand(",
+      "Command createManualShortShotCommand(WiredHardware hardware)",
+      "PitSystemCheckCmd createPitSystemCheckCommand(",
+      "ShotCalibrationCmd createShotCalibrationCommand(WiredHardware hardware)",
+      "void warmupHardware(WiredHardware hardware)"
+    ],
+    "testedBy": [],
+    "col": 0
+  },
+  {
+    "id": "ConfigChangeWatchdog",
+    "name": "ConfigChangeWatchdog.java",
+    "pkg": "frc.robot",
+    "relPath": "src/main/java/frc/robot/ConfigChangeWatchdog.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/ConfigChangeWatchdog.java",
+    "lines": 254,
+    "summary": "Boot configuration loader and disk-change watchdog for FluxFig: preserves valid `active-profile.txt` overlays whose base profile matches RobotIdentity, rejects mismatched directives loudly, tracks immutable boot config metadata/fingerprints, and avoids heavy synchronous disk scans on `disabledInit()`.",
+    "methods": [
+      "ConfigChangeWatchdog(Path configDir, FluxFig bootConfig)",
+      "FluxFig loadBootConfig(Path configDir, RobotIdentity identity)",
+      "String extractBaseProfile(String profile)",
+      "void pollDisabled(boolean fmsAttached, boolean allowDiskPoll)",
+      "boolean checkConfigDiskChangeNow()",
+      "void recordBootTelemetry()",
+      "boolean isRestartRequired()",
+      "String getBootConfigSha256()"
+    ],
+    "testedBy": [
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest"
     ],
     "col": 0
   },
@@ -333,7 +341,7 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/Superstructure.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/Superstructure.java",
-    "lines": 437,
+    "lines": 464,
     "summary": "2026 `FUEL` / `CORAL` Superstructure state machine coordinating all 6 mechanisms (`Intake`, `Tilter`, `Indexer`, `Feeder`, dual counter-rotating `Shooter`, and `Hood`) with safety interlocks, FaultSupervisor automatic reverse unjamming, and 3D Pose3d visualization for Ghost Superstructure mode.",
     "methods": [
       "double AIM_HEADING_TOLERANCE_RAD = Math.toRadians(5.0)",
@@ -343,10 +351,11 @@
       "void applyShotSolution(ShotSolution solution, boolean fireWhenReady)",
       "void applyShotSolution(",
       "void prepShot(double shooterRps, double hoodRotations)",
-      "void shoot(double shooterRps, double hoodRotations)"
+      "void shoot("
     ],
     "testedBy": [
-      "DesktopWpilogTelemetryTest",
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "StudentAutoSimExporter",
       "StudentExercisesTest",
       "Tier2DeterministicSolversTest",
@@ -360,27 +369,27 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/RobotIdentity.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/RobotIdentity.java",
-    "lines": 302,
+    "lines": 346,
     "summary": "Fleet robot identities for FRC Team 10413 (FLUX Robotics), resolving via NI roboRIO / SystemCore hardware hex serial map, persistent identity tag files (`/home/lvuser/robot-identity.txt` and `/home/systemcore/robot-identity.txt`), deploy tag, Linux device-tree serial, and legacy HAL serial/comments before falling back loudly to the roboRIO-safe FUEL profile.",
     "methods": [
+      "boolean usedFallback()",
       "Map<String, RobotIdentity> getHardwareSerialMap()",
       "RobotIdentity fromSerialNumber(String serial)",
       "RobotIdentity fromSerialOrComments(String serial, String comments)",
+      "DetectionResult detectResult()",
       "RobotIdentity detect()",
       "RobotIdentity detect(",
-      "RobotIdentity detect(",
-      "String getLastResolutionSource()",
-      "boolean usedFallback()"
+      "RobotIdentity detect("
     ],
     "testedBy": [
       "DesktopReplayVerificationTest",
       "DesktopWpilogTelemetryTest",
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "StudentAutoRenderTest",
       "StudentExercisesTest",
-      "Tier1ArchitectureHygieneTest",
       "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest",
-      "Tier5NytrReplayGateTest"
+      "Tier4ChaosMatchSimTest"
     ],
     "col": 0
   },
@@ -390,7 +399,7 @@
     "pkg": "frc.robot.commands",
     "relPath": "src/main/java/frc/robot/commands/ShotCalibrationCmd.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/commands/ShotCalibrationCmd.java",
-    "lines": 108,
+    "lines": 124,
     "summary": "2026 `FUEL`-only automated range-table calibration command (`ShotCalibrationCmd`).",
     "methods": [
       "ShotCalibrationCmd(",
@@ -401,6 +410,7 @@
       "List<String> getRecordedCsvRows()"
     ],
     "testedBy": [
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest"
     ],
     "col": 0
@@ -411,7 +421,7 @@
     "pkg": "frc.robot.autos",
     "relPath": "src/main/java/frc/robot/autos/StudentAutoRoutines.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/autos/StudentAutoRoutines.java",
-    "lines": 485,
+    "lines": 626,
     "summary": "Pure WPILib Autonomous Command Definitions for `Flux-RoboRIO-2027` (`FUEL`).",
     "methods": [
       "Command createStudentDefaultAuto(",
@@ -424,6 +434,7 @@
       "Command createExampleSquareCircleAndShootAuto("
     ],
     "testedBy": [
+      "M3VisionAndAutoTest",
       "StudentAutoRenderTest",
       "Tier2DeterministicSolversTest"
     ],
@@ -435,7 +446,7 @@
     "pkg": "frc.robot.exercises",
     "relPath": "src/main/java/frc/robot/exercises/StudentExercises.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/exercises/StudentExercises.java",
-    "lines": 229,
+    "lines": 235,
     "summary": "Progressive 4-Level Hands-On Student Exercise Kit for `Flux-RoboRIO-2027` (`FUEL` &amp; `CORAL`).",
     "methods": [
       "double HEADING_DEADBAND_RAD = Math.toRadians(1.0); // 1.0 deg",
@@ -457,8 +468,8 @@
     "pkg": "frc.lib.commands",
     "relPath": "src/main/java/frc/lib/commands/DriveCommands.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/commands/DriveCommands.java",
-    "lines": 325,
-    "summary": "Shared robot-agnostic swerve drive command factories: field-relative joystick drive with PiecewiseSensitivity and `SHOP_5X3` geofence protection, heading-locked drive, and automated wheel radius characterization.",
+    "lines": 354,
+    "summary": "Shared robot-agnostic swerve drive command factories: field-relative joystick drive with PiecewiseSensitivity and bounded-arena geofence protection, heading-locked drive with live constraint refresh, and gyro-guarded wheel radius characterization.",
     "methods": [
       "Translation2d getLinearVelocityFromJoysticks(",
       "Command joystickDrive(",
@@ -480,8 +491,8 @@
     "pkg": "frc.lib.commands",
     "relPath": "src/main/java/frc/lib/commands/DriveToPose.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/commands/DriveToPose.java",
-    "lines": 115,
-    "summary": "Field-space holonomic ProfiledPIDController alignment command (Team 3061 / 2910 pattern) driving the robot smoothly to any target Pose2d using fused 250 Hz + vision odometry (continuing smoothly through brief camera occlusions).",
+    "lines": 155,
+    "summary": "Field-space holonomic ProfiledPIDController alignment command (Team 3061 / 2910 pattern) driving the robot smoothly to any target Pose2d using fused 250 Hz + vision odometry, refreshing live runtime speed constraints on {@link #initialize()}, and always passing real {@link Drive#getLastVisionSightAgeSec()} to {@link Drive#runFieldRelative}.",
     "methods": [
       "double DEFAULT_ANGLE_TOLERANCE_RAD = Math.toRadians(1.5)",
       "DriveToPose(Drive drive, Pose2d targetPose)",
@@ -503,7 +514,7 @@
     "pkg": "frc.lib.commands",
     "relPath": "src/main/java/frc/lib/commands/PreMatchCalibrator.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/commands/PreMatchCalibrator.java",
-    "lines": 175,
+    "lines": 185,
     "summary": "Passive pre-match calibrator executed during `disabledPeriodic()`.",
     "methods": [
       "double MAX_STATIONARY_OMEGA_RAD_PER_SEC = Math.toRadians(0.5)",
@@ -516,8 +527,8 @@
       "void addObservation(Pose2d observation)"
     ],
     "testedBy": [
-      "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest"
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest"
     ],
     "col": 0
   },
@@ -527,20 +538,22 @@
     "pkg": "frc.lib.commands",
     "relPath": "src/main/java/frc/lib/commands/PitSystemCheckCmd.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/commands/PitSystemCheckCmd.java",
-    "lines": 526,
-    "summary": "17-Second \"One-Button Pre-Flight\" Pit System Check (`PitSystemCheckCmd`).",
+    "lines": 557,
+    "summary": "One-Button Pre-Flight Pit System Check (`PitSystemCheckCmd`).",
     "methods": [
-      "int TOTAL_LOOPS = 10 * (DEFAULT_STEP_LOOPS + DEFAULT_SETTLE_LOOPS)",
       "Rotation2d STEER_TARGET_1 = Rotation2d.fromDegrees(45.0)",
       "Rotation2d STEER_TARGET_2 = Rotation2d.fromDegrees(-30.0)",
       "PitSystemCheckCmd(",
       "PitSystemCheckCmd(",
       "PitSystemCheckCmd(",
       "void initialize()",
-      "void execute()"
+      "void execute()",
+      "double steerErrorDeg(Rotation2d actual, Rotation2d target)"
     ],
     "testedBy": [
-      "Tier2DeterministicSolversTest"
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest",
+      "Tier3CtreSimHardwareTest"
     ],
     "col": 0
   },
@@ -563,6 +576,7 @@
       "boolean isHomed()"
     ],
     "testedBy": [
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest",
       "Tier3CtreSimHardwareTest"
     ],
@@ -574,17 +588,17 @@
     "pkg": "frc.lib.commands",
     "relPath": "src/main/java/frc/lib/commands/ZeroPriorBootstrapCmd.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/commands/ZeroPriorBootstrapCmd.java",
-    "lines": 255,
-    "summary": "25-Second Zero-Tape-Measure Camera &amp; Room SLAM Command (`ZeroPriorBootstrapCmd`).",
+    "lines": 342,
+    "summary": "Guided Zero-Tape-Measure Camera &amp; Room Calibration Command (`ZeroPriorBootstrapCmd`).",
     "methods": [
       "Path CALIBRATED_CAMERAS_CSV_PATH = Path.of(\"/tmp/cameras-calibrated.csv\")",
       "Path SHOP_ARENA_JSON_PATH = Path.of(\"/tmp/shop-5x3.json\")",
       "ZeroPriorBootstrapCmd(Drive drive, BooleanSupplier deadManHeldSupplier)",
+      "ZeroPriorBootstrapCmd(",
       "void setCurrentCameraResidualMeters(double residualMeters)",
       "void addObservedWallTag(Translation2d tagFieldMeters)",
       "void initialize()",
-      "void execute()",
-      "boolean isFinished()"
+      "void execute()"
     ],
     "testedBy": [
       "Tier2DeterministicSolversTest"
@@ -597,10 +611,11 @@
     "pkg": "frc.lib.commands",
     "relPath": "src/main/java/frc/lib/commands/ShopStressSuiteCmd.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/commands/ShopStressSuiteCmd.java",
-    "lines": 122,
-    "summary": "Automated 4-Capsule High-Intensity Shop Floor Torture Suite (`ShopStressSuiteCmd`) executed inside the `5m x 3m` shop micro-arena ({@link FieldProfile#SHOP_5X3}) under VirtualGeofence protection:",
+    "lines": 166,
+    "summary": "Automated 4-Capsule High-Intensity Shop Floor Torture Suite (`ShopStressSuiteCmd`) executed inside the active shop micro-arena bounds (FieldFrame) under VirtualGeofence protection without mutating global static `FieldPositions` state:",
     "methods": [
       "ShopStressSuiteCmd(Drive drive, BooleanSupplier deadManHeldSupplier)",
+      "ShopStressSuiteCmd(",
       "void initialize()",
       "void execute()",
       "boolean isFinished()",
@@ -619,7 +634,7 @@
     "pkg": "frc.lib.commands",
     "relPath": "src/main/java/frc/lib/commands/Blitz15MinCmd.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/commands/Blitz15MinCmd.java",
-    "lines": 150,
+    "lines": 194,
     "summary": "Stateful, Checkpoint-Resumable 15-Minute Floor Blitz Sequence (`Blitz15MinCmd`).",
     "methods": [
       "Path DEFAULT_CHECKPOINT_PATH = Path.of(\"/tmp/blitz-progress.json\")",
@@ -637,26 +652,109 @@
     "col": 0
   },
   {
+    "id": "AutoChooserCoordinator",
+    "name": "AutoChooserCoordinator.java",
+    "pkg": "frc.robot",
+    "relPath": "src/main/java/frc/robot/AutoChooserCoordinator.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/AutoChooserCoordinator.java",
+    "lines": 196,
+    "summary": "Registers PathPlanner NamedCommands (including `\"stow\"`, `\"scoreHigh\"`, `\"feed\"`, `\"setShortRange\"`, and pit-gated `\"homeHood\"`) and populates `Auto/Chooser` with safe default, vision-gated match autos, and Test-mode-only pit/SysId routines.",
+    "methods": [
+      "AutoChooserCoordinator(",
+      "LoggedDashboardChooser<Command> getAutoChooser()",
+      "Command getAutonomousCommand()",
+      "Command getSelectedPitTestCommand()",
+      "Command resolveAutonomousCommand(String selector)",
+      "Command createExampleAutonomousCommand()"
+    ],
+    "testedBy": [],
+    "col": 0
+  },
+  {
+    "id": "CanBusMonitor",
+    "name": "CanBusMonitor.java",
+    "pkg": "frc.robot",
+    "relPath": "src/main/java/frc/robot/CanBusMonitor.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/CanBusMonitor.java",
+    "lines": 275,
+    "summary": "AdvantageKit LoggableInputs adapter monitoring both the CTRE swerve CANBus and native roboRIO CANStatus bus health with deterministic {@link Robot.Mode#REPLAY} parity and one-shot {@link DriverStation#reportWarning} diagnostics on JNI or bus errors.",
+    "methods": [
+      "void toLog(LogTable table)",
+      "void fromLog(LogTable table)",
+      "CanBusMonitor(Robot.Mode robotMode, String swerveBusName)",
+      "CanBusMonitor(",
+      "void periodic()",
+      "void pollNow()",
+      "boolean isSwerveStatusOk()",
+      "double getSwerveBusUtilization()"
+    ],
+    "testedBy": [
+      "Tier2DeterministicSolversTest"
+    ],
+    "col": 0
+  },
+  {
+    "id": "LiveTuningController",
+    "name": "LiveTuningController.java",
+    "pkg": "frc.robot",
+    "relPath": "src/main/java/frc/robot/LiveTuningController.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/LiveTuningController.java",
+    "lines": 232,
+    "summary": "Manages live FluxFig practice tuning with strict {@link Robot.Mode#REPLAY} and FMS lockout, clamped safety write-back to `tuned-snapshot.txt`, and single-source stick-curve max-scale routing.",
+    "methods": [
+      "LiveTuningController(",
+      "RobotContainer.OperatingMode getOperatingMode()",
+      "boolean isTuningBackendEnabled()",
+      "void periodicUpdate()",
+      "void close()"
+    ],
+    "testedBy": [],
+    "col": 0
+  },
+  {
+    "id": "PowerProtectionLoop",
+    "name": "PowerProtectionLoop.java",
+    "pkg": "frc.robot",
+    "relPath": "src/main/java/frc/robot/PowerProtectionLoop.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/PowerProtectionLoop.java",
+    "lines": 124,
+    "summary": "Coordinates battery telemetry, VirtualBatterySim load coupling across simulated drive and mechanism supply currents, replayable roboRIO bus voltage fallback when the inline CAN fuel gauge is absent, and FaultSupervisor brownout load-shedding.",
+    "methods": [
+      "void toLog(LogTable table)",
+      "void fromLog(LogTable table)",
+      "void update(",
+      "double selectEffectiveBatteryVoltage(",
+      "double selectEffectiveRintMilliOhms(",
+      "double getLastEffectiveBatteryVoltageV()",
+      "RioPowerInputs getRioInputs()"
+    ],
+    "testedBy": [
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest"
+    ],
+    "col": 0
+  },
+  {
     "id": "Drive",
     "name": "Drive.java",
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/Drive.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/Drive.java",
-    "lines": 635,
-    "summary": "Pure AdvantageKit 250 Hz Swerve Drive subsystem (`Drive` + `GyroIO` + 4x `ModuleIO`) with built-in VirtualGeofence enforcement in `SHOP_5X3` mode, dynamic CG anti-tipping acceleration scaling, and FaultSupervisor stator current throttling.",
+    "lines": 949,
+    "summary": "Pure AdvantageKit 250 Hz Swerve Drive subsystem (`Drive` + `GyroIO` + 4x `ModuleIO`) with an injected atomic odometry snapshot Lock port, immutable FieldFrame injection, VirtualGeofence enforcement on bounded profiles, real acceleration slew-rate limiting, optional CarpetSlipSim in simulation, PathPlanner AutoBuilder configuration from SwerveConfig, radial X-lock headings, and FaultSupervisor brownout &amp; steer-encoder fault throttling.",
     "methods": [
+      "void lock()",
+      "void lockInterruptibly()",
+      "boolean tryLock()",
+      "boolean tryLock(long time, TimeUnit unit)",
+      "void unlock()",
+      "Condition newCondition()",
       "Drive(SwerveConfig config, GyroIO gyroIo, ModuleIO... moduleIos)",
-      "Command followPathCommand(String pathName)",
-      "Optional<Pose2d> getPathStartingPose(String pathName)",
-      "void setLoopPeriodSeconds(double loopPeriodSec)",
-      "double getLoopPeriodSeconds()",
-      "void setMaxAccelerationScale(double scale)",
-      "void periodic()",
-      "void runVelocity(ChassisSpeeds speeds)"
+      "Drive("
     ],
     "testedBy": [
-      "DesktopReplayVerificationTest",
-      "DesktopWpilogTelemetryTest",
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "StudentAutoSimExporter",
       "StudentExercisesTest",
       "Tier2DeterministicSolversTest",
@@ -671,21 +769,20 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/Module.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/Module.java",
-    "lines": 161,
-    "summary": "Per-corner swerve module wrapper handling angle optimization, cosine velocity scaling, 250 Hz odometry position array construction, and AdvantageKit logging.",
+    "lines": 192,
+    "summary": "Per-corner swerve module wrapper handling angle optimization, cosine velocity scaling, 250 Hz odometry position pool updates (zero steady-state per-loop allocations), and AdvantageKit logging.",
     "methods": [
       "double STEER_ANGLE_DEADBAND_RAD = Math.toRadians(0.3)",
       "Module(ModuleIO io, int index, double wheelRadiusMeters)",
+      "void updateInputs()",
+      "void processLoggedInputs()",
       "void periodic()",
       "void runSetpoint(SwerveModuleState state)",
       "void stop()",
-      "void setLoopPeriodSeconds(double loopPeriodSec)",
-      "void setDriveKp(double kP)",
-      "void runDriveCharacterization(double volts)"
+      "void setLoopPeriodSeconds(double loopPeriodSec)"
     ],
     "testedBy": [
-      "Tier2DeterministicSolversTest",
-      "Tier5NytrReplayGateTest"
+      "Tier2DeterministicSolversTest"
     ],
     "col": 1
   },
@@ -695,15 +792,19 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/SwerveConfig.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/SwerveConfig.java",
-    "lines": 297,
-    "summary": "Immutable swerve drivetrain configuration record (chassis geometry, gear ratios, CAN bus, Pigeon 2 ID, 4 corner module definitions, and current limits) constructible from FluxFig (`parameters.csv`, `mechanisms.csv`, and `swerve_modules.csv`).",
+    "lines": 475,
+    "summary": "Immutable swerve drivetrain configuration record (chassis geometry, gear ratios, CAN bus, Pigeon 2 ID, 4 corner module definitions, current limits, and PathPlanner physical mass/MOI/COF) constructible from FluxFig (`parameters.csv`, `mechanisms.csv`, and `swerve_modules.csv`).",
     "methods": [
       "SwerveConfig(",
       "SwerveConfig(",
+      "SwerveConfig(",
       "CornerConfig(",
+      "String resolveControllerProfile(FluxFig fig)",
       "SwerveConfig fromFluxFig(FluxFig fig, String profileRobot)"
     ],
     "testedBy": [
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest",
       "Tier3CtreSimHardwareTest",
       "Tier5NytrReplayGateTest"
@@ -716,8 +817,8 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/PhoenixOdometryThread.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/PhoenixOdometryThread.java",
-    "lines": 308,
-    "summary": "Configurable high-frequency swerve odometry thread (100 Hz on 1 Mbps CAN 2.0 buses such as `\"rio\"` / `can_s*`; 250 Hz on CTRE CANivore FD buses) using latency-compensated `refreshAll` + `getLatencyCompensatedValue`, plus deterministic {@link #sampleOnce(double)} stepping for tests.",
+    "lines": 325,
+    "summary": "Configurable high-frequency swerve odometry thread (100 Hz on 1 Mbps CAN 2.0 buses such as `\"rio\"` / `can_s*`; 250 Hz on CTRE CANivore FD buses) using latency-compensated `refreshAll` + `getLatencyCompensatedValue`, lazy start after first signal registration, resilient Throwable error isolation, and deterministic {@link #sampleOnce(double)} stepping for tests.",
     "methods": [
       "Lock ODOMETRY_LOCK = new ReentrantLock()",
       "boolean isCan20Bus(String canBus)",
@@ -740,24 +841,22 @@
     "pkg": "frc.lib.vision",
     "relPath": "src/main/java/frc/lib/vision/Vision.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/vision/Vision.java",
-    "lines": 497,
-    "summary": "Multi-camera AprilTag vision subsystem that drains the entire unread frame queue from ALL cameras every cycle (zero round-robin), computes quadratic `0.01 * d^2 / N^2` covariance, enforces finite-value, `0.30 s` peak yaw-rate (`1.6 rad/s`), `5 deg` tilt, `2.0 s` auto-start ignore, and timestamp freshness gates, checks FieldPositions bounds, and quarantines bent camera mounts via FaultSupervisor.",
+    "lines": 554,
+    "summary": "Multi-camera AprilTag vision subsystem that drains the entire unread frame queue from ALL cameras every cycle (zero round-robin), computes quadratic `0.01 * d^2 / N^2` covariance, enforces finite-value, `0.30 s` peak yaw-rate (`1.6 rad/s`), `5 deg` tilt, `2.0 s` auto-start ignore, and timestamp freshness gates, checks FieldFrame bounds, guards blackout re-entry covariance, and quarantines bent camera mounts via FaultSupervisor.",
     "methods": [
       "double MAX_VISION_TILT_RAD = Math.toRadians(5.0)",
       "double MAX_ODOMETRY_TILT_RAD = Math.toRadians(25.0)",
       "Vision(",
+      "Vision(",
+      "Vision(",
       "void setVisionEnabled(boolean enabled)",
       "boolean isVisionEnabled()",
-      "void periodic()",
-      "void periodicAtTimestamp(double nowSec)",
-      "boolean isFinitePoseObservation(PoseObservation obs)"
+      "void periodic()"
     ],
     "testedBy": [
-      "DesktopReplayVerificationTest",
-      "DesktopWpilogTelemetryTest",
-      "Tier1ArchitectureHygieneTest",
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest",
       "Tier5NytrReplayGateTest"
     ],
     "col": 1
@@ -768,7 +867,7 @@
     "pkg": "frc.lib.mechanism",
     "relPath": "src/main/java/frc/lib/mechanism/PositionMechanism.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/mechanism/PositionMechanism.java",
-    "lines": 179,
+    "lines": 218,
     "summary": "Generic config-driven position mechanism subsystem backed by MechanismIO with LoggedTunableNumber PID/gravity gains.",
     "methods": [
       "PositionMechanism(MechanismIO io, MechanismSpec spec)",
@@ -781,6 +880,7 @@
       "void stop()"
     ],
     "testedBy": [
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest",
       "Tier3CtreSimHardwareTest"
     ],
@@ -792,7 +892,7 @@
     "pkg": "frc.lib.mechanism",
     "relPath": "src/main/java/frc/lib/mechanism/VelocityMechanism.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/mechanism/VelocityMechanism.java",
-    "lines": 124,
+    "lines": 160,
     "summary": "Generic config-driven velocity mechanism subsystem backed by MechanismIO with LoggedTunableNumber PID/feedforward gains.",
     "methods": [
       "VelocityMechanism(MechanismIO io, MechanismSpec spec)",
@@ -805,6 +905,7 @@
       "double getVelocity()"
     ],
     "testedBy": [
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest"
     ],
     "col": 1
@@ -815,13 +916,16 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/VirtualGeofence.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/VirtualGeofence.java",
-    "lines": 125,
-    "summary": "Kinematic braking barrier and Dead-Man watchdog for confined shop/arena (`FieldProfile.SHOP_5X3`) and half-field practice (`HALF_FIELD_BLUE`, `HALF_FIELD_RED`).",
+    "lines": 181,
+    "summary": "Kinematic braking barrier and Dead-Man watchdog for confined shop/arena ({@link FieldProfile#SHOP_5X3}) and half-field practice ({@link FieldProfile#HALF_FIELD_BLUE}, {@link FieldProfile#HALF_FIELD_RED}).",
     "methods": [
       "ChassisSpeeds clampFieldSpeeds(",
+      "ChassisSpeeds clampFieldSpeeds(",
+      "ChassisSpeeds clampProfileSpeeds(",
       "ChassisSpeeds clampProfileSpeeds("
     ],
     "testedBy": [
+      "M3VisionAndAutoTest",
       "Tier2DeterministicSolversTest"
     ],
     "col": 1
@@ -832,21 +936,48 @@
     "pkg": "frc.lib.safety",
     "relPath": "src/main/java/frc/lib/safety/FaultSupervisor.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/safety/FaultSupervisor.java",
-    "lines": 294,
+    "lines": 405,
     "summary": "Real-time fault detection and graceful degradation supervisor for the 2027 robot fleet.",
     "methods": [
       "FaultSupervisor(int cameraCount)",
-      "double updateBatteryProtection(",
-      "double getFilteredBatteryVoltageV()",
-      "void auditCameraDiscrepancy(int camIndex, double discrepancyMeters)",
-      "boolean isCameraQuarantined(int camIndex)",
-      "double filterMechanismCommandVoltage(",
-      "double filterMechanismCommandVoltage(",
-      "boolean isChannelUnjamming(int channel)"
+      "FaultSupervisor fromFluxFig(FluxFig fig, int cameraCount)",
+      "void setLoopPeriodSeconds(double loopPeriodSec)",
+      "double getLoopPeriodSeconds()",
+      "double getBrownoutShedThresholdVolts()",
+      "int getEffectiveJamDetectLoops()",
+      "int getEffectiveJamReversePulseLoops()",
+      "int getEffectiveTagBlackoutLoops()"
     ],
     "testedBy": [
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest",
       "Tier4ChaosMatchSimTest",
+      "Tier5NytrReplayGateTest"
+    ],
+    "col": 1
+  },
+  {
+    "id": "BatteryMonitor",
+    "name": "BatteryMonitor.java",
+    "pkg": "frc.lib.safety",
+    "relPath": "src/main/java/frc/lib/safety/BatteryMonitor.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/safety/BatteryMonitor.java",
+    "lines": 288,
+    "summary": "Pure AdvantageKit battery telemetry and health monitor consuming BatteryIO inputs.",
+    "methods": [
+      "BatteryMonitor(BatteryIO io, FluxFig fluxFig)",
+      "void periodic()",
+      "boolean isHealthy()",
+      "boolean isConnected()",
+      "String getResolvedBatteryName()",
+      "String getAuxCanBus()",
+      "int getDeviceId()",
+      "double getVoltageVolts()"
+    ],
+    "testedBy": [
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest",
       "Tier5NytrReplayGateTest"
     ],
     "col": 1
@@ -869,92 +1000,25 @@
     "col": 1
   },
   {
-    "id": "BatteryIOBfgCan",
-    "name": "BatteryIOBfgCan.java",
-    "pkg": "frc.lib.safety",
-    "relPath": "src/main/java/frc/lib/safety/BatteryIOBfgCan.java",
-    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/safety/BatteryIOBfgCan.java",
-    "lines": 404,
-    "summary": "Hardware CAN adapter for the inline Playing With Fusion `ROB-70001` Battery Fuel Gauge wired to `auxCanBus` (`\"rio\"` on roboRIO / `\"can_s4\"` on SystemCore).",
-    "methods": [
-      "BatteryIOBfgCan(String auxCanBus)",
-      "BatteryIOBfgCan(String auxCanBus, int deviceId)",
-      "int buildArbitrationId(",
-      "int buildBfgArbitrationId(int apiId, int deviceId)",
-      "int extractDeviceType(int arbitrationId)",
-      "int extractManufacturer(int arbitrationId)",
-      "int extractApiId(int arbitrationId)",
-      "int extractDeviceId(int arbitrationId)"
-    ],
-    "testedBy": [
-      "Tier2DeterministicSolversTest"
-    ],
-    "col": 1
-  },
-  {
-    "id": "BatteryIOSim",
-    "name": "BatteryIOSim.java",
-    "pkg": "frc.lib.safety",
-    "relPath": "src/main/java/frc/lib/safety/BatteryIOSim.java",
-    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/safety/BatteryIOSim.java",
-    "lines": 96,
-    "summary": "Simulation implementation of BatteryIO backed by VirtualBatterySim and explicit test injection hooks (keeping test backdoors out of hardware BatteryIOBfgCan).",
-    "methods": [
-      "BatteryIOSim(String auxCanBus, VirtualBatterySim batterySim)",
-      "BatteryIOSim(String auxCanBus, int deviceId, VirtualBatterySim batterySim)",
-      "void simulateReading(",
-      "void setConnected(boolean connected)",
-      "void setCurrentAmps(double currentAmps)",
-      "void updateInputs(BatteryIOInputs inputs)",
-      "String getAuxCanBus()",
-      "int getDeviceId()"
-    ],
-    "testedBy": [
-      "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest"
-    ],
-    "col": 1
-  },
-  {
-    "id": "BatteryMonitor",
-    "name": "BatteryMonitor.java",
-    "pkg": "frc.lib.safety",
-    "relPath": "src/main/java/frc/lib/safety/BatteryMonitor.java",
-    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/safety/BatteryMonitor.java",
-    "lines": 254,
-    "summary": "Pure AdvantageKit battery telemetry and health monitor consuming BatteryIO inputs.",
-    "methods": [
-      "BatteryMonitor(BatteryIO io, FluxFig fluxFig)",
-      "void periodic()",
-      "boolean isHealthy()",
-      "boolean isConnected()",
-      "String getResolvedBatteryName()",
-      "String getAuxCanBus()",
-      "int getDeviceId()",
-      "double getVoltageVolts()"
-    ],
-    "testedBy": [
-      "Tier2DeterministicSolversTest",
-      "Tier5NytrReplayGateTest"
-    ],
-    "col": 1
-  },
-  {
-    "id": "GyroIOSim",
-    "name": "GyroIOSim.java",
+    "id": "CarpetSlipSim",
+    "name": "CarpetSlipSim.java",
     "pkg": "frc.lib.drive",
-    "relPath": "src/main/java/frc/lib/drive/GyroIOSim.java",
-    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/GyroIOSim.java",
-    "lines": 92,
-    "summary": "Simulation implementation of GyroIO integrating multi-substep swerve module kinematics from 4 ModuleIOSim instances into realistic high-rate gyro yaw, angular velocity, and supply voltage inputs.",
+    "relPath": "src/main/java/frc/lib/drive/CarpetSlipSim.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/CarpetSlipSim.java",
+    "lines": 223,
+    "summary": "Pure-Java 2D FRC carpet tire-traction physics adapter (zero external vendordeps) modeling finite tire coefficient of friction (`COF = 0.90-1.05`), longitudinal/lateral normal-force weight transfer across all 4 swerve corners during acceleration and cornering, and coupled linear/rotational slip-ratio traction clamping for `Mode.SIM`.",
     "methods": [
-      "GyroIOSim(",
-      "void setYaw(Rotation2d yaw)",
-      "void updateInputs(GyroIOInputs inputs)"
+      "CarpetSlipSim(SwerveConfig config)",
+      "CarpetSlipSim fromSwerveConfig(SwerveConfig config, double tireCof)",
+      "CarpetSlipSim(",
+      "void reset()",
+      "ChassisSpeeds applyTraction(ChassisSpeeds commandedRobotSpeeds, double dtSec)",
+      "double getLastSlipRatio()",
+      "double getCornerNormalForceN(int cornerIndex)",
+      "double getTireCof()"
     ],
     "testedBy": [
-      "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest"
+      "M3VisionAndAutoTest"
     ],
     "col": 1
   },
@@ -977,6 +1041,7 @@
       "void setDriveKp(double kP)"
     ],
     "testedBy": [
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest",
       "Tier3CtreSimHardwareTest",
       "Tier5NytrReplayGateTest"
@@ -989,8 +1054,8 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/ModuleIOTalonFX.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/ModuleIOTalonFX.java",
-    "lines": 457,
-    "summary": "Real CTRE Kraken X60 + CANcoder implementation of ModuleIO. Enforces <= 60A Stator / <= 40A Supply / <= 60A Slip current limits (preventing the NYTR 120A SlipCurrent overwrite bug), reuses pre-allocated VelocityVoltage and MotionMagicExpoVoltage requests, and registers 250 Hz odometry signals with PhoenixOdometryThread.",
+    "lines": 500,
+    "summary": "Real CTRE Kraken X60 + CANcoder adapter for ModuleIO. Enforces &lt;= 60A Stator / &lt;= 40A Supply / &lt;= 60A Slip current limits, routes all azimuth-coupling subtractions through {@link #compensateDriveRotationsForAzimuth(double, double, double, double)}, reuses pre-allocated CTRE control requests, registers 250 Hz odometry signals with PhoenixOdometryThread, and unregisters PhoenixSignals on {@link #close()}.",
     "methods": [
       "ModuleIOTalonFX(SwerveConfig swerveConfig, CornerConfig corner)",
       "TalonFXConfiguration readAppliedDriveConfig()",
@@ -1002,7 +1067,6 @@
       "void setDriveVelocity(double velocityRadPerSec)"
     ],
     "testedBy": [
-      "Tier1ArchitectureHygieneTest",
       "Tier2DeterministicSolversTest",
       "Tier3CtreSimHardwareTest"
     ],
@@ -1014,7 +1078,7 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/ModuleIOSim.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/ModuleIOSim.java",
-    "lines": 298,
+    "lines": 311,
     "summary": "WPILib DCMotorSim drive + steer physics simulation of ModuleIO parameterized on loop `dt`, real steer `kP`/`kD` gains, frc.lib.util.VirtualBatterySim rail-voltage coupling, and physical Kraken X60 FOC stator/supply current clamping.",
     "methods": [
       "ModuleIOSim(SwerveConfig config)",
@@ -1027,8 +1091,9 @@
       "void setTurnOpenLoop(double volts)"
     ],
     "testedBy": [
-      "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest"
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest"
     ],
     "col": 2
   },
@@ -1038,7 +1103,7 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/GyroIO.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/GyroIO.java",
-    "lines": 60,
+    "lines": 62,
     "summary": "Hardware abstraction for the swerve IMU / gyroscope (Pigeon 2 + SystemCore onboard IMU fallback).",
     "methods": [
       "void toLog(LogTable table)",
@@ -1047,6 +1112,8 @@
       "void setYaw(Rotation2d yaw)"
     ],
     "testedBy": [
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest",
       "Tier3CtreSimHardwareTest",
       "Tier5NytrReplayGateTest"
@@ -1059,7 +1126,7 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/GyroIOPigeon2.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/GyroIOPigeon2.java",
-    "lines": 162,
+    "lines": 171,
     "summary": "Real CTRE Pigeon2 implementation of GyroIO with 250 Hz PhoenixOdometryThread registration and SystemCore onboard 6-axis IMU fallback hook.",
     "methods": [
       "GyroIOPigeon2(int pigeonId, String canBusName)",
@@ -1075,21 +1142,40 @@
     "col": 2
   },
   {
+    "id": "GyroIOSim",
+    "name": "GyroIOSim.java",
+    "pkg": "frc.lib.drive",
+    "relPath": "src/main/java/frc/lib/drive/GyroIOSim.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/GyroIOSim.java",
+    "lines": 92,
+    "summary": "Simulation implementation of GyroIO integrating multi-substep swerve module kinematics from 4 ModuleIOSim instances into realistic high-rate gyro yaw, angular velocity, and supply voltage inputs.",
+    "methods": [
+      "GyroIOSim(",
+      "void setYaw(Rotation2d yaw)",
+      "void updateInputs(GyroIOInputs inputs)"
+    ],
+    "testedBy": [
+      "Tier2DeterministicSolversTest"
+    ],
+    "col": 2
+  },
+  {
     "id": "VisionIO",
     "name": "VisionIO.java",
     "pkg": "frc.lib.vision",
     "relPath": "src/main/java/frc/lib/vision/VisionIO.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/vision/VisionIO.java",
-    "lines": 139,
-    "summary": "Hardware abstraction for a single AprilTag camera draining the entire unread frame queue every cycle into PoseObservation and RawTagObservation arrays.",
+    "lines": 190,
+    "summary": "Hardware abstraction port for a single AprilTag camera draining the entire unread frame queue every cycle into PoseObservation and 6-DOF RawTagObservation arrays.",
     "methods": [
+      "RawTagObservation(",
       "void toLog(LogTable table)",
       "void fromLog(LogTable table)",
-      "void updateInputs(VisionIOInputs inputs)",
-      "void setTransform(Transform3d robotToCamera)",
-      "void setRobotOrientation("
+      "void updateInputs(VisionIOInputs inputs)"
     ],
     "testedBy": [
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest",
       "Tier5NytrReplayGateTest"
     ],
@@ -1101,13 +1187,12 @@
     "pkg": "frc.lib.vision",
     "relPath": "src/main/java/frc/lib/vision/VisionIOLimelightSystemCore.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/vision/VisionIOLimelightSystemCore.java",
-    "lines": 154,
-    "summary": "Native SystemCore USB 3.0 Limelight OS (`limelightsc0`..`limelightsc3` on physical ports `USB 0..3`) implementation of VisionIO.",
+    "lines": 193,
+    "summary": "Native SystemCore USB 3.0 Limelight OS (`limelightsc0`..`limelightsc3` on physical ports `USB 0..3`) adapter for VisionIO.",
     "methods": [
       "VisionIOLimelightSystemCore(CameraSpec config)",
+      "VisionIOLimelightSystemCore(",
       "CameraSpec getConfig()",
-      "Transform3d getTransform()",
-      "void setTransform(Transform3d robotToCamera)",
       "void injectObservationsForTest(PoseObservation... observations)",
       "void updateInputs(VisionIOInputs inputs)"
     ],
@@ -1120,11 +1205,10 @@
     "pkg": "frc.lib.vision",
     "relPath": "src/main/java/frc/lib/vision/VisionIOPhotonVision.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/vision/VisionIOPhotonVision.java",
-    "lines": 129,
-    "summary": "Real PhotonVision hardware implementation of VisionIO that drains 100% of {@link PhotonCamera#getAllUnreadResults()} every cycle without dropping intermediate frames.",
+    "lines": 179,
+    "summary": "Real PhotonVision hardware adapter for VisionIO that drains 100% of {@link PhotonCamera#getAllUnreadResults()} every cycle, logs full 6-DOF `Camera -> Tag` Transform3ds even when no field layout matches, and feeds gyro heading into {@link PhotonPoseEstimator#addHeadingData(double, Rotation2d)}.",
     "methods": [
       "VisionIOPhotonVision(CameraSpec config, AprilTagFieldLayout fieldLayout)",
-      "void setTransform(Transform3d robotToCamera)",
       "void updateInputs(VisionIOInputs inputs)",
       "Optional<PoseObservation> buildPoseObservation(EstimatedRobotPose est)"
     ],
@@ -1139,18 +1223,20 @@
     "pkg": "frc.lib.vision",
     "relPath": "src/main/java/frc/lib/vision/VisionIOSim.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/vision/VisionIOSim.java",
-    "lines": 133,
-    "summary": "Synthetic AprilTag raycaster implementation of VisionIO coupled to simulated robot pose (`Supplier<Pose2d>`). Supports configurable camera mount perturbations (for testing ZeroPriorBootstrapSolver and bent-mount quarantine) and multi-frame queue bursts per cycle.",
+    "lines": 519,
+    "summary": "Dual-mode simulation adapter for VisionIO: <ul> <li><b>PhotonVision VisionSystemSim optical mode</b> (when constructed with an AprilTagFieldLayout, supporting both `k2026RebuiltWelded` and custom `apriltags.csv` layouts): renders pinhole AprilTag projections with configurable motion-blur dropout probability/velocity thresholds and `+/-1 deg` pitch perturbations, logging both solved poses and raw 6-DOF `Camera -> Tag` Transform3ds. <li><b>Deterministic synthetic raycaster mode</b> (legacy 2-arg constructor {@link #VisionIOSim(CameraSpec, Supplier)}): preserves fast headless unit-test behavior with mount perturbation and multi-frame queue bursts. </ul>",
     "methods": [
       "VisionIOSim(CameraSpec config, Supplier<Pose2d> robotPoseSupplier)",
+      "VisionIOSim(",
+      "VisionIOSim(",
+      "VisionIOSim(",
       "CameraSpec getConfig()",
-      "void setTransform(Transform3d robotToCamera)",
-      "void setMountErrorPerturbation(Transform3d perturbation)",
-      "void setFramesPerCycle(int framesPerCycle)",
-      "void setVisibleTagSimulation(",
-      "void updateInputs(VisionIOInputs inputs)"
+      "boolean isUsingPhotonVisionSim()",
+      "VisionSystemSim getVisionSystemSim()",
+      "void setMountErrorPerturbation(Transform3d perturbation)"
     ],
     "testedBy": [
+      "M3VisionAndAutoTest",
       "Tier2DeterministicSolversTest",
       "Tier4ChaosMatchSimTest"
     ],
@@ -1175,6 +1261,7 @@
       "void setPID(double kP, double kI, double kD, double kS, double kV, double kG)"
     ],
     "testedBy": [
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest",
       "Tier3CtreSimHardwareTest"
     ],
@@ -1186,20 +1273,19 @@
     "pkg": "frc.lib.mechanism",
     "relPath": "src/main/java/frc/lib/mechanism/MechanismIOTalonFX.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/mechanism/MechanismIOTalonFX.java",
-    "lines": 350,
-    "summary": "Real CTRE TalonFX implementation of MechanismIO (supports single motor or leader + follower) configured directly from a MechanismSpec. Enforces <= 60A Stator and <= 40A Supply limits, supports {@link NeutralModeValue#Coast} on flywheel mechanisms (`Shooter`), and registers 50 Hz status signals with PhoenixSignals.",
+    "lines": 468,
+    "summary": "Real CTRE TalonFX implementation of MechanismIO (supports single motor or leader + follower) configured directly from a MechanismSpec. Enforces &lt;= 60A Stator and &lt;= 40A Supply limits, omits leader soft limits on opposed follower motors, supports {@link NeutralModeValue#Coast} on flywheel mechanisms (`Shooter`), clears residual targets on open-loop transitions, and unregisters PhoenixSignals on {@link #close()}.",
     "methods": [
       "MechanismIOTalonFX(MechanismSpec spec)",
       "MechanismIOTalonFX(",
+      "String resolveMechanismCanBus(FluxFig fig, String fallback)",
       "NeutralModeValue defaultNeutralModeFor(MechanismSpec spec)",
       "NeutralModeValue getNeutralMode()",
       "TalonFXConfiguration readAppliedConfig()",
       "TalonFXConfiguration readAppliedFollowerConfig()",
-      "TalonFX getMotor()",
-      "void setPosition(double positionRotations)"
+      "TalonFX getMotor()"
     ],
     "testedBy": [
-      "Tier1ArchitectureHygieneTest",
       "Tier3CtreSimHardwareTest"
     ],
     "col": 2
@@ -1210,21 +1296,21 @@
     "pkg": "frc.lib.mechanism",
     "relPath": "src/main/java/frc/lib/mechanism/MechanismIOSim.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/mechanism/MechanismIOSim.java",
-    "lines": 255,
-    "summary": "Physics simulation implementation of MechanismIO supporting ElevatorSim (`ELEVATOR_STATIC`), SingleJointedArmSim (`ARM_COSINE`), and DCMotorSim (`NONE`) for desktop simulation and Ghost Superstructure mode on bare chassis (`CORAL` / `CHASSIS_3`).",
+    "lines": 429,
+    "summary": "Physics simulation implementation of MechanismIO supporting ElevatorSim (`ELEVATOR_STATIC`), SingleJointedArmSim (`ARM_COSINE`), and DCMotorSim (`NONE`) with dual-motor `DCMotor.getKrakenX60Foc(2)` coupling when `followerMotorId >= 0`, per-mechanism `moiKgM2`, flywheel shot-droop impulse injection, full `kP/kI/kD/kS/kV/kA/kG` closed-loop control, and `VirtualBatterySim` terminal voltage &amp; current-limit coupling.",
     "methods": [
       "MechanismIOSim(MechanismSpec spec)",
+      "MechanismIOSim(MechanismSpec spec, DoubleSupplier batteryVoltageSupplier)",
       "SimPlantType getPlantType()",
-      "void setPosition(double positionRotations)",
-      "void setVelocity(double velocityRPS)",
-      "void setVoltage(double volts)",
-      "void setPID(double kP, double kI, double kD, double kS, double kV, double kG)",
-      "void setLoopPeriodSeconds(double loopPeriodSec)",
-      "double getLoopPeriodSeconds()"
+      "int getMotorCount()",
+      "double getMoiKgM2()",
+      "void injectShotDroop(double deltaRps)",
+      "void setExternalLoadTorqueNm(double loadTorqueNm)",
+      "double getExternalLoadTorqueNm()"
     ],
     "testedBy": [
-      "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest"
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest"
     ],
     "col": 2
   },
@@ -1250,22 +1336,75 @@
     "col": 2
   },
   {
+    "id": "BatteryIOBfgCan",
+    "name": "BatteryIOBfgCan.java",
+    "pkg": "frc.lib.safety",
+    "relPath": "src/main/java/frc/lib/safety/BatteryIOBfgCan.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/safety/BatteryIOBfgCan.java",
+    "lines": 400,
+    "summary": "Hardware CAN adapter for the inline Playing With Fusion `ROB-70001` Battery Fuel Gauge wired to `auxCanBus` (`\"rio\"` on roboRIO / `\"can_s4\"` on SystemCore).",
+    "methods": [
+      "BatteryIOBfgCan(String auxCanBus)",
+      "BatteryIOBfgCan(String auxCanBus, int deviceId)",
+      "int buildBfgArbitrationId(int apiId, int deviceId)",
+      "int extractDeviceType(int arbitrationId)",
+      "int extractManufacturer(int arbitrationId)",
+      "int extractApiId(int arbitrationId)",
+      "int extractDeviceId(int arbitrationId)",
+      "byte[] encodeNickname1Frame(String nickname)"
+    ],
+    "testedBy": [
+      "Tier2DeterministicSolversTest"
+    ],
+    "col": 2
+  },
+  {
+    "id": "BatteryIOSim",
+    "name": "BatteryIOSim.java",
+    "pkg": "frc.lib.safety",
+    "relPath": "src/main/java/frc/lib/safety/BatteryIOSim.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/safety/BatteryIOSim.java",
+    "lines": 96,
+    "summary": "Simulation implementation of BatteryIO backed by VirtualBatterySim and explicit test injection hooks (keeping test backdoors out of hardware BatteryIOBfgCan).",
+    "methods": [
+      "BatteryIOSim(String auxCanBus, VirtualBatterySim batterySim)",
+      "BatteryIOSim(String auxCanBus, int deviceId, VirtualBatterySim batterySim)",
+      "void simulateReading(",
+      "void setConnected(boolean connected)",
+      "void setCurrentAmps(double currentAmps)",
+      "void updateInputs(BatteryIOInputs inputs)",
+      "String getAuxCanBus()",
+      "int getDeviceId()"
+    ],
+    "testedBy": [
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest",
+      "Tier4ChaosMatchSimTest"
+    ],
+    "col": 2
+  },
+  {
     "id": "ShotCalculator",
     "name": "ShotCalculator.java",
     "pkg": "frc.robot.util",
     "relPath": "src/main/java/frc/robot/util/ShotCalculator.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/util/ShotCalculator.java",
-    "lines": 120,
-    "summary": "2026 `FUEL`-only Shoot-on-the-Move ballistic solver (Team 254 / 1678 pattern) using WPILib InterpolatingDoubleTreeMap tables and iterative time-of-flight velocity lead compensation `p_virtual = p_target - v_robot * t_flight`.",
+    "lines": 269,
+    "summary": "2026 `FUEL`-only Shoot-on-the-Move ballistic solver (Team 254 / 1678 pattern) using WPILib InterpolatingDoubleTreeMap tables populated from `range_table.csv` and iterative time-of-flight velocity lead compensation `p_virtual = p_target - v_robot * t_flight`.",
     "methods": [
       "ShotCalculator()",
       "ShotCalculator fromFluxFig(FluxFig fig)",
       "void addPoint(",
-      "ShotSolution calculate(",
-      "boolean isInRange(double distanceMeters)"
+      "boolean isEmpty()",
+      "double getMinDistanceMeters()",
+      "double getMaxDistanceMeters()",
+      "ShotSolution getPresetAtDistance(double distanceMeters)",
+      "ShotSolution getShortRangePreset()"
     ],
     "testedBy": [
+      "M4SafetyAndGuardsTest",
       "StudentAutoSimExporter",
+      "Tier1ArchitectureHygieneTest",
       "Tier2DeterministicSolversTest"
     ],
     "col": 3
@@ -1277,7 +1416,7 @@
     "relPath": "libs/fluxfig-1.0.0.jar",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/FluxFig/blob/main/src/main/java/frc/lib/fluxfig/FluxFig.java",
     "lines": 340,
-    "summary": "Standalone pure-Java 17 CSV config engine (parameters.csv, mechanisms.csv, cameras.csv) providing MechanismSpec.",
+    "summary": "Standalone pure-Java 17 CSV config engine (parameters.csv, mechanisms.csv, cameras.csv, apriltags.csv) providing MechanismSpec and FluxContracts.",
     "methods": [
       "getMechanismSpec(robot, name)",
       "getTable(tab, Record.class)",
@@ -1287,6 +1426,8 @@
     "testedBy": [
       "DesktopReplayVerificationTest",
       "DesktopWpilogTelemetryTest",
+      "M3VisionAndAutoTest",
+      "M4SafetyAndGuardsTest",
       "StudentExercisesTest",
       "Tier1ArchitectureHygieneTest",
       "Tier2DeterministicSolversTest",
@@ -1296,24 +1437,50 @@
     "col": 3
   },
   {
+    "id": "FieldFrame",
+    "name": "FieldFrame.java",
+    "pkg": "frc.lib.util",
+    "relPath": "src/main/java/frc/lib/util/FieldFrame.java",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/FieldFrame.java",
+    "lines": 421,
+    "summary": "Immutable coordinate-frame and arena-bounds contract encapsulating the active CoordinateSystem, FieldProfile, full-field dimensions, and bounded shop/carpet envelope so `Drive`, `Vision`, `SafeAutoBuilder`, `VirtualGeofence`, and commands can operate without mutating global static state.",
+    "methods": [
+      "FieldFrame fromFluxFig(FluxFig fig)",
+      "double halfFieldLengthMeters()",
+      "double halfFieldWidthMeters()",
+      "double shopLengthMeters()",
+      "double shopWidthMeters()",
+      "FieldProfile effectiveFieldProfile()",
+      "FieldFrame withCoordinateSystem(CoordinateSystem system)",
+      "FieldFrame withFieldProfile(FieldProfile profile)"
+    ],
+    "testedBy": [
+      "M3VisionAndAutoTest",
+      "Tier2DeterministicSolversTest",
+      "Tier3CtreSimHardwareTest"
+    ],
+    "col": 3
+  },
+  {
     "id": "FieldPositions",
     "name": "FieldPositions.java",
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/FieldPositions.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/FieldPositions.java",
-    "lines": 281,
-    "summary": "Abstracts WPILib 2026 Wall/Blue vs. WPILib 2027 Center/Red coordinate origins and Full-Field, Half-Field, and 5m x 3m Shop Micro-Arena bounds.",
+    "lines": 317,
+    "summary": "Abstracts WPILib 2026 Wall/Blue vs. WPILib 2027 Center/Red coordinate origins, Full-Field / Half-Field / Shop Micro-Arena bounds, and custom `apriltags.csv` AprilTagFieldLayout loading backed by an immutable FieldFrame.",
     "methods": [
+      "FieldFrame getActiveFrame()",
+      "void setActiveFrame(FieldFrame frame)",
       "CoordinateSystem getCoordinateSystem()",
       "void setCoordinateSystem(CoordinateSystem system)",
       "FieldProfile getFieldProfile()",
       "void setShopDimensions(double lengthMeters, double widthMeters)",
       "void setCustomArenaBounds(double minX, double maxX, double minY, double maxY)",
-      "void resetShopDimensions()",
-      "double getShopMinX()",
-      "double getShopMaxX()"
+      "void resetShopDimensions()"
     ],
     "testedBy": [
+      "M3VisionAndAutoTest",
       "StudentAutoSimExporter",
       "Tier2DeterministicSolversTest"
     ],
@@ -1325,7 +1492,7 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/LoggedTunableNumber.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/LoggedTunableNumber.java",
-    "lines": 114,
+    "lines": 115,
     "summary": "Live-editable dashboard tunable number (Team 6328 pattern) backed by AdvantageKit LoggedNetworkNumber. Automatically locks to its default value when `tuningMode == false` or when connected to FMS at competition.",
     "methods": [
       "LoggedTunableNumber(String dashboardKey, double defaultValue)",
@@ -1348,12 +1515,11 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/PiecewiseSensitivity.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/PiecewiseSensitivity.java",
-    "lines": 105,
+    "lines": 112,
     "summary": "Two-segment piecewise linear joystick sensitivity curve backed by LoggedTunableNumber with deadzone, fine low-speed control segment, high-speed segment, and sign preservation.",
     "methods": [
       "PiecewiseSensitivity(",
       "PiecewiseSensitivity(",
-      "void set(",
       "double getMaxScale()",
       "void setMaxScale(double maxScale)",
       "void pollTunables()",
@@ -1370,19 +1536,20 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/SafeAutoBuilder.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/SafeAutoBuilder.java",
-    "lines": 757,
-    "summary": "Pre-flight and runtime autonomous path safety validator, deterministic PathPlanner `.path` follower, and command decorator using pure AdvantageKit `Logger.recordOutput(\"Auto/...\", ...)` telemetry (zero SmartDashboard).",
+    "lines": 1059,
+    "summary": "Pre-flight and runtime autonomous path safety validator, native PathPlanner {@link AutoBuilder#followPath(PathPlannerPath)} wrapper (with deterministic fallback when AutoBuilder is unconfigured in headless unit tests), and loop-counted timeout decorator using pure AdvantageKit `Logger.recordOutput(\"Auto/...\", ...)` telemetry.",
     "methods": [
       "void clearLastDiagnostic()",
       "String getLastStatus()",
       "String getLastCancelReason()",
       "Limits DEFAULT = new Limits(4.8, 1.5, 0.50, 0.25, 0.25, 10.0, 0.5, 5)",
       "PreflightReport auditPath(",
-      "Command wrap(",
+      "PreflightReport auditPath(",
       "Command wrap(",
       "Command wrap("
     ],
     "testedBy": [
+      "M3VisionAndAutoTest",
       "StudentAutoRenderTest",
       "StudentAutoSimExporter",
       "Tier2DeterministicSolversTest"
@@ -1395,7 +1562,7 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/VirtualBatterySim.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/VirtualBatterySim.java",
-    "lines": 99,
+    "lines": 100,
     "summary": "Simulates loaded battery terminal voltage `V_bat = V_oc - I_total * R_int` and regresses online internal resistance `R_int = -dV / dI` for desktop simulation and Ghost Superstructure brownout testing on bare chassis (`CORAL` / `CHASSIS_3`).",
     "methods": [
       "VirtualBatterySim(double openCircuitVoltageV, double internalResistanceOhms)",
@@ -1408,8 +1575,8 @@
       "double estimatedRintMilliOhms()"
     ],
     "testedBy": [
-      "Tier2DeterministicSolversTest",
-      "Tier4ChaosMatchSimTest"
+      "M4SafetyAndGuardsTest",
+      "Tier2DeterministicSolversTest"
     ],
     "col": 3
   },
@@ -1419,15 +1586,16 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/PhoenixSignals.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/PhoenixSignals.java",
-    "lines": 109,
+    "lines": 142,
     "summary": "Centralized CAN signal registry \u2014 collects all StatusSignals across subsystems and refreshes them in a single `BaseStatusSignal.refreshAll()` call per bus, reducing CAN round-trips.",
     "methods": [
-      "int register(String busName, BaseStatusSignal... signals)",
-      "void refreshAll()",
-      "boolean isOK(int groupId)",
-      "int signalCount()",
-      "List<BaseStatusSignal> getRegisteredSignals()",
-      "void reset()"
+      "synchronized int register(String busName, BaseStatusSignal... signals)",
+      "synchronized boolean unregister(int groupId)",
+      "synchronized void refreshAll()",
+      "synchronized boolean isOK(int groupId)",
+      "synchronized int signalCount()",
+      "synchronized List<BaseStatusSignal> getRegisteredSignals()",
+      "synchronized void reset()"
     ],
     "testedBy": [
       "Tier3CtreSimHardwareTest"
@@ -1440,7 +1608,7 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/PhoenixUtil.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/PhoenixUtil.java",
-    "lines": 141,
+    "lines": 145,
     "summary": "Utility methods for CTRE Phoenix 6 hardware configuration with a bounded boot wall-clock budget so offline/faulted CAN buses never stall robotInit() across multiple devices.",
     "methods": [
       "void beginCanInitBudget()",
@@ -1464,19 +1632,20 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/LogFileManager.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/LogFileManager.java",
-    "lines": 631,
-    "summary": "OS-agnostic AdvantageKit & CTRE log storage manager (`/U/logs` -> operating directory `logs`), verifying that `/U` is a real mounted writable filesystem before writing, recursively cleaning old `.wpilog` / `.hoot` files and empty directories, and atomically writing `run-meta.json` and `/tmp/flux-robot-state`.",
+    "lines": 665,
+    "summary": "OS-agnostic AdvantageKit &amp; CTRE log storage manager (`/U/logs` -&gt; operating directory `logs`), verifying that `/U` is a real mounted writable filesystem before writing, recursively cleaning old `.wpilog` / `.hoot` files and empty directories, and atomically writing {@link FluxContracts#RUN_META_FILENAME} and {@link FluxContracts#ROBOT_STATE_HEARTBEAT_REMOTE_PATH}.",
     "methods": [
-      "long MAX_EXTERNAL_STORAGE_BYTES = 500L * 1024 * 1024; // 500 MB (/U/logs)",
-      "long MAX_INTERNAL_STORAGE_BYTES = 120L * 1024 * 1024; // 120 MB (internal)",
       "String getLogPath()",
+      "String sanitizeLogDirectoryForMetadata(String logDir, boolean isRealRobot)",
       "String resolveLogPath(",
       "boolean isMountedWritableDirectory(Path mountPoint, Path rootPath)",
       "boolean isMountedWritableDirectory(",
       "boolean probeDirectoryWritable(Path dir)",
-      "String getLogPath(File logDir, long maxBytes)"
+      "String getLogPath(File logDir, long maxBytes)",
+      "Path writeRunMetaJson("
     ],
     "testedBy": [
+      "M4SafetyAndGuardsTest",
       "Tier2DeterministicSolversTest"
     ],
     "col": 3
@@ -1487,7 +1656,7 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/LoggedTracer.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/LoggedTracer.java",
-    "lines": 22,
+    "lines": 25,
     "summary": "Lightweight per-section loop profiler that logs elapsed ms via AdvantageKit.",
     "methods": [
       "void reset()",
@@ -1502,7 +1671,7 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/BackTo2026Translator.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/BackTo2026Translator.java",
-    "lines": 642,
+    "lines": 657,
     "summary": "Deterministic source-to-source translator between WPILib 2027 SystemCore (`org.wpilib.*`, Phoenix 6 `26.70.x`, AdvantageKit `v27`, JDK 25) and WPILib 2026 roboRIO (`edu.wpi.first.*`, Phoenix 6 `26.1.x`, AdvantageKit `v26`, JDK 17) for the shared `frc.lib.*` core engine.",
     "methods": [
       "String translate2027To2026(String javaSource)",
@@ -1521,7 +1690,7 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/Nt4FluxFigTuningBackend.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/Nt4FluxFigTuningBackend.java",
-    "lines": 143,
+    "lines": 153,
     "summary": "WPILib NetworkTables 4 adapter for FluxFig.TuningBackend. Publishes numeric tunables as native DoubleTopic widgets (and non-numeric values as StringTopic) under `/FluxFig/Tuning/*` while suppressing formatting-only floating-point baseline diffs.",
     "methods": [
       "Nt4FluxFigTuningBackend()",
@@ -1537,13 +1706,13 @@
     "col": 3
   }
 ];
-    const EDGES = [["Blitz15MinCmd", "HardStopHomingCmd"], ["Blitz15MinCmd", "PitSystemCheckCmd"], ["Blitz15MinCmd", "ShopStressSuiteCmd"], ["Blitz15MinCmd", "ZeroPriorBootstrapCmd"], ["DriveCommands", "Drive"], ["DriveCommands", "FieldPositions"], ["DriveCommands", "PiecewiseSensitivity"], ["DriveCommands", "SwerveConfig"], ["DriveToPose", "Drive"], ["HardStopHomingCmd", "PositionMechanism"], ["PitSystemCheckCmd", "Drive"], ["PitSystemCheckCmd", "PositionMechanism"], ["PitSystemCheckCmd", "VelocityMechanism"], ["PreMatchCalibrator", "Drive"], ["PreMatchCalibrator", "Vision"], ["ShopStressSuiteCmd", "Drive"], ["ShopStressSuiteCmd", "FieldPositions"], ["ShopStressSuiteCmd", "VirtualGeofence"], ["ZeroPriorBootstrapCmd", "Drive"], ["ZeroPriorBootstrapCmd", "FieldPositions"], ["ZeroPriorBootstrapCmd", "VirtualGeofence"], ["ZeroPriorBootstrapCmd", "Vision"], ["ZeroPriorBootstrapCmd", "ZeroPriorBootstrapSolver"], ["Drive", "FaultSupervisor"], ["Drive", "FieldPositions"], ["Drive", "GyroIO"], ["Drive", "Module"], ["Drive", "ModuleIO"], ["Drive", "SafeAutoBuilder"], ["Drive", "SwerveConfig"], ["Drive", "VirtualGeofence"], ["GyroIOPigeon2", "GyroIO"], ["GyroIOPigeon2", "PhoenixOdometryThread"], ["GyroIOPigeon2", "PhoenixSignals"], ["GyroIOPigeon2", "PhoenixUtil"], ["GyroIOSim", "GyroIO"], ["GyroIOSim", "ModuleIOSim"], ["GyroIOSim", "SwerveConfig"], ["Module", "Drive"], ["Module", "ModuleIO"], ["ModuleIOSim", "ModuleIO"], ["ModuleIOSim", "SwerveConfig"], ["ModuleIOSim", "VirtualBatterySim"], ["ModuleIOTalonFX", "Drive"], ["ModuleIOTalonFX", "Module"], ["ModuleIOTalonFX", "ModuleIO"], ["ModuleIOTalonFX", "PhoenixOdometryThread"], ["ModuleIOTalonFX", "PhoenixSignals"], ["ModuleIOTalonFX", "PhoenixUtil"], ["ModuleIOTalonFX", "SwerveConfig"], ["PhoenixOdometryThread", "GyroIOPigeon2"], ["PhoenixOdometryThread", "ModuleIOTalonFX"], ["PhoenixOdometryThread", "PhoenixUtil"], ["SwerveConfig", "PhoenixOdometryThread"], ["VirtualGeofence", "FieldPositions"], ["MechanismIOSim", "MechanismIO"], ["MechanismIOSim", "Superstructure"], ["MechanismIOTalonFX", "MechanismIO"], ["MechanismIOTalonFX", "PhoenixSignals"], ["MechanismIOTalonFX", "PhoenixUtil"], ["PositionMechanism", "LoggedTunableNumber"], ["PositionMechanism", "MechanismIO"], ["VelocityMechanism", "FaultSupervisor"], ["VelocityMechanism", "LoggedTunableNumber"], ["VelocityMechanism", "MechanismIO"], ["BatteryIO", "BatteryIOBfgCan"], ["BatteryIO", "BatteryIOSim"], ["BatteryIO", "BatteryMonitor"], ["BatteryIOBfgCan", "BatteryIO"], ["BatteryIOBfgCan", "BatteryMonitor"], ["BatteryIOSim", "BatteryIO"], ["BatteryIOSim", "BatteryIOBfgCan"], ["BatteryIOSim", "VirtualBatterySim"], ["BatteryMonitor", "BatteryIO"], ["FieldPositions", "ZeroPriorBootstrapCmd"], ["PiecewiseSensitivity", "LoggedTunableNumber"], ["SafeAutoBuilder", "FieldPositions"], ["VirtualBatterySim", "Superstructure"], ["Vision", "FaultSupervisor"], ["Vision", "FieldPositions"], ["Vision", "VisionIO"], ["VisionIO", "ZeroPriorBootstrapSolver"], ["VisionIOLimelightSystemCore", "FieldPositions"], ["VisionIOLimelightSystemCore", "VisionIO"], ["VisionIOPhotonVision", "VisionIO"], ["VisionIOSim", "VisionIO"], ["VisionIOSim", "ZeroPriorBootstrapSolver"], ["Main", "Robot"], ["Robot", "LogFileManager"], ["Robot", "LoggedTracer"], ["Robot", "PhoenixSignals"], ["Robot", "PhoenixUtil"], ["Robot", "RobotContainer"], ["Robot", "RobotIdentity"], ["RobotContainer", "BatteryIO"], ["RobotContainer", "BatteryIOBfgCan"], ["RobotContainer", "BatteryIOSim"], ["RobotContainer", "BatteryMonitor"], ["RobotContainer", "Blitz15MinCmd"], ["RobotContainer", "Drive"], ["RobotContainer", "DriveCommands"], ["RobotContainer", "DriveToPose"], ["RobotContainer", "FaultSupervisor"], ["RobotContainer", "FieldPositions"], ["RobotContainer", "GyroIO"], ["RobotContainer", "GyroIOPigeon2"], ["RobotContainer", "GyroIOSim"], ["RobotContainer", "HardStopHomingCmd"], ["RobotContainer", "LoggedTunableNumber"], ["RobotContainer", "MechanismIO"], ["RobotContainer", "MechanismIOSim"], ["RobotContainer", "MechanismIOTalonFX"], ["RobotContainer", "ModuleIO"], ["RobotContainer", "ModuleIOSim"], ["RobotContainer", "ModuleIOTalonFX"], ["RobotContainer", "Nt4FluxFigTuningBackend"], ["RobotContainer", "PhoenixOdometryThread"], ["RobotContainer", "PhoenixUtil"], ["RobotContainer", "PiecewiseSensitivity"], ["RobotContainer", "PitSystemCheckCmd"], ["RobotContainer", "PositionMechanism"], ["RobotContainer", "PreMatchCalibrator"], ["RobotContainer", "Robot"], ["RobotContainer", "RobotIdentity"], ["RobotContainer", "ShopStressSuiteCmd"], ["RobotContainer", "ShotCalculator"], ["RobotContainer", "ShotCalibrationCmd"], ["RobotContainer", "StudentAutoRoutines"], ["RobotContainer", "Superstructure"], ["RobotContainer", "SwerveConfig"], ["RobotContainer", "VelocityMechanism"], ["RobotContainer", "VirtualBatterySim"], ["RobotContainer", "Vision"], ["RobotContainer", "VisionIO"], ["RobotContainer", "VisionIOLimelightSystemCore"], ["RobotContainer", "VisionIOPhotonVision"], ["RobotContainer", "VisionIOSim"], ["RobotContainer", "ZeroPriorBootstrapCmd"], ["Superstructure", "FaultSupervisor"], ["Superstructure", "LoggedTunableNumber"], ["Superstructure", "PositionMechanism"], ["Superstructure", "ShotCalculator"], ["Superstructure", "VelocityMechanism"], ["Superstructure", "VirtualBatterySim"], ["StudentAutoRoutines", "Drive"], ["StudentAutoRoutines", "DriveToPose"], ["StudentAutoRoutines", "FieldPositions"], ["StudentAutoRoutines", "RobotContainer"], ["StudentAutoRoutines", "SafeAutoBuilder"], ["StudentAutoRoutines", "ShotCalculator"], ["StudentAutoRoutines", "Superstructure"], ["ShotCalibrationCmd", "Drive"], ["ShotCalibrationCmd", "ShotCalculator"], ["ShotCalibrationCmd", "Superstructure"], ["StudentExercises", "Drive"], ["StudentExercises", "DriveToPose"], ["StudentExercises", "ShotCalculator"], ["StudentExercises", "StudentAutoRoutines"], ["StudentExercises", "Superstructure"], ["PitSystemCheckCmd", "FluxFig"], ["Drive", "FluxFig"], ["SwerveConfig", "FluxFig"], ["MechanismIOSim", "FluxFig"], ["MechanismIOTalonFX", "FluxFig"], ["PositionMechanism", "FluxFig"], ["VelocityMechanism", "FluxFig"], ["BatteryMonitor", "FluxFig"], ["Nt4FluxFigTuningBackend", "FluxFig"], ["Vision", "FluxFig"], ["VisionIO", "FluxFig"], ["VisionIOLimelightSystemCore", "FluxFig"], ["VisionIOPhotonVision", "FluxFig"], ["VisionIOSim", "FluxFig"], ["Robot", "FluxFig"], ["RobotContainer", "FluxFig"], ["ShotCalibrationCmd", "FluxFig"], ["StudentExercises", "FluxFig"], ["ShotCalculator", "FluxFig"]];
+    const EDGES = [["Blitz15MinCmd", "HardStopHomingCmd"], ["Blitz15MinCmd", "PitSystemCheckCmd"], ["Blitz15MinCmd", "ShopStressSuiteCmd"], ["Blitz15MinCmd", "ZeroPriorBootstrapCmd"], ["DriveCommands", "Drive"], ["DriveCommands", "PiecewiseSensitivity"], ["DriveCommands", "SwerveConfig"], ["DriveToPose", "Drive"], ["HardStopHomingCmd", "PositionMechanism"], ["PitSystemCheckCmd", "Drive"], ["PitSystemCheckCmd", "PositionMechanism"], ["PitSystemCheckCmd", "VelocityMechanism"], ["PreMatchCalibrator", "Drive"], ["PreMatchCalibrator", "Vision"], ["ShopStressSuiteCmd", "Drive"], ["ShopStressSuiteCmd", "FieldFrame"], ["ShopStressSuiteCmd", "FieldPositions"], ["ShopStressSuiteCmd", "VirtualGeofence"], ["ZeroPriorBootstrapCmd", "Drive"], ["ZeroPriorBootstrapCmd", "FieldPositions"], ["ZeroPriorBootstrapCmd", "Vision"], ["ZeroPriorBootstrapCmd", "VisionIO"], ["ZeroPriorBootstrapCmd", "ZeroPriorBootstrapSolver"], ["CarpetSlipSim", "SwerveConfig"], ["Drive", "CarpetSlipSim"], ["Drive", "FaultSupervisor"], ["Drive", "FieldFrame"], ["Drive", "FieldPositions"], ["Drive", "GyroIO"], ["Drive", "Module"], ["Drive", "ModuleIO"], ["Drive", "SafeAutoBuilder"], ["Drive", "SwerveConfig"], ["Drive", "VirtualGeofence"], ["GyroIOPigeon2", "GyroIO"], ["GyroIOPigeon2", "PhoenixOdometryThread"], ["GyroIOPigeon2", "PhoenixSignals"], ["GyroIOPigeon2", "PhoenixUtil"], ["GyroIOSim", "GyroIO"], ["GyroIOSim", "ModuleIOSim"], ["GyroIOSim", "SwerveConfig"], ["Module", "ModuleIO"], ["ModuleIOSim", "ModuleIO"], ["ModuleIOSim", "SwerveConfig"], ["ModuleIOTalonFX", "ModuleIO"], ["ModuleIOTalonFX", "PhoenixOdometryThread"], ["ModuleIOTalonFX", "PhoenixSignals"], ["ModuleIOTalonFX", "PhoenixUtil"], ["ModuleIOTalonFX", "SwerveConfig"], ["PhoenixOdometryThread", "PhoenixUtil"], ["SwerveConfig", "PhoenixOdometryThread"], ["VirtualGeofence", "FieldFrame"], ["VirtualGeofence", "FieldPositions"], ["MechanismIOSim", "MechanismIO"], ["MechanismIOSim", "ModuleIOSim"], ["MechanismIOTalonFX", "MechanismIO"], ["MechanismIOTalonFX", "PhoenixSignals"], ["MechanismIOTalonFX", "PhoenixUtil"], ["PositionMechanism", "LoggedTunableNumber"], ["PositionMechanism", "MechanismIO"], ["VelocityMechanism", "LoggedTunableNumber"], ["VelocityMechanism", "MechanismIO"], ["BatteryIOBfgCan", "BatteryIO"], ["BatteryIOSim", "BatteryIO"], ["BatteryIOSim", "VirtualBatterySim"], ["BatteryMonitor", "BatteryIO"], ["FieldFrame", "FieldPositions"], ["FieldPositions", "FieldFrame"], ["PiecewiseSensitivity", "LoggedTunableNumber"], ["SafeAutoBuilder", "FieldFrame"], ["SafeAutoBuilder", "FieldPositions"], ["Vision", "FaultSupervisor"], ["Vision", "FieldFrame"], ["Vision", "FieldPositions"], ["Vision", "VisionIO"], ["VisionIOLimelightSystemCore", "FieldFrame"], ["VisionIOLimelightSystemCore", "FieldPositions"], ["VisionIOLimelightSystemCore", "VisionIO"], ["VisionIOPhotonVision", "VisionIO"], ["VisionIOSim", "VisionIO"], ["VisionIOSim", "VisionIOPhotonVision"], ["AutoChooserCoordinator", "Drive"], ["AutoChooserCoordinator", "DriveCommands"], ["AutoChooserCoordinator", "DriveToPose"], ["AutoChooserCoordinator", "FieldPositions"], ["AutoChooserCoordinator", "PitSystemCheckCmd"], ["AutoChooserCoordinator", "RobotContainer"], ["AutoChooserCoordinator", "RobotIoFactory"], ["AutoChooserCoordinator", "ShotCalculator"], ["AutoChooserCoordinator", "StudentAutoRoutines"], ["AutoChooserCoordinator", "Superstructure"], ["CanBusMonitor", "Robot"], ["ConfigChangeWatchdog", "RobotIdentity"], ["LiveTuningController", "Drive"], ["LiveTuningController", "LoggedTunableNumber"], ["LiveTuningController", "Nt4FluxFigTuningBackend"], ["LiveTuningController", "PiecewiseSensitivity"], ["LiveTuningController", "Robot"], ["LiveTuningController", "RobotContainer"], ["LiveTuningController", "RobotIdentity"], ["Main", "Robot"], ["OperatorBindings", "Drive"], ["OperatorBindings", "DriveCommands"], ["OperatorBindings", "DriveToPose"], ["OperatorBindings", "FieldPositions"], ["OperatorBindings", "HardStopHomingCmd"], ["OperatorBindings", "PiecewiseSensitivity"], ["OperatorBindings", "PitSystemCheckCmd"], ["OperatorBindings", "PositionMechanism"], ["OperatorBindings", "RobotContainer"], ["OperatorBindings", "RobotIoFactory"], ["OperatorBindings", "ShotCalculator"], ["OperatorBindings", "ShotCalibrationCmd"], ["OperatorBindings", "Superstructure"], ["PowerProtectionLoop", "BatteryMonitor"], ["PowerProtectionLoop", "Drive"], ["PowerProtectionLoop", "FaultSupervisor"], ["PowerProtectionLoop", "Robot"], ["PowerProtectionLoop", "Superstructure"], ["PowerProtectionLoop", "VirtualBatterySim"], ["Robot", "ConfigChangeWatchdog"], ["Robot", "LogFileManager"], ["Robot", "LoggedTracer"], ["Robot", "PhoenixSignals"], ["Robot", "PhoenixUtil"], ["Robot", "RobotContainer"], ["Robot", "RobotIdentity"], ["RobotContainer", "AutoChooserCoordinator"], ["RobotContainer", "BatteryIO"], ["RobotContainer", "BatteryMonitor"], ["RobotContainer", "CanBusMonitor"], ["RobotContainer", "ConfigChangeWatchdog"], ["RobotContainer", "Drive"], ["RobotContainer", "FaultSupervisor"], ["RobotContainer", "FieldPositions"], ["RobotContainer", "LiveTuningController"], ["RobotContainer", "OperatorBindings"], ["RobotContainer", "PiecewiseSensitivity"], ["RobotContainer", "PitSystemCheckCmd"], ["RobotContainer", "PositionMechanism"], ["RobotContainer", "PowerProtectionLoop"], ["RobotContainer", "PreMatchCalibrator"], ["RobotContainer", "Robot"], ["RobotContainer", "RobotIdentity"], ["RobotContainer", "RobotIoFactory"], ["RobotContainer", "ShotCalculator"], ["RobotContainer", "ShotCalibrationCmd"], ["RobotContainer", "Superstructure"], ["RobotContainer", "VelocityMechanism"], ["RobotContainer", "VirtualBatterySim"], ["RobotContainer", "Vision"], ["RobotIoFactory", "BatteryIO"], ["RobotIoFactory", "BatteryIOBfgCan"], ["RobotIoFactory", "BatteryIOSim"], ["RobotIoFactory", "BatteryMonitor"], ["RobotIoFactory", "CanBusMonitor"], ["RobotIoFactory", "CarpetSlipSim"], ["RobotIoFactory", "ConfigChangeWatchdog"], ["RobotIoFactory", "Drive"], ["RobotIoFactory", "FaultSupervisor"], ["RobotIoFactory", "FieldFrame"], ["RobotIoFactory", "FieldPositions"], ["RobotIoFactory", "GyroIO"], ["RobotIoFactory", "GyroIOPigeon2"], ["RobotIoFactory", "GyroIOSim"], ["RobotIoFactory", "MechanismIO"], ["RobotIoFactory", "MechanismIOSim"], ["RobotIoFactory", "MechanismIOTalonFX"], ["RobotIoFactory", "ModuleIO"], ["RobotIoFactory", "ModuleIOSim"], ["RobotIoFactory", "ModuleIOTalonFX"], ["RobotIoFactory", "PhoenixOdometryThread"], ["RobotIoFactory", "PhoenixUtil"], ["RobotIoFactory", "PiecewiseSensitivity"], ["RobotIoFactory", "PositionMechanism"], ["RobotIoFactory", "PreMatchCalibrator"], ["RobotIoFactory", "Robot"], ["RobotIoFactory", "RobotIdentity"], ["RobotIoFactory", "ShotCalculator"], ["RobotIoFactory", "Superstructure"], ["RobotIoFactory", "SwerveConfig"], ["RobotIoFactory", "VelocityMechanism"], ["RobotIoFactory", "VirtualBatterySim"], ["RobotIoFactory", "Vision"], ["RobotIoFactory", "VisionIO"], ["RobotIoFactory", "VisionIOLimelightSystemCore"], ["RobotIoFactory", "VisionIOPhotonVision"], ["RobotIoFactory", "VisionIOSim"], ["Superstructure", "FaultSupervisor"], ["Superstructure", "LoggedTunableNumber"], ["Superstructure", "PositionMechanism"], ["Superstructure", "ShotCalculator"], ["Superstructure", "VelocityMechanism"], ["StudentAutoRoutines", "Drive"], ["StudentAutoRoutines", "DriveToPose"], ["StudentAutoRoutines", "FieldFrame"], ["StudentAutoRoutines", "FieldPositions"], ["StudentAutoRoutines", "RobotContainer"], ["StudentAutoRoutines", "SafeAutoBuilder"], ["StudentAutoRoutines", "ShotCalculator"], ["StudentAutoRoutines", "Superstructure"], ["ShotCalibrationCmd", "Drive"], ["ShotCalibrationCmd", "FieldPositions"], ["ShotCalibrationCmd", "RobotContainer"], ["ShotCalibrationCmd", "ShotCalculator"], ["ShotCalibrationCmd", "Superstructure"], ["StudentExercises", "Drive"], ["StudentExercises", "DriveToPose"], ["StudentExercises", "ShotCalculator"], ["StudentExercises", "StudentAutoRoutines"], ["StudentExercises", "Superstructure"], ["ShotCalculator", "Superstructure"], ["PitSystemCheckCmd", "FluxFig"], ["SwerveConfig", "FluxFig"], ["MechanismIOSim", "FluxFig"], ["MechanismIOTalonFX", "FluxFig"], ["PositionMechanism", "FluxFig"], ["VelocityMechanism", "FluxFig"], ["BatteryMonitor", "FluxFig"], ["FaultSupervisor", "FluxFig"], ["FieldFrame", "FluxFig"], ["FieldPositions", "FluxFig"], ["Nt4FluxFigTuningBackend", "FluxFig"], ["Vision", "FluxFig"], ["VisionIO", "FluxFig"], ["VisionIOLimelightSystemCore", "FluxFig"], ["VisionIOPhotonVision", "FluxFig"], ["VisionIOSim", "FluxFig"], ["ConfigChangeWatchdog", "FluxFig"], ["LiveTuningController", "FluxFig"], ["Robot", "FluxFig"], ["RobotContainer", "FluxFig"], ["RobotIoFactory", "FluxFig"], ["StudentExercises", "FluxFig"], ["ShotCalculator", "FluxFig"]];
     const TESTS = [
   {
     "id": "DesktopReplayVerificationTest",
     "name": "DesktopReplayVerificationTest.java",
     "relPath": "src/test/java/frc/simharness/DesktopReplayVerificationTest.java",
-    "lines": 220,
+    "lines": 252,
     "summary": "Isolated-JVM end-to-end verification of {@link Robot.Mode#REPLAY} (`./gradlew verifyReplay`): spawns a child JVM running {@link Robot#startCompetition()} with `WPILOGReader` + `setUseTiming(false)` (isolating AdvantageKit's EOF `System.exit(0)` from JUnit), then parses the flushed `replayed_sim.wpilog` and verifies timestamp-aligned `Drive/Pose` reproduces the original recorded run within `< 1 cm`.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/DesktopReplayVerificationTest.java"
   },
@@ -1551,23 +1720,39 @@
     "id": "DesktopWpilogTelemetryTest",
     "name": "DesktopWpilogTelemetryTest.java",
     "relPath": "src/test/java/frc/simharness/DesktopWpilogTelemetryTest.java",
-    "lines": 429,
+    "lines": 456,
     "summary": "Dedicated isolated-JVM verification for M1.3 (`./gradlew verifyWpilog`): executes a real 30-second {@link Robot#startCompetition()} desktop simulation, shuts down cleanly so AdvantageKit flushes `WPILOGWriter`, and parses the resulting binary `.wpilog` to prove non-empty `OdometryTimestamps`, `ConfigSHA256`, `PowerDistribution`, and motor voltage/velocity/position channels with zero `.hoot` files.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/DesktopWpilogTelemetryTest.java"
+  },
+  {
+    "id": "M3VisionAndAutoTest",
+    "name": "M3VisionAndAutoTest.java",
+    "relPath": "src/test/java/frc/simharness/M3VisionAndAutoTest.java",
+    "lines": 510,
+    "summary": "Focused M3.1 / M3.4 / LC-14 verification suite covering 6-DOF AprilTag telemetry, custom `apriltags.csv` layouts, PhotonVision VisionIOSim optical pipeline with motion-blur dropout &amp; pitch perturbations, CarpetSlipSim weight transfer &amp; slip clamping, native PathPlanner `AutoBuilder` wall inset &amp; Blue/Red rotational mirroring, custom multi-waypoint autonomous execution, and radial `stopWithX()` headings.",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/M3VisionAndAutoTest.java"
+  },
+  {
+    "id": "M4SafetyAndGuardsTest",
+    "name": "M4SafetyAndGuardsTest.java",
+    "relPath": "src/test/java/frc/simharness/M4SafetyAndGuardsTest.java",
+    "lines": 812,
+    "summary": "Focused M4.2 / QT-03 / QT-04 / QT-12 / QT-15 / Phase B behavioral guard verification suite covering dual-Kraken MechanismIOSim + VirtualBatterySim coupling, pinned `CHASSIS_3` CANcoder offsets, vision Z gate, `Superstructure` hood &amp; jam guards, injectable-clock 1970 RTC log pruning, `PitSystemCheckCmd` penultimate-loop &amp; interrupt safety, Xbox button triggers, `ShotCalibrationCmd` locale safety, empty `range_table.csv` guards, `RobotIdentity.detectResult()` typo diagnostics, and RFC-8259 PrecisionReporter JSON output.",
+    "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/M4SafetyAndGuardsTest.java"
   },
   {
     "id": "PrecisionReporter",
     "name": "PrecisionReporter.java",
     "relPath": "src/test/java/frc/simharness/PrecisionReporter.java",
-    "lines": 249,
-    "summary": "Quantitative precision collector for Tiers 1-5. Writes build/precision-scorecard.json, build/precision-scorecard.txt, and build/precision-scorecard.html for Cloud Build and GitHub Commit Status reporting.",
+    "lines": 345,
+    "summary": "Quantitative precision collector for Tiers 1-5. Writes `build/precision-scorecard.json` (strict RFC-8259 JSON with `null` for non-finite values and proper string escaping), `build/precision-scorecard.txt`, and HTML-escaped `build/precision-scorecard.html`.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/PrecisionReporter.java"
   },
   {
     "id": "StudentAutoRenderTest",
     "name": "StudentAutoRenderTest.java",
     "relPath": "src/test/java/frc/simharness/StudentAutoRenderTest.java",
-    "lines": 134,
+    "lines": 159,
     "summary": "Dedicated simulation entry point for `./gradlew renderAuto [-Pauto=\"<name>\"]`.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/StudentAutoRenderTest.java"
   },
@@ -1575,7 +1760,7 @@
     "id": "StudentAutoSimExporter",
     "name": "StudentAutoSimExporter.java",
     "relPath": "src/test/java/frc/simharness/StudentAutoSimExporter.java",
-    "lines": 343,
+    "lines": 354,
     "summary": "JUnit test-scope autonomous simulation harness that steps RobotContainer through a 15.0-second (750-loop at 20 ms) 2026 REBUILT field autonomous routine and exports `student-auto-frames.json` for the standalone `FluxProcessor` video renderer (`java -jar flux-processor.jar --render-auto`).",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/StudentAutoSimExporter.java"
   },
@@ -1583,7 +1768,7 @@
     "id": "StudentExercisesTest",
     "name": "StudentExercisesTest.java",
     "relPath": "src/test/java/frc/simharness/StudentExercisesTest.java",
-    "lines": 163,
+    "lines": 165,
     "summary": "Automated Grader for the 4-Level Student Exercise Kit (StudentExercises) in `Flux-RoboRIO-2027`.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/StudentExercisesTest.java"
   },
@@ -1591,7 +1776,7 @@
     "id": "Tier1ArchitectureHygieneTest",
     "name": "Tier1ArchitectureHygieneTest.java",
     "relPath": "src/test/java/frc/simharness/Tier1ArchitectureHygieneTest.java",
-    "lines": 924,
+    "lines": 1106,
     "summary": "Tier 1 Verification Gate: Zero SmartDashboard/Preferences, Zero Per-Loop ControlRequest Allocations, strict frc.lib vs. frc.robot separation for BackTo2026, and STUDENTS.md / STUDENT-CHANGELOG.md synchronization.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier1ArchitectureHygieneTest.java"
   },
@@ -1599,7 +1784,7 @@
     "id": "Tier2DeterministicSolversTest",
     "name": "Tier2DeterministicSolversTest.java",
     "relPath": "src/test/java/frc/simharness/Tier2DeterministicSolversTest.java",
-    "lines": 6539,
+    "lines": 7601,
     "summary": "Tier 2 Verification Gate: Deterministic math, FluxFig 1-cell SystemCore/roboRIO fallback, FieldPositions bijection & profiles, 10,000-vector VirtualGeofence braking, AX=XB camera solver, 2026 FUEL Superstructure state machine & shot interlocks, Task 1.4 utilities (LoggedTunableNumber, PiecewiseSensitivity, VirtualBatterySim, SafeAutoBuilder, ShotCalculator), and Task 2.1 subsystems (250 Hz Drive + ModuleIOSim, full-queue Vision + VisionIOSim, MechanismIOSim, and Ghost Superstructure hybrid mode on CORAL/CHASSIS_3).",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier2DeterministicSolversTest.java"
   },
@@ -1607,7 +1792,7 @@
     "id": "Tier3CtreSimHardwareTest",
     "name": "Tier3CtreSimHardwareTest.java",
     "relPath": "src/test/java/frc/simharness/Tier3CtreSimHardwareTest.java",
-    "lines": 885,
+    "lines": 1337,
     "summary": "Tier 3 Verification Gate: Real CTRE Phoenix 6 C++ Hardware Simulation (libCTRE_SimProTalonFX.so) + WPILib DCMotorSim exercising MechanismIOTalonFX directly.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier3CtreSimHardwareTest.java"
   },
@@ -1615,7 +1800,7 @@
     "id": "Tier4ChaosMatchSimTest",
     "name": "Tier4ChaosMatchSimTest.java",
     "relPath": "src/test/java/frc/simharness/Tier4ChaosMatchSimTest.java",
-    "lines": 220,
+    "lines": 224,
     "summary": "Tier 4 Verification Gate: Loop-Counted 150-Second Full Match Simulation stepping real `ModuleIOSim`, `GyroIOSim`, `MechanismIOSim`, `VisionIOSim`, and `VirtualBatterySim` draws (zero `SimHooks.stepTiming` global HAL clock mutation) with 5-Scenario FaultSupervisor Chaos Fault Injection and Binary `.wpilog` Recording.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier4ChaosMatchSimTest.java"
   },
@@ -1623,7 +1808,7 @@
     "id": "Tier5NytrReplayGateTest",
     "name": "Tier5NytrReplayGateTest.java",
     "relPath": "src/test/java/frc/simharness/Tier5NytrReplayGateTest.java",
-    "lines": 314,
+    "lines": 325,
     "summary": "Tier 5 Verification Gate: Deterministic AdvantageKit WPILOGReader `Mode.REPLAY` Verification against a real recorded `Flux-RoboRIO-2027` `.wpilog` (or real CT `CHASSIS_3` log via `-Dflux.replayFixture=<path>`).",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier5NytrReplayGateTest.java"
   }
@@ -1631,6 +1816,15 @@
     let selectedId = "RobotContainer";
     let showAllEdges = false;
     let activeFilter = "ALL";
+
+    function escHtml(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
 
     function selectNode(id) {
       selectedId = id;
@@ -1696,7 +1890,7 @@
         "4. CONFIG, CAN & LOG UTILS"
       ];
       headers.forEach((h, i) => {
-        out += `<text x="${colX[i] + 4}" y="22" fill="#2B7BFF" font-family="'Space Grotesk', sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.05em">${h}</text>`;
+        out += `<text x="${colX[i] + 4}" y="22" fill="#2B7BFF" font-family="'Space Grotesk', sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.05em">${escHtml(h)}</text>`;
       });
 
       EDGES.forEach(([u, v], idx) => {
@@ -1732,10 +1926,10 @@
           stroke = sel ? "#FFFFFF" : "#2B7BFF";
           subColor = "#DEDEDE";
         }
-        out += `<g class="node-box" transform="translate(${p.x}, ${p.y})" opacity="${conn ? 1.0 : 0.28}" onclick="selectNode('${n.id}')">
+        out += `<g class="node-box" transform="translate(${p.x}, ${p.y})" opacity="${conn ? 1.0 : 0.28}" onclick="selectNode('${escHtml(n.id)}')">
           <rect width="${boxW}" height="${boxH}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="${sel ? 2.8 : 1.4}"/>
-          <text x="12" y="20" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">${n.id}</text>
-          <text x="12" y="38" fill="${subColor}" font-family="'Space Grotesk', sans-serif" font-size="11">${n.pkg} · ${n.lines}L</text>
+          <text x="12" y="20" fill="#FFFFFF" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12.5" font-weight="700">${escHtml(n.id)}</text>
+          <text x="12" y="38" fill="${subColor}" font-family="'Space Grotesk', sans-serif" font-size="11">${escHtml(n.pkg)} · ${n.lines}L</text>
         </g>`;
       });
 
@@ -1748,36 +1942,36 @@
         ? `<span class="badge" style="background:var(--green);color:#FFFFFF;">Shared JAR</span>`
         : n.pkg.startsWith("frc.robot")
           ? `<span class="badge" style="background:var(--royal);color:#FFFFFF;">Separate per Repo (2026 FUEL/CORAL)</span>`
-          : `<span class="badge" style="background:var(--black);color:#FFFFFF;">Synced 1:1 via backTo2026</span>`;
+          : `<span class="badge" style="background:var(--black);color:#FFFFFF;">Core Engine (M5.3 Forward-Port)</span>`;
 
       const testChips = (n.testedBy || []).map(tid => {
         const tObj = TESTS.find(t => t.id === tid);
         const url = tObj ? tObj.ghUrl : "#";
-        return `<a class="chip chip-test" href="${url}" target="_blank" rel="noopener" title="Open test on GitHub">${tid} ↗</a>`;
+        return `<a class="chip chip-test" href="${escHtml(url)}" target="_blank" rel="noopener noreferrer" title="Open test on GitHub">${escHtml(tid)} ↗</a>`;
       }).join("");
 
       document.getElementById("inspector").innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <h2 style="margin:0;font-size:19px;font-family:ui-monospace,monospace;color:var(--black);">${n.id}</h2>
+          <h2 style="margin:0;font-size:19px;font-family:ui-monospace,monospace;color:var(--black);">${escHtml(n.id)}</h2>
           ${scopeTag}
         </div>
         <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span style="font-size:12px;color:var(--muted);font-family:ui-monospace,monospace;">${n.relPath} (${n.lines}L)</span>
-          <a class="btn" style="padding:4px 10px;font-size:11.5px;background:var(--royal);color:#FFFFFF;border-color:var(--royal);" href="${n.ghUrl}" target="_blank" rel="noopener">View Source on GitHub ↗</a>
+          <span style="font-size:12px;color:var(--muted);font-family:ui-monospace,monospace;">${escHtml(n.relPath)} (${n.lines}L)</span>
+          <a class="btn" style="padding:4px 10px;font-size:11.5px;background:var(--royal);color:#FFFFFF;border-color:var(--royal);" href="${escHtml(n.ghUrl)}" target="_blank" rel="noopener noreferrer">View Source on GitHub ↗</a>
         </div>
-        <p style="margin:12px 0;padding:12px;background:var(--bg);border-left:4px solid var(--flux-blue);border-radius:6px;font-size:13px;line-height:1.55;color:var(--black);">${n.summary}</p>
+        <p style="margin:12px 0;padding:12px;background:var(--bg);border-left:4px solid var(--flux-blue);border-radius:6px;font-size:13px;line-height:1.55;color:var(--black);">${escHtml(n.summary)}</p>
         <div style="font-size:11.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;">Public Constructors &amp; Methods</div>
         <ul style="margin:6px 0 14px 0;padding-left:18px;font-family:ui-monospace,monospace;font-size:12px;color:var(--royal);line-height:1.65;font-weight:600;">
-          ${n.methods.length ? n.methods.map(m => `<li>${m}</li>`).join('') : '<li>(Entry / Data Class)</li>'}
+          ${n.methods.length ? n.methods.map(m => `<li>${escHtml(m)}</li>`).join('') : '<li>(Entry / Data Class)</li>'}
         </ul>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;border-top:1px solid var(--light-silver);padding-top:12px;font-size:12px;">
           <div>
             <div style="color:var(--muted);font-weight:700;margin-bottom:4px;">Uses / Calls &rarr; (${dependsOn.length})</div>
-            ${dependsOn.length ? dependsOn.map(id => `<span class="chip" onclick="selectNode('${id}')">${id}</span>`).join('') : '<span style="color:var(--muted)">Zero internal deps</span>'}
+            ${dependsOn.length ? dependsOn.map(id => `<span class="chip" onclick="selectNode('${escHtml(id)}')">${escHtml(id)}</span>`).join('') : '<span style="color:var(--muted)">Zero internal deps</span>'}
           </div>
           <div>
             <div style="color:var(--muted);font-weight:700;margin-bottom:4px;">&larr; Called / Used By (${usedBy.length})</div>
-            ${usedBy.length ? usedBy.map(id => `<span class="chip" onclick="selectNode('${id}')">${id}</span>`).join('') : '<span style="color:var(--muted)">JVM Entry Point</span>'}
+            ${usedBy.length ? usedBy.map(id => `<span class="chip" onclick="selectNode('${escHtml(id)}')">${escHtml(id)}</span>`).join('') : '<span style="color:var(--muted)">JVM Entry Point</span>'}
           </div>
         </div>
         <div style="border-top:1px solid var(--light-silver);margin-top:12px;padding-top:10px;font-size:12px;">
@@ -1794,13 +1988,13 @@
       if (activeFilter === "TESTS") {
         const rows = TESTS.filter(t => !q || t.id.toLowerCase().includes(q) || t.summary.toLowerCase().includes(q));
         tbody.innerHTML = rows.map(t => `
-          <tr class="row-item" onclick="window.open('${t.ghUrl}', '_blank')">
+          <tr class="row-item" onclick="window.open('${escHtml(t.ghUrl)}', '_blank', 'noopener,noreferrer')">
             <td style="font-family:ui-monospace,monospace;font-weight:700;">
-              <a href="${t.ghUrl}" target="_blank" rel="noopener">${t.name} ↗</a>
+              <a href="${escHtml(t.ghUrl)}" target="_blank" rel="noopener noreferrer">${escHtml(t.name)} ↗</a>
             </td>
             <td><span class="badge" style="background:var(--royal);color:#FFFFFF;">frc.simharness (Test)</span></td>
             <td style="font-family:ui-monospace,monospace;font-weight:600;">${t.lines}L</td>
-            <td>${t.summary}</td>
+            <td>${escHtml(t.summary)}</td>
             <td style="color:var(--muted);font-size:12px;">Click row to open JUnit 5 test source on GitHub</td>
           </tr>
         `).join("");
@@ -1826,30 +2020,30 @@
           ? `<span class="badge" style="background:var(--green);color:#FFFFFF;">JAR</span>`
           : n.pkg.startsWith("frc.robot")
             ? `<span class="badge" style="background:var(--royal);color:#FFFFFF;">2026 FUEL/CORAL</span>`
-            : `<span class="badge" style="background:var(--black);color:#FFFFFF;">backTo2026</span>`;
+            : `<span class="badge" style="background:var(--black);color:#FFFFFF;">Core Lib</span>`;
         return `
-          <tr class="row-item ${n.id === selectedId ? 'selected' : ''}" onclick="selectNode('${n.id}')">
+          <tr class="row-item ${n.id === selectedId ? 'selected' : ''}" onclick="selectNode('${escHtml(n.id)}')">
             <td style="font-family:ui-monospace,monospace;font-weight:700;">
-              <div>${n.id}</div>
+              <div>${escHtml(n.id)}</div>
               <div style="margin-top:4px;font-size:11.5px;font-weight:600;">
-                <a href="${n.ghUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">GitHub Source ↗</a>
+                <a href="${escHtml(n.ghUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">GitHub Source ↗</a>
               </div>
             </td>
             <td>
-              <div style="font-family:ui-monospace,monospace;font-size:12px;color:var(--muted);margin-bottom:4px;">${n.pkg}</div>
+              <div style="font-family:ui-monospace,monospace;font-size:12px;color:var(--muted);margin-bottom:4px;">${escHtml(n.pkg)}</div>
               ${scopeBadge}
             </td>
             <td style="font-family:ui-monospace,monospace;font-weight:600;">${n.lines}L</td>
             <td>
-              <div style="margin-bottom:6px;line-height:1.45;">${n.summary}</div>
+              <div style="margin-bottom:6px;line-height:1.45;">${escHtml(n.summary)}</div>
               <div style="font-family:ui-monospace,monospace;font-size:11.5px;color:var(--royal);font-weight:600;">
-                ${n.methods.slice(0, 4).join(" · ")}
+                ${n.methods.slice(0, 4).map(escHtml).join(" · ")}
               </div>
             </td>
             <td style="font-size:12px;">
-              <div><b style="color:var(--muted);">Uses &rarr;:</b> ${dependsOn.length ? dependsOn.join(", ") : "—"}</div>
-              <div style="margin-top:3px;"><b style="color:var(--muted);">&larr; Used by:</b> ${usedBy.length ? usedBy.join(", ") : "—"}</div>
-              <div style="margin-top:3px;color:var(--royal);font-weight:600;"><b style="color:var(--muted);">Tests:</b> ${(n.testedBy || []).join(", ") || "Tier1Hygiene"}</div>
+              <div><b style="color:var(--muted);">Uses &rarr;:</b> ${dependsOn.length ? dependsOn.map(escHtml).join(", ") : "—"}</div>
+              <div style="margin-top:3px;"><b style="color:var(--muted);">&larr; Used by:</b> ${usedBy.length ? usedBy.map(escHtml).join(", ") : "—"}</div>
+              <div style="margin-top:3px;color:var(--royal);font-weight:600;"><b style="color:var(--muted);">Tests:</b> ${(n.testedBy || []).length ? n.testedBy.map(escHtml).join(", ") : "Tier1Hygiene"}</div>
             </td>
           </tr>
         `;

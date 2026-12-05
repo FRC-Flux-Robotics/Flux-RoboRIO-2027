@@ -13,11 +13,17 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Quantitative precision collector for Tiers 1-5. Writes build/precision-scorecard.json,
- * build/precision-scorecard.txt, and build/precision-scorecard.html for Cloud Build and GitHub
- * Commit Status reporting.
+ * Quantitative precision collector for Tiers 1-5. Writes {@code build/precision-scorecard.json}
+ * (strict RFC-8259 JSON with {@code null} for non-finite values and proper string escaping), {@code
+ * build/precision-scorecard.txt}, and HTML-escaped {@code build/precision-scorecard.html}.
  */
 public final class PrecisionReporter {
+  public enum GateMode {
+    LOWER_IS_BETTER,
+    HIGHER_IS_BETTER,
+    EXACT_TARGET
+  }
+
   public record Entry(
       int tier,
       String id,
@@ -27,6 +33,7 @@ public final class PrecisionReporter {
       double maxTolerance,
       String unit,
       boolean lowerIsBetter,
+      GateMode gateMode,
       boolean passed,
       double precisionPct,
       String grade) {}
@@ -48,15 +55,27 @@ public final class PrecisionReporter {
       double targetBest,
       double maxTolerance,
       String unit) {
-    boolean passed = measured <= maxTolerance + 1e-9;
+    boolean finite = Double.isFinite(measured) && Double.isFinite(maxTolerance);
+    boolean passed = finite && measured <= maxTolerance + 1e-9;
     double span = Math.max(1e-9, maxTolerance - targetBest);
-    double rawPct = 100.0 * (1.0 - Math.max(0.0, measured - targetBest) / span);
+    double rawPct = finite ? 100.0 * (1.0 - Math.max(0.0, measured - targetBest) / span) : 0.0;
     double pct = passed ? Math.max(70.0, Math.min(100.0, rawPct)) : Math.max(0.0, rawPct);
     String grade = computeGrade(passed, pct);
     ENTRIES.put(
         id,
         new Entry(
-            tier, id, label, measured, targetBest, maxTolerance, unit, true, passed, pct, grade));
+            tier,
+            id,
+            label,
+            measured,
+            targetBest,
+            maxTolerance,
+            unit,
+            true,
+            GateMode.LOWER_IS_BETTER,
+            passed,
+            pct,
+            grade));
   }
 
   public static void recordExactTarget(
@@ -67,12 +86,10 @@ public final class PrecisionReporter {
       double targetValue,
       double maxAbsError,
       String unit) {
-    double err = Math.abs(measured - targetValue);
-    boolean passed = err <= maxAbsError + 1e-9;
-    double pct =
-        passed
-            ? Math.max(80.0, 100.0 * (1.0 - err / Math.max(1e-9, maxAbsError)))
-            : 0.0;
+    boolean finite = Double.isFinite(measured) && Double.isFinite(targetValue);
+    double err = finite ? Math.abs(measured - targetValue) : Double.POSITIVE_INFINITY;
+    boolean passed = finite && err <= maxAbsError + 1e-9;
+    double pct = passed ? Math.max(80.0, 100.0 * (1.0 - err / Math.max(1e-9, maxAbsError))) : 0.0;
     String grade = computeGrade(passed, pct);
     ENTRIES.put(
         id,
@@ -85,6 +102,7 @@ public final class PrecisionReporter {
             maxAbsError,
             unit,
             false,
+            GateMode.EXACT_TARGET,
             passed,
             pct,
             grade));
@@ -98,9 +116,11 @@ public final class PrecisionReporter {
       double targetBest,
       double minAcceptable,
       String unit) {
-    boolean passed = measured >= minAcceptable - 1e-9;
+    boolean finite = Double.isFinite(measured) && Double.isFinite(minAcceptable);
+    boolean passed = finite && measured >= minAcceptable - 1e-9;
     double span = Math.max(1e-9, targetBest - minAcceptable);
-    double rawPct = 100.0 * Math.min(1.0, Math.max(0.0, (measured - minAcceptable) / span));
+    double rawPct =
+        finite ? 100.0 * Math.min(1.0, Math.max(0.0, (measured - minAcceptable) / span)) : 0.0;
     double pct = passed ? Math.max(75.0, Math.min(100.0, 75.0 + 25.0 * (rawPct / 100.0))) : 0.0;
     String grade = computeGrade(passed, pct);
     ENTRIES.put(
@@ -111,9 +131,10 @@ public final class PrecisionReporter {
             label,
             measured,
             targetBest,
-            -minAcceptable,
+            minAcceptable,
             unit,
             false,
+            GateMode.HIGHER_IS_BETTER,
             passed,
             pct,
             grade));
@@ -149,62 +170,131 @@ public final class PrecisionReporter {
     }
   }
 
-  private static void writeJson(Path out, List<Entry> list) throws IOException {
+  /**
+   * Formats a JSON payload for {@code entries} using strict RFC-8259 numbers and string escaping.
+   */
+  public static String formatJson(List<Entry> list) {
     StringBuilder sb = new StringBuilder();
     sb.append("{\n  \"entries\": [\n");
     for (int i = 0; i < list.size(); i++) {
       Entry e = list.get(i);
-      sb.append(
-          String.format(
-              Locale.US,
-              "    {\"tier\": %d, \"id\": \"%s\", \"label\": \"%s\", \"measured\": %.4f, "
-                  + "\"targetBest\": %.4f, \"maxTolerance\": %.4f, \"unit\": \"%s\", "
-                  + "\"lowerIsBetter\": %s, \"passed\": %s, \"precisionPct\": %.1f, \"grade\": \"%s\"}%s\n",
-              e.tier(),
-              e.id(),
-              e.label(),
-              e.measured(),
-              e.targetBest(),
-              e.maxTolerance(),
-              e.unit(),
-              e.lowerIsBetter(),
-              e.passed(),
-              e.precisionPct(),
-              e.grade(),
-              (i + 1 < list.size()) ? "," : ""));
+      sb.append("    {\"tier\": ")
+          .append(e.tier())
+          .append(", \"id\": \"")
+          .append(escapeJson(e.id()))
+          .append("\", \"label\": \"")
+          .append(escapeJson(e.label()))
+          .append("\", \"measured\": ")
+          .append(formatJsonNumber(e.measured(), "%.4f"))
+          .append(", \"targetBest\": ")
+          .append(formatJsonNumber(e.targetBest(), "%.4f"))
+          .append(", \"maxTolerance\": ")
+          .append(formatJsonNumber(e.maxTolerance(), "%.4f"))
+          .append(", \"unit\": \"")
+          .append(escapeJson(e.unit()))
+          .append("\", \"lowerIsBetter\": ")
+          .append(e.lowerIsBetter())
+          .append(", \"gateMode\": \"")
+          .append(e.gateMode().name())
+          .append("\", \"passed\": ")
+          .append(e.passed())
+          .append(", \"precisionPct\": ")
+          .append(formatJsonNumber(e.precisionPct(), "%.1f"))
+          .append(", \"grade\": \"")
+          .append(escapeJson(e.grade()))
+          .append("\"}")
+          .append((i + 1 < list.size()) ? ",\n" : "\n");
     }
     sb.append("  ]\n}\n");
-    Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
+    return sb.toString();
+  }
+
+  static String formatJsonNumber(double value, String fmt) {
+    if (!Double.isFinite(value)) {
+      return "null";
+    }
+    double normalized = (value == 0.0) ? 0.0 : value;
+    return String.format(Locale.ROOT, fmt, normalized);
+  }
+
+  static String escapeJson(String s) {
+    if (s == null) {
+      return "";
+    }
+    StringBuilder out = new StringBuilder(s.length() + 8);
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      switch (c) {
+        case '\\' -> out.append("\\\\");
+        case '"' -> out.append("\\\"");
+        case '\n' -> out.append("\\n");
+        case '\r' -> out.append("\\r");
+        case '\t' -> out.append("\\t");
+        default -> {
+          if (c < 0x20) {
+            out.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+          } else {
+            out.append(c);
+          }
+        }
+      }
+    }
+    return out.toString();
+  }
+
+  static String escapeHtml(String s) {
+    if (s == null) {
+      return "";
+    }
+    return s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#39;");
+  }
+
+  private static String formatGateThreshold(Entry e) {
+    return switch (e.gateMode()) {
+      case LOWER_IS_BETTER -> String.format(Locale.ROOT, "<= %.3f %s", e.maxTolerance(), e.unit());
+      case HIGHER_IS_BETTER -> String.format(Locale.ROOT, ">= %.3f %s", e.maxTolerance(), e.unit());
+      case EXACT_TARGET ->
+          String.format(
+              Locale.ROOT, "%.1f +/- %.2f %s", e.targetBest(), e.maxTolerance(), e.unit());
+    };
+  }
+
+  private static void writeJson(Path out, List<Entry> list) throws IOException {
+    Files.writeString(out, formatJson(list), StandardCharsets.UTF_8);
   }
 
   private static void writeTextTable(Path out, List<Entry> list) throws IOException {
     StringBuilder sb = new StringBuilder();
-    sb.append("====================================================================================================\n");
+    sb.append(
+        "====================================================================================================\n");
     sb.append(" FLUX 10413 — AUTOMATED TIER 1-5 PRECISION & HARDWARE-SIMULATION SCORECARD\n");
-    sb.append("====================================================================================================\n");
+    sb.append(
+        "====================================================================================================\n");
     sb.append(
         String.format(
-            Locale.US,
+            Locale.ROOT,
             " %-6s | %-36s | %-18s | %-18s | %-10s\n",
             "TIER",
             "CHECK / SOLVER / HARDWARE GATE",
             "MEASURED VALUE",
             "GATE THRESHOLD",
             "GRADE"));
-    sb.append("----------------------------------------------------------------------------------------------------\n");
+    sb.append(
+        "----------------------------------------------------------------------------------------------------\n");
     for (Entry e : list) {
-      String measuredStr = String.format(Locale.US, "%.3f %s", e.measured(), e.unit());
-      String gateStr =
-          e.lowerIsBetter()
-              ? String.format(Locale.US, "<= %.3f %s", e.maxTolerance(), e.unit())
-              : (e.maxTolerance() < 0
-                  ? String.format(Locale.US, ">= %.3f %s", Math.abs(e.maxTolerance()), e.unit())
-                  : String.format(
-                      Locale.US, "%.1f +/- %.2f %s", e.targetBest(), e.maxTolerance(), e.unit()));
-      String gradeStr = String.format(Locale.US, "%s (%.0f%%)", e.grade(), e.precisionPct());
+      String measuredStr =
+          Double.isFinite(e.measured())
+              ? String.format(Locale.ROOT, "%.3f %s", e.measured(), e.unit())
+              : ("N/A " + e.unit());
+      String gateStr = formatGateThreshold(e);
+      String gradeStr = String.format(Locale.ROOT, "%s (%.0f%%)", e.grade(), e.precisionPct());
       sb.append(
           String.format(
-              Locale.US,
+              Locale.ROOT,
               " Tier %d | %-36s | %-18s | %-18s | %-10s\n",
               e.tier(),
               e.label(),
@@ -212,7 +302,8 @@ public final class PrecisionReporter {
               gateStr,
               gradeStr));
     }
-    sb.append("====================================================================================================\n");
+    sb.append(
+        "====================================================================================================\n");
     Files.writeString(out, sb.toString(), StandardCharsets.UTF_8);
   }
 
@@ -224,23 +315,28 @@ public final class PrecisionReporter {
     sb.append("h1{color:#2B7BFF;}table{border-collapse:collapse;width:100%;margin-top:16px;}");
     sb.append("th,td{border:1px solid #3a3a3a;padding:10px 14px;text-align:left;}");
     sb.append("th{background:#254BA0;}tr:nth-child(even){background:#2a2929;}");
-    sb.append(".pass{color:#4ade80;font-weight:bold;}.fail{color:#f87171;font-weight:bold;}</style>");
+    sb.append(
+        ".pass{color:#4ade80;font-weight:bold;}.fail{color:#f87171;font-weight:bold;}</style>");
     sb.append("</head><body><h1>FLUX 10413 — Automated Tier 1–5 Precision Scorecard</h1>");
-    sb.append("<table><tr><th>Tier</th><th>Metric</th><th>Measured</th><th>Gate</th><th>Grade</th></tr>");
+    sb.append(
+        "<table><tr><th>Tier</th><th>Metric</th><th>Measured</th><th>Gate</th><th>Grade</th></tr>");
     for (Entry e : list) {
       String cls = e.passed() ? "pass" : "fail";
+      String measuredText =
+          Double.isFinite(e.measured())
+              ? String.format(Locale.ROOT, "%.3f %s", e.measured(), e.unit())
+              : ("N/A " + e.unit());
       sb.append(
           String.format(
-              Locale.US,
-              "<tr><td>Tier %d</td><td>%s</td><td>%.3f %s</td><td>%.3f %s</td><td class='%s'>%s (%.0f%%)</td></tr>",
+              Locale.ROOT,
+              "<tr><td>Tier %d</td><td>%s</td><td>%s</td><td>%s</td><td class='%s'>%s"
+                  + " (%.0f%%)</td></tr>",
               e.tier(),
-              e.label(),
-              e.measured(),
-              e.unit(),
-              Math.abs(e.maxTolerance()),
-              e.unit(),
+              escapeHtml(e.label()),
+              escapeHtml(measuredText),
+              escapeHtml(formatGateThreshold(e)),
               cls,
-              e.grade(),
+              escapeHtml(e.grade()),
               e.precisionPct()));
     }
     sb.append("</table></body></html>");

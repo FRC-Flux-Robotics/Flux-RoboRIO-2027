@@ -12,12 +12,15 @@ import org.littletonrobotics.junction.Logger;
 
 /**
  * Field-space holonomic {@link ProfiledPIDController} alignment command (Team 3061 / 2910 pattern)
- * driving the robot smoothly to any target {@link Pose2d} using fused 250 Hz + vision odometry
- * (continuing smoothly through brief camera occlusions).
+ * driving the robot smoothly to any target {@link Pose2d} using fused 250 Hz + vision odometry,
+ * refreshing live runtime speed constraints on {@link #initialize()}, and always passing real
+ * {@link Drive#getLastVisionSightAgeSec()} to {@link Drive#runFieldRelative}.
  */
 public class DriveToPose extends Command {
   public static final double DEFAULT_POS_TOLERANCE_METERS = 0.03;
   public static final double DEFAULT_ANGLE_TOLERANCE_RAD = Math.toRadians(1.5);
+  private static final double DEFAULT_MAX_LINEAR_ACCEL_MPS2 = 3.5;
+  private static final double DEFAULT_MAX_ANGULAR_ACCEL_RAD_PER_SEC_SQ = 16.0;
 
   private final Drive drive;
   private final Supplier<Pose2d> targetPoseSupplier;
@@ -26,6 +29,10 @@ public class DriveToPose extends Command {
   private final ProfiledPIDController xController;
   private final ProfiledPIDController yController;
   private final ProfiledPIDController thetaController;
+  private final ChassisSpeeds scratchFieldSpeeds = new ChassisSpeeds();
+
+  private double lastConstraintLinearMps = Double.NaN;
+  private double lastConstraintAngularRadPerSec = Double.NaN;
 
   public DriveToPose(Drive drive, Pose2d targetPose) {
     this(drive, () -> targetPose, () -> true);
@@ -35,21 +42,25 @@ public class DriveToPose extends Command {
       Drive drive, Supplier<Pose2d> targetPoseSupplier, BooleanSupplier deadManHeldSupplier) {
     this.drive = drive;
     this.targetPoseSupplier = targetPoseSupplier;
-    this.deadManHeldSupplier = deadManHeldSupplier;
+    this.deadManHeldSupplier = (deadManHeldSupplier != null) ? deadManHeldSupplier : () -> true;
 
-    double maxV = drive.getMaxLinearSpeedMps() * 0.85;
-    double maxA = 3.5;
+    double maxV = safeConstraintLinearSpeed(drive.getMaxLinearSpeedMps());
+    double maxOmega = safeConstraintAngularSpeed(drive.getMaxAngularSpeedRadPerSec());
+    lastConstraintLinearMps = maxV;
+    lastConstraintAngularRadPerSec = maxOmega;
+
     xController =
-        new ProfiledPIDController(3.2, 0.0, 0.12, new TrapezoidProfile.Constraints(maxV, maxA));
+        new ProfiledPIDController(
+            3.2, 0.0, 0.12, new TrapezoidProfile.Constraints(maxV, DEFAULT_MAX_LINEAR_ACCEL_MPS2));
     yController =
-        new ProfiledPIDController(3.2, 0.0, 0.12, new TrapezoidProfile.Constraints(maxV, maxA));
+        new ProfiledPIDController(
+            3.2, 0.0, 0.12, new TrapezoidProfile.Constraints(maxV, DEFAULT_MAX_LINEAR_ACCEL_MPS2));
     thetaController =
         new ProfiledPIDController(
             5.0,
             0.0,
             0.20,
-            new TrapezoidProfile.Constraints(
-                drive.getConfig().maxAngularSpeedRadPerSec() * 0.85, 16.0));
+            new TrapezoidProfile.Constraints(maxOmega, DEFAULT_MAX_ANGULAR_ACCEL_RAD_PER_SEC_SQ));
     thetaController.enableContinuousInput(-Math.PI, Math.PI);
 
     xController.setTolerance(DEFAULT_POS_TOLERANCE_METERS);
@@ -59,8 +70,42 @@ public class DriveToPose extends Command {
     addRequirements(drive);
   }
 
+  private static double safeConstraintLinearSpeed(double runtimeMaxLinearMps) {
+    double safe =
+        (Double.isFinite(runtimeMaxLinearMps) && runtimeMaxLinearMps > 0.0)
+            ? runtimeMaxLinearMps
+            : Drive.MIN_LINEAR_SPEED_MPS;
+    return Math.max(Drive.MIN_LINEAR_SPEED_MPS, safe * 0.85);
+  }
+
+  private static double safeConstraintAngularSpeed(double runtimeMaxAngularRadPerSec) {
+    double safe =
+        (Double.isFinite(runtimeMaxAngularRadPerSec) && runtimeMaxAngularRadPerSec > 0.0)
+            ? runtimeMaxAngularRadPerSec
+            : Drive.MIN_ANGULAR_SPEED_RAD_PER_SEC;
+    return Math.max(Drive.MIN_ANGULAR_SPEED_RAD_PER_SEC, safe * 0.85);
+  }
+
+  private void refreshConstraints() {
+    double maxV = safeConstraintLinearSpeed(drive.getMaxLinearSpeedMps());
+    if (Double.compare(maxV, lastConstraintLinearMps) != 0) {
+      TrapezoidProfile.Constraints linearConstraints =
+          new TrapezoidProfile.Constraints(maxV, DEFAULT_MAX_LINEAR_ACCEL_MPS2);
+      xController.setConstraints(linearConstraints);
+      yController.setConstraints(linearConstraints);
+      lastConstraintLinearMps = maxV;
+    }
+    double maxOmega = safeConstraintAngularSpeed(drive.getMaxAngularSpeedRadPerSec());
+    if (Double.compare(maxOmega, lastConstraintAngularRadPerSec) != 0) {
+      thetaController.setConstraints(
+          new TrapezoidProfile.Constraints(maxOmega, DEFAULT_MAX_ANGULAR_ACCEL_RAD_PER_SEC_SQ));
+      lastConstraintAngularRadPerSec = maxOmega;
+    }
+  }
+
   @Override
   public void initialize() {
+    refreshConstraints();
     Pose2d current = drive.getPose();
     xController.reset(current.getX());
     yController.reset(current.getY());
@@ -72,22 +117,17 @@ public class DriveToPose extends Command {
     Pose2d current = drive.getPose();
     Pose2d target = targetPoseSupplier.get();
 
-    double vx = xController.calculate(current.getX(), target.getX());
-    double vy = yController.calculate(current.getY(), target.getY());
-    double omega =
+    scratchFieldSpeeds.vxMetersPerSecond = xController.calculate(current.getX(), target.getX());
+    scratchFieldSpeeds.vyMetersPerSecond = yController.calculate(current.getY(), target.getY());
+    scratchFieldSpeeds.omegaRadiansPerSecond =
         thetaController.calculate(
             current.getRotation().getRadians(), target.getRotation().getRadians());
 
-    double sightAgeSec =
-        drive.getLastVisionSightTimestampSec() > 0.0
-            ? drive.getLastVisionSightAgeSec()
-            : 0.020;
     drive.runFieldRelative(
-        new ChassisSpeeds(vx, vy, omega), deadManHeldSupplier.getAsBoolean(), sightAgeSec);
+        scratchFieldSpeeds, deadManHeldSupplier.getAsBoolean(), drive.getLastVisionSightAgeSec());
 
     double posErrorM = current.getTranslation().getDistance(target.getTranslation());
-    double angleErrorDeg =
-        Math.abs(current.getRotation().minus(target.getRotation()).getDegrees());
+    double angleErrorDeg = Math.abs(current.getRotation().minus(target.getRotation()).getDegrees());
 
     Logger.recordOutput("DriveToPose/TargetPose", target);
     Logger.recordOutput("DriveToPose/PositionErrorMeters", posErrorM);

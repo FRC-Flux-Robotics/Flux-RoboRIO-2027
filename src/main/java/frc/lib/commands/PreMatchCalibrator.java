@@ -75,20 +75,31 @@ public class PreMatchCalibrator {
       return;
     }
     var speeds = drive.getChassisSpeeds();
+    double gyroYawRateRadPerSec = drive.getGyroYawVelocityRadPerSec();
     boolean stationary =
         Math.hypot(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond)
                 <= MAX_STATIONARY_LINEAR_SPEED_MPS
-            && Math.abs(speeds.omegaRadiansPerSecond) <= MAX_STATIONARY_OMEGA_RAD_PER_SEC;
+            && Math.abs(speeds.omegaRadiansPerSecond) <= MAX_STATIONARY_OMEGA_RAD_PER_SEC
+            && Double.isFinite(gyroYawRateRadPerSec)
+            && Math.abs(gyroYawRateRadPerSec) <= MAX_STATIONARY_OMEGA_RAD_PER_SEC;
+    if (!stationary) {
+      window.clear();
+      lastConsumedYawTrustedCount = vision.getYawTrustedObservationCount();
+      publishTelemetry();
+      return;
+    }
     Optional<Pose2d> latestVision = vision.getLatestYawTrustedPose();
     int yawTrustedCount = vision.getYawTrustedObservationCount();
-    if (stationary && latestVision.isPresent() && yawTrustedCount > lastConsumedYawTrustedCount) {
+    if (latestVision.isPresent() && yawTrustedCount > lastConsumedYawTrustedCount) {
       lastConsumedYawTrustedCount = yawTrustedCount;
       addObservation(latestVision.get());
     }
     publishTelemetry();
   }
 
-  /** Records a stationary yaw-trusted observation and updates the circular median seed once full. */
+  /**
+   * Records a stationary yaw-trusted observation and updates the circular median seed once full.
+   */
   public void addObservation(Pose2d observation) {
     if (manualHeadingOverrideActive) {
       return;
@@ -113,8 +124,7 @@ public class PreMatchCalibrator {
         lastSeededPose = seededPose;
       }
       gyroSeeded = true;
-      poseErrorMeters =
-          seededPose.getTranslation().getDistance(expectedStartPose.getTranslation());
+      poseErrorMeters = seededPose.getTranslation().getDistance(expectedStartPose.getTranslation());
       headingErrorDeg =
           Math.abs(seededPose.getRotation().minus(expectedStartPose.getRotation()).getDegrees());
       readyToPlay =

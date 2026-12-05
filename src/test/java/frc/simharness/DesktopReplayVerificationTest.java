@@ -30,7 +30,10 @@ import org.junit.jupiter.api.Test;
  */
 public class DesktopReplayVerificationTest {
 
-  /** Child-JVM entry point invoked by {@link #testFullRobotModeReplayReproducesLoggedPoseWithin1Cm()}. */
+  /**
+   * Child-JVM entry point invoked by {@link
+   * #testFullRobotModeReplayReproducesLoggedPoseWithin1Cm()}.
+   */
   public static void main(String[] args) throws Exception {
     if (args.length < 3) {
       System.err.println("Usage: DesktopReplayVerificationTest <stateFile> <inputLog> <outputLog>");
@@ -65,13 +68,12 @@ public class DesktopReplayVerificationTest {
     if (Files.exists(unusedLogDir)) {
       try (var walk = Files.walk(unusedLogDir)) {
         walk.sorted(java.util.Comparator.reverseOrder())
-            .forEach(
-                p -> {
-                  try {
-                    Files.deleteIfExists(p);
-                  } catch (Exception ignored) {
-                  }
-                });
+            .forEach(p -> {
+              try {
+                Files.deleteIfExists(p);
+              } catch (Exception ignored) {
+              }
+            });
       }
     }
     Path stateFile = outDir.resolve("replay-state");
@@ -131,20 +133,36 @@ public class DesktopReplayVerificationTest {
     pb.redirectErrorStream(true);
     Process proc = pb.start();
     StringBuilder childOut = new StringBuilder();
-    try (BufferedReader br =
-        new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
-      String line;
-      while ((line = br.readLine()) != null) {
-        childOut.append(line).append('\n');
-      }
-    }
+    Thread stdoutDrain =
+        new Thread(
+            () -> {
+              try (BufferedReader br =
+                  new BufferedReader(
+                      new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                  synchronized (childOut) {
+                    childOut.append(line).append('\n');
+                  }
+                }
+              } catch (Exception ignored) {
+              }
+            },
+            "VerifyReplay-StdoutDrain");
+    stdoutDrain.setDaemon(true);
+    stdoutDrain.start();
+
     boolean exited = proc.waitFor(60, TimeUnit.SECONDS);
     if (!exited) {
       proc.destroyForcibly();
     }
+    stdoutDrain.join(5_000L);
     assertTrue(exited, "Mode.REPLAY child JVM timed out:\n" + childOut);
     assertEquals(0, proc.exitValue(), "Mode.REPLAY child JVM failed:\n" + childOut);
 
+    assertFalse(
+        Files.exists(Path.of("REPLAY")),
+        "Mode.REPLAY must never create a 'REPLAY' directory in the working directory");
     assertFalse(
         Files.exists(stateFile), "Mode.REPLAY must not write /tmp/flux-robot-state heartbeat");
     assertFalse(
@@ -170,6 +188,20 @@ public class DesktopReplayVerificationTest {
         expectedCameraCount,
         replayedCameraCount,
         "Replayed Vision/CameraCount must match " + expectedIdentity.name() + " cameras.csv count");
+
+    long inputAcceptedVision =
+        inScan.longValues().getOrDefault("/RealOutputs/Vision/AcceptedObservations", 0L);
+    long replayedAcceptedVision =
+        outScan.longValues().getOrDefault("/ReplayOutputs/Vision/AcceptedObservations", 0L);
+    if (expectedCameraCount > 0L && inputAcceptedVision > 0L) {
+      assertTrue(
+          replayedAcceptedVision > 0L,
+          "Mode.REPLAY must preserve vision freshness/sight age and accept logged frames (input="
+              + inputAcceptedVision
+              + ", replayed="
+              + replayedAcceptedVision
+              + ")");
+    }
 
     FluxWpiLogCodec.ParsedLog orig = FluxWpiLogCodec.read(inputLog);
     FluxWpiLogCodec.ParsedLog replayed = FluxWpiLogCodec.read(outLog);

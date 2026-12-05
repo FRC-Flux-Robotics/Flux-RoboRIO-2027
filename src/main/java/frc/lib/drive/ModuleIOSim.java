@@ -79,12 +79,19 @@ public class ModuleIOSim implements ModuleIO {
 
   @Override
   public void setDriveVelocity(double velocityRadPerSec) {
+    if (!Double.isFinite(velocityRadPerSec)) {
+      stop();
+      return;
+    }
     driveClosedLoop = true;
     driveTargetVelRadPerSec = velocityRadPerSec;
   }
 
   @Override
   public void setTurnPosition(Rotation2d angle) {
+    if (angle == null || !Double.isFinite(angle.getRadians())) {
+      return;
+    }
     turnClosedLoop = true;
     turnTargetAngle = angle;
   }
@@ -92,13 +99,19 @@ public class ModuleIOSim implements ModuleIO {
   @Override
   public void setDriveOpenLoop(double volts) {
     driveClosedLoop = false;
-    driveAppliedVolts = MathUtil.clamp(volts, -NOMINAL_RAIL_VOLTS, NOMINAL_RAIL_VOLTS);
+    driveAppliedVolts =
+        Double.isFinite(volts)
+            ? MathUtil.clamp(volts, -NOMINAL_RAIL_VOLTS, NOMINAL_RAIL_VOLTS)
+            : 0.0;
   }
 
   @Override
   public void setTurnOpenLoop(double volts) {
     turnClosedLoop = false;
-    turnAppliedVolts = MathUtil.clamp(volts, -NOMINAL_RAIL_VOLTS, NOMINAL_RAIL_VOLTS);
+    turnAppliedVolts =
+        Double.isFinite(volts)
+            ? MathUtil.clamp(volts, -NOMINAL_RAIL_VOLTS, NOMINAL_RAIL_VOLTS)
+            : 0.0;
   }
 
   @Override
@@ -214,13 +227,13 @@ public class ModuleIOSim implements ModuleIO {
         double ff = config.driveKs() * Math.signum(targetRps) + targetRps * config.driveKv();
         driveAppliedVolts = MathUtil.clamp(ff + velErrRps * runtimeDriveKp, -railVolts, railVolts);
       }
-      if (turnClosedLoop) {
+      if (turnClosedLoop && turnTargetAngle != null) {
         double angleErrRad =
-            MathUtil.angleModulus(
-                turnTargetAngle.getRadians() - turnSim.getAngularPositionRad());
+            MathUtil.angleModulus(turnTargetAngle.getRadians() - turnSim.getAngularPositionRad());
         double angleErrRot = angleErrRad / (2.0 * Math.PI);
         double turnVelRps = turnSim.getAngularVelocityRadPerSec() / (2.0 * Math.PI);
-        double ks = (Math.abs(angleErrRot) > 1e-4) ? STEER_KS_VOLTS * Math.signum(angleErrRot) : 0.0;
+        double ks =
+            (Math.abs(angleErrRot) > 1e-4) ? STEER_KS_VOLTS * Math.signum(angleErrRot) : 0.0;
         turnAppliedVolts =
             MathUtil.clamp(
                 angleErrRot * config.turnKp() - turnVelRps * config.turnKd() + ks,

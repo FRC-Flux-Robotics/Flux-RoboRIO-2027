@@ -36,7 +36,8 @@ public class VirtualBatterySim {
    * supply current.
    */
   public double update(double realDriveSupplyAmps, double ghostMechSupplyAmps) {
-    double totalSupplyAmps = Math.max(0.0, realDriveSupplyAmps) + Math.max(0.0, ghostMechSupplyAmps);
+    double totalSupplyAmps =
+        Math.max(0.0, realDriveSupplyAmps) + Math.max(0.0, ghostMechSupplyAmps);
     peakSupplyCurrentAmps = Math.max(peakSupplyCurrentAmps, totalSupplyAmps);
 
     double loadedV =

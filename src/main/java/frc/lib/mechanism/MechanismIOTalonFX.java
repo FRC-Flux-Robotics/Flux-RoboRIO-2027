@@ -2,6 +2,7 @@ package frc.lib.mechanism;
 
 import com.ctre.phoenix6.BaseStatusSignal;
 import com.ctre.phoenix6.CANBus;
+import com.ctre.phoenix6.StatusCode;
 import com.ctre.phoenix6.StatusSignal;
 import com.ctre.phoenix6.configs.Slot0Configs;
 import com.ctre.phoenix6.configs.TalonFXConfiguration;
@@ -21,6 +22,8 @@ import edu.wpi.first.units.measure.AngularVelocity;
 import edu.wpi.first.units.measure.Current;
 import edu.wpi.first.units.measure.Temperature;
 import edu.wpi.first.units.measure.Voltage;
+import edu.wpi.first.wpilibj.DriverStation;
+import frc.lib.fluxfig.FluxFig;
 import frc.lib.fluxfig.FluxFig.MechanismSpec;
 import frc.lib.util.PhoenixSignals;
 import frc.lib.util.PhoenixUtil;
@@ -28,9 +31,10 @@ import java.util.Locale;
 
 /**
  * Real CTRE TalonFX implementation of {@link MechanismIO} (supports single motor or leader +
- * follower) configured directly from a {@link MechanismSpec}. Enforces <= 60A Stator and <= 40A
- * Supply limits, supports {@link NeutralModeValue#Coast} on flywheel mechanisms ({@code Shooter}),
- * and registers 50 Hz status signals with {@link PhoenixSignals}.
+ * follower) configured directly from a {@link MechanismSpec}. Enforces &lt;= 60A Stator and &lt;=
+ * 40A Supply limits, omits leader soft limits on opposed follower motors, supports {@link
+ * NeutralModeValue#Coast} on flywheel mechanisms ({@code Shooter}), clears residual targets on
+ * open-loop transitions, and unregisters {@link PhoenixSignals} on {@link #close()}.
  */
 public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
   public static final double PEAK_FORWARD_VOLTAGE = 11.0;
@@ -45,8 +49,7 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
   private final PositionVoltage positionRequest = new PositionVoltage(0).withSlot(0);
   private final VelocityVoltage velocityRequest = new VelocityVoltage(0).withSlot(0);
   private final VoltageOut voltageRequest = new VoltageOut(0);
-  private final VoltageOut homingVoltageRequest =
-      new VoltageOut(0).withIgnoreSoftwareLimits(true);
+  private final VoltageOut homingVoltageRequest = new VoltageOut(0).withIgnoreSoftwareLimits(true);
   private final NeutralOut neutralRequest = new NeutralOut();
   private final Slot0Configs slot0Configs = new Slot0Configs();
 
@@ -69,28 +72,8 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
   }
 
   public MechanismIOTalonFX(
-      MechanismSpec spec,
-      int followerMotorId,
-      boolean opposeLeader,
-      NeutralModeValue neutralMode) {
-    if (spec.statorLimitAmps() > 60.0 || spec.slipCurrentAmps() > 60.0) {
-      throw new IllegalArgumentException(
-          "Refusing stator/slip current > 60A on "
-              + spec.mechanism()
-              + " (stator="
-              + spec.statorLimitAmps()
-              + "A, slip="
-              + spec.slipCurrentAmps()
-              + "A) to prevent brownouts.");
-    }
-    if (spec.supplyLimitAmps() > 40.0) {
-      throw new IllegalArgumentException(
-          "Refusing supply current > 40A on "
-              + spec.mechanism()
-              + " (supply="
-              + spec.supplyLimitAmps()
-              + "A) to prevent breaker trips and brownouts.");
-    }
+      MechanismSpec spec, int followerMotorId, boolean opposeLeader, NeutralModeValue neutralMode) {
+    validateSpec(spec);
 
     this.mechanismName = spec.mechanism();
     CANBus bus = new CANBus(spec.canBus());
@@ -98,28 +81,7 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
     follower = followerMotorId >= 0 ? new TalonFX(followerMotorId, bus) : null;
     this.neutralMode = (neutralMode != null) ? neutralMode : NeutralModeValue.Brake;
 
-    TalonFXConfiguration cfg = new TalonFXConfiguration();
-    cfg.MotorOutput.NeutralMode = this.neutralMode;
-    cfg.MotorOutput.Inverted =
-        spec.motorInverted()
-            ? InvertedValue.Clockwise_Positive
-            : InvertedValue.CounterClockwise_Positive;
-    cfg.Voltage.PeakForwardVoltage = PEAK_FORWARD_VOLTAGE;
-    cfg.Voltage.PeakReverseVoltage = PEAK_REVERSE_VOLTAGE;
-
-    cfg.CurrentLimits.StatorCurrentLimitEnable = true;
-    cfg.CurrentLimits.StatorCurrentLimit = Math.min(spec.statorLimitAmps(), spec.slipCurrentAmps());
-    cfg.CurrentLimits.SupplyCurrentLimitEnable = true;
-    cfg.CurrentLimits.SupplyCurrentLimit = spec.supplyLimitAmps();
-    cfg.Feedback.SensorToMechanismRatio = spec.gearRatio() > 0.0 ? spec.gearRatio() : 1.0;
-
-    cfg.Slot0.kP = spec.kP();
-    cfg.Slot0.kI = spec.kI();
-    cfg.Slot0.kD = spec.kD();
-    cfg.Slot0.kS = spec.kS();
-    cfg.Slot0.kV = spec.kV();
-    cfg.Slot0.kA = spec.kA();
-    cfg.Slot0.kG = spec.kG();
+    TalonFXConfiguration cfg = buildBaseConfig(spec, this.neutralMode);
     if ("ARM_COSINE".equalsIgnoreCase(spec.gravityType())) {
       gravityType = GravityTypeValue.Arm_Cosine;
     } else {
@@ -135,7 +97,8 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
     slot0Configs.kG = cfg.Slot0.kG;
     slot0Configs.GravityType = gravityType;
 
-    if (spec.minPosRot() > -9999.0 || spec.maxPosRot() < 9999.0) {
+    boolean hasSoftLimits = spec.minPosRot() > -9999.0 || spec.maxPosRot() < 9999.0;
+    if (hasSoftLimits) {
       cfg.SoftwareLimitSwitch.ReverseSoftLimitEnable = true;
       cfg.SoftwareLimitSwitch.ReverseSoftLimitThreshold = spec.minPosRot();
       cfg.SoftwareLimitSwitch.ForwardSoftLimitEnable = true;
@@ -147,15 +110,28 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
         () -> motor.getConfigurator().apply(cfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
         5);
     if (follower != null) {
+      TalonFXConfiguration followerCfg = buildBaseConfig(spec, this.neutralMode);
+      followerCfg.Slot0.GravityType = gravityType;
+      // Never copy leader software limits verbatim onto an opposed follower rotating backwards.
+      if (hasSoftLimits && !opposeLeader) {
+        followerCfg.SoftwareLimitSwitch.ReverseSoftLimitEnable = true;
+        followerCfg.SoftwareLimitSwitch.ReverseSoftLimitThreshold = spec.minPosRot();
+        followerCfg.SoftwareLimitSwitch.ForwardSoftLimitEnable = true;
+        followerCfg.SoftwareLimitSwitch.ForwardSoftLimitThreshold = spec.maxPosRot();
+      }
       PhoenixUtil.tryUntilOk(
           "Mech-" + spec.mechanism() + "-Follower",
           () ->
-              follower.getConfigurator().apply(cfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+              follower
+                  .getConfigurator()
+                  .apply(followerCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
           5);
-      follower.setControl(
+      Follower followerReq =
           new Follower(
               spec.motorId(),
-              opposeLeader ? MotorAlignmentValue.Opposed : MotorAlignmentValue.Aligned));
+              opposeLeader ? MotorAlignmentValue.Opposed : MotorAlignmentValue.Aligned);
+      PhoenixUtil.tryUntilOk(
+          "Mech-" + spec.mechanism() + "-FollowerMode", () -> follower.setControl(followerReq), 3);
     }
 
     position = motor.getPosition();
@@ -165,22 +141,27 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
     voltage = motor.getMotorVoltage();
     temp = motor.getDeviceTemp();
 
-    BaseStatusSignal.setUpdateFrequencyForAll(
-        50.0, position, velocity, statorCurrent, supplyCurrent, voltage, temp);
+    PhoenixUtil.tryUntilOk(
+        "Mech-" + spec.mechanism() + "-SignalFreq",
+        () ->
+            BaseStatusSignal.setUpdateFrequencyForAll(
+                50.0, position, velocity, statorCurrent, supplyCurrent, voltage, temp),
+        3);
 
     if (follower != null) {
       followerStatorCurrent = follower.getStatorCurrent();
       followerSupplyCurrent = follower.getSupplyCurrent();
-      BaseStatusSignal.setUpdateFrequencyForAll(
-          50.0, followerStatorCurrent, followerSupplyCurrent);
+      PhoenixUtil.tryUntilOk(
+          "Mech-" + spec.mechanism() + "-FollowerSignalFreq",
+          () ->
+              BaseStatusSignal.setUpdateFrequencyForAll(
+                  50.0, followerStatorCurrent, followerSupplyCurrent),
+          3);
       PhoenixUtil.tryUntilOk(
           "Mech-" + spec.mechanism() + "-FollowerLeaderFreq",
           () ->
               BaseStatusSignal.setUpdateFrequencyForAll(
-                  200.0,
-                  motor.getDutyCycle(),
-                  voltage,
-                  motor.getTorqueCurrent()),
+                  200.0, motor.getDutyCycle(), voltage, motor.getTorqueCurrent()),
           3);
       signalGroup =
           PhoenixSignals.register(
@@ -202,18 +183,100 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
       followerSupplyCurrent = null;
       signalGroup =
           PhoenixSignals.register(
-              spec.canBus(),
-              position,
-              velocity,
-              statorCurrent,
-              supplyCurrent,
-              voltage,
-              temp);
+              spec.canBus(), position, velocity, statorCurrent, supplyCurrent, voltage, temp);
       PhoenixUtil.tryUntilOk(
           "Mech-" + spec.mechanism() + "-OptimizeBus",
           () -> ParentDevice.optimizeBusUtilizationForAll(motor),
           3);
     }
+  }
+
+  private static void validateSpec(MechanismSpec spec) {
+    if (spec == null) {
+      throw new IllegalArgumentException("MechanismSpec must not be null");
+    }
+    if (spec.canBus() == null || spec.canBus().isBlank()) {
+      throw new IllegalArgumentException(
+          "Mechanism " + spec.mechanism() + " canBus must not be blank");
+    }
+    if (!Double.isFinite(spec.statorLimitAmps())
+        || spec.statorLimitAmps() <= 0.0
+        || !Double.isFinite(spec.slipCurrentAmps())
+        || spec.slipCurrentAmps() <= 0.0
+        || spec.statorLimitAmps() > 60.0
+        || spec.slipCurrentAmps() > 60.0) {
+      throw new IllegalArgumentException(
+          "Refusing stator/slip current outside (0, 60]A on "
+              + spec.mechanism()
+              + " (stator="
+              + spec.statorLimitAmps()
+              + "A, slip="
+              + spec.slipCurrentAmps()
+              + "A) to prevent brownouts.");
+    }
+    if (!Double.isFinite(spec.supplyLimitAmps())
+        || spec.supplyLimitAmps() <= 0.0
+        || spec.supplyLimitAmps() > 40.0) {
+      throw new IllegalArgumentException(
+          "Refusing supply current outside (0, 40]A on "
+              + spec.mechanism()
+              + " (supply="
+              + spec.supplyLimitAmps()
+              + "A) to prevent breaker trips and brownouts.");
+    }
+    if (!Double.isFinite(spec.gearRatio()) || spec.gearRatio() <= 0.0) {
+      throw new IllegalArgumentException(
+          "Mechanism " + spec.mechanism() + " gearRatio must be finite and > 0");
+    }
+    if (!Double.isFinite(spec.minPosRot())
+        || !Double.isFinite(spec.maxPosRot())
+        || spec.minPosRot() > spec.maxPosRot()) {
+      throw new IllegalArgumentException(
+          "Mechanism " + spec.mechanism() + " soft limits must be finite with min <= max");
+    }
+    if (!areValidGains(spec.kP(), spec.kI(), spec.kD(), spec.kS(), spec.kV(), spec.kG())
+        || !Double.isFinite(spec.kA())
+        || spec.kA() < 0.0) {
+      throw new IllegalArgumentException(
+          "Mechanism " + spec.mechanism() + " PID/FF gains must be finite and >= 0");
+    }
+  }
+
+  private static TalonFXConfiguration buildBaseConfig(
+      MechanismSpec spec, NeutralModeValue neutralMode) {
+    TalonFXConfiguration cfg = new TalonFXConfiguration();
+    cfg.MotorOutput.NeutralMode = neutralMode;
+    cfg.MotorOutput.Inverted =
+        spec.motorInverted()
+            ? InvertedValue.Clockwise_Positive
+            : InvertedValue.CounterClockwise_Positive;
+    cfg.Voltage.PeakForwardVoltage = PEAK_FORWARD_VOLTAGE;
+    cfg.Voltage.PeakReverseVoltage = PEAK_REVERSE_VOLTAGE;
+    cfg.CurrentLimits.StatorCurrentLimitEnable = true;
+    cfg.CurrentLimits.StatorCurrentLimit = Math.min(spec.statorLimitAmps(), spec.slipCurrentAmps());
+    cfg.CurrentLimits.SupplyCurrentLimitEnable = true;
+    cfg.CurrentLimits.SupplyCurrentLimit = spec.supplyLimitAmps();
+    cfg.Feedback.SensorToMechanismRatio = spec.gearRatio();
+    cfg.Slot0.kP = spec.kP();
+    cfg.Slot0.kI = spec.kI();
+    cfg.Slot0.kD = spec.kD();
+    cfg.Slot0.kS = spec.kS();
+    cfg.Slot0.kV = spec.kV();
+    cfg.Slot0.kA = spec.kA();
+    cfg.Slot0.kG = spec.kG();
+    return cfg;
+  }
+
+  /** Resolves {@code mechCanBus} from {@link FluxFig} {@code parameters.csv} with safe fallback. */
+  public static String resolveMechanismCanBus(FluxFig fig, String fallback) {
+    String safeFallback = (fallback != null && !fallback.isBlank()) ? fallback.trim() : "rio";
+    if (fig != null && fig.hasParameter("mechCanBus")) {
+      String configured = fig.getString("mechCanBus");
+      if (configured != null && !configured.isBlank()) {
+        return configured.trim();
+      }
+    }
+    return safeFallback;
   }
 
   /** Returns Coast for flywheel/shooter mechanisms so high-inertia wheels spin down safely. */
@@ -234,7 +297,7 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
   /** Reads back the active TalonFXConfiguration registers from hardware/sim. */
   public TalonFXConfiguration readAppliedConfig() {
     TalonFXConfiguration readback = new TalonFXConfiguration();
-    com.ctre.phoenix6.StatusCode status =
+    StatusCode status =
         PhoenixUtil.tryUntilOk(
             "Mech-ReadCfg",
             () ->
@@ -254,7 +317,7 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
       throw new IllegalStateException("Mechanism " + mechanismName + " has no follower motor");
     }
     TalonFXConfiguration readback = new TalonFXConfiguration();
-    com.ctre.phoenix6.StatusCode status =
+    StatusCode status =
         PhoenixUtil.tryUntilOk(
             "Mech-ReadFollowerCfg",
             () ->
@@ -274,26 +337,52 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
 
   @Override
   public void setPosition(double positionRotations) {
+    if (!Double.isFinite(positionRotations)) {
+      stop();
+      return;
+    }
     motor.setControl(positionRequest.withPosition(positionRotations));
   }
 
   @Override
   public void setVelocity(double velocityRPS) {
+    if (!Double.isFinite(velocityRPS)) {
+      stop();
+      return;
+    }
     motor.setControl(velocityRequest.withVelocity(velocityRPS));
   }
 
   @Override
   public void setVoltage(double volts) {
+    positionRequest.withPosition(0.0);
+    velocityRequest.withVelocity(0.0);
+    if (!Double.isFinite(volts)) {
+      stop();
+      return;
+    }
     motor.setControl(voltageRequest.withOutput(volts));
   }
 
   @Override
   public void setHomingVoltage(double volts) {
+    positionRequest.withPosition(0.0);
+    velocityRequest.withVelocity(0.0);
+    if (!Double.isFinite(volts)) {
+      stop();
+      return;
+    }
     motor.setControl(homingVoltageRequest.withOutput(volts));
   }
 
   @Override
   public void setPID(double kP, double kI, double kD, double kS, double kV, double kG) {
+    if (!areValidGains(kP, kI, kD, kS, kV, kG)) {
+      DriverStation.reportWarning(
+          "MechanismIOTalonFX[" + mechanismName + "]: ignoring negative or non-finite PID gains.",
+          false);
+      return;
+    }
     slot0Configs.kP = kP;
     slot0Configs.kI = kI;
     slot0Configs.kD = kD;
@@ -307,14 +396,32 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
     }
   }
 
+  private static boolean areValidGains(
+      double kP, double kI, double kD, double kS, double kV, double kG) {
+    return Double.isFinite(kP)
+        && kP >= 0.0
+        && Double.isFinite(kI)
+        && kI >= 0.0
+        && Double.isFinite(kD)
+        && kD >= 0.0
+        && Double.isFinite(kS)
+        && kS >= 0.0
+        && Double.isFinite(kV)
+        && kV >= 0.0
+        && Double.isFinite(kG)
+        && kG >= 0.0;
+  }
+
   @Override
   public void stop() {
+    positionRequest.withPosition(0.0);
+    velocityRequest.withVelocity(0.0);
     motor.setControl(neutralRequest);
   }
 
   @Override
   public boolean resetPosition() {
-    com.ctre.phoenix6.StatusCode status =
+    StatusCode status =
         PhoenixUtil.tryUntilOk(
             "Mech-" + mechanismName + "-ResetPos",
             () -> motor.setPosition(0.0, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
@@ -324,6 +431,16 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
 
   @Override
   public void updateInputs(MechanismIOInputs inputs) {
+    boolean leaderReadOk =
+        position.getStatus().isOK()
+            && velocity.getStatus().isOK()
+            && statorCurrent.getStatus().isOK()
+            && supplyCurrent.getStatus().isOK()
+            && voltage.getStatus().isOK();
+    boolean followerReadOk =
+        follower == null
+            || (followerStatorCurrent.getStatus().isOK()
+                && followerSupplyCurrent.getStatus().isOK());
     inputs.positionRotations = position.getValueAsDouble();
     inputs.velocityRPS = velocity.getValueAsDouble();
     double leaderStator = statorCurrent.getValueAsDouble();
@@ -337,11 +454,12 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
             + (followerSupplyCurrent != null ? followerSupplyCurrent.getValueAsDouble() : 0.0);
     inputs.appliedVoltage = voltage.getValueAsDouble();
     inputs.tempCelsius = temp.getValueAsDouble();
-    inputs.motorConnected = PhoenixSignals.isOK(signalGroup);
+    inputs.motorConnected = PhoenixSignals.isOK(signalGroup) && leaderReadOk && followerReadOk;
   }
 
   @Override
   public void close() {
+    PhoenixSignals.unregister(signalGroup);
     motor.close();
     if (follower != null) {
       follower.close();

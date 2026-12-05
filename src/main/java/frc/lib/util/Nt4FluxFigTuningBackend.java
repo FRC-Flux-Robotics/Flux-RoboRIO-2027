@@ -67,6 +67,11 @@ public final class Nt4FluxFigTuningBackend implements FluxFig.TuningBackend, Aut
     String trimmed = value.trim();
     Double parsed = tryParseFiniteDouble(trimmed);
     if (parsed != null) {
+      TextBinding staleText = textBindings.remove(topic);
+      if (staleText != null) {
+        staleText.subscriber.close();
+        staleText.publisher.close();
+      }
       NumericBinding existing = numericBindings.get(topic);
       if (existing != null) {
         existing.publisher.set(parsed);
@@ -82,6 +87,11 @@ public final class Nt4FluxFigTuningBackend implements FluxFig.TuningBackend, Aut
       return;
     }
 
+    NumericBinding staleNumeric = numericBindings.remove(topic);
+    if (staleNumeric != null) {
+      staleNumeric.subscriber.close();
+      staleNumeric.publisher.close();
+    }
     TextBinding existingText = textBindings.get(topic);
     if (existingText != null) {
       existingText.publisher.set(trimmed);

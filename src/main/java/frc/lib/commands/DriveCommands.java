@@ -15,7 +15,6 @@ import edu.wpi.first.wpilibj2.command.Subsystem;
 import edu.wpi.first.wpilibj2.command.sysid.SysIdRoutine;
 import frc.lib.drive.Drive;
 import frc.lib.drive.SwerveConfig.CornerConfig;
-import frc.lib.util.FieldPositions;
 import frc.lib.util.PiecewiseSensitivity;
 import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
@@ -24,8 +23,8 @@ import org.littletonrobotics.junction.Logger;
 
 /**
  * Shared robot-agnostic swerve drive command factories: field-relative joystick drive with {@link
- * PiecewiseSensitivity} and {@code SHOP_5X3} geofence protection, heading-locked drive, and
- * automated wheel radius characterization.
+ * PiecewiseSensitivity} and bounded-arena geofence protection, heading-locked drive with live
+ * constraint refresh, and gyro-guarded wheel radius characterization.
  */
 public final class DriveCommands {
   private static final double ANGLE_KP = 5.0;
@@ -37,19 +36,21 @@ public final class DriveCommands {
   /** Applies the 2D radial piecewise joystick transfer curve while preserving direction. */
   public static Translation2d getLinearVelocityFromJoysticks(
       double xInput, double yInput, PiecewiseSensitivity curve) {
+    if (!Double.isFinite(xInput) || !Double.isFinite(yInput)) {
+      return Translation2d.kZero;
+    }
     double rawMag = Math.hypot(xInput, yInput);
     if (rawMag < 1e-6) {
       return Translation2d.kZero;
     }
     double curvedMag = Math.abs(curve.transfer(Math.min(1.0, rawMag)));
-    Rotation2d dir = new Rotation2d(xInput, yInput);
-    return new Translation2d(curvedMag * dir.getCos(), curvedMag * dir.getSin());
+    double invMag = 1.0 / rawMag;
+    return new Translation2d(curvedMag * (xInput * invMag), curvedMag * (yInput * invMag));
   }
 
   /**
    * Field-relative joystick drive command using a shared {@link PiecewiseSensitivity} curve,
-   * alliance-aware {@link FieldPositions#operatorForward()}, and automatic {@code SHOP_5X3}
-   * geofence braking.
+   * alliance-aware operator forward, and automatic bounded-arena geofence braking.
    */
   public static Command joystickDrive(
       Drive drive,
@@ -59,19 +60,12 @@ public final class DriveCommands {
       DoubleSupplier omegaSupplier,
       BooleanSupplier deadManHeldSupplier) {
     return joystickDrive(
-        drive,
-        sensitivity,
-        sensitivity,
-        xSupplier,
-        ySupplier,
-        omegaSupplier,
-        deadManHeldSupplier);
+        drive, sensitivity, sensitivity, xSupplier, ySupplier, omegaSupplier, deadManHeldSupplier);
   }
 
   /**
    * Field-relative joystick drive command using separate translation and rotation {@link
-   * PiecewiseSensitivity} curves (matching {@code New_Robot} stick response), alliance-aware {@link
-   * FieldPositions#operatorForward()}, and automatic {@code SHOP_5X3} geofence braking.
+   * PiecewiseSensitivity} curves, alliance-aware operator forward, and automatic geofence braking.
    */
   public static Command joystickDrive(
       Drive drive,
@@ -81,32 +75,32 @@ public final class DriveCommands {
       DoubleSupplier ySupplier,
       DoubleSupplier omegaSupplier,
       BooleanSupplier deadManHeldSupplier) {
+    final ChassisSpeeds scratchFieldSpeeds = new ChassisSpeeds();
     return Commands.run(
-        () -> {
-          if (!DriverStation.isTeleopEnabled()) {
-            drive.stopOutputs();
-            return;
-          }
-          Translation2d linearPct =
-              getLinearVelocityFromJoysticks(
-                  xSupplier.getAsDouble(), ySupplier.getAsDouble(), linearSensitivity);
-          double omegaPct = rotSensitivity.transfer(omegaSupplier.getAsDouble());
+            () -> {
+              if (!DriverStation.isTeleopEnabled()) {
+                drive.stopOutputs();
+                return;
+              }
+              Translation2d linearPct =
+                  getLinearVelocityFromJoysticks(
+                      xSupplier.getAsDouble(), ySupplier.getAsDouble(), linearSensitivity);
+              double omegaPct = rotSensitivity.transfer(omegaSupplier.getAsDouble());
 
-          Translation2d fieldLinearPct = linearPct.rotateBy(FieldPositions.operatorForward());
-          double maxLinear = drive.getMaxLinearSpeedMps();
-          double maxAngular = drive.getMaxAngularSpeedRadPerSec();
+              Translation2d fieldLinearPct =
+                  linearPct.rotateBy(drive.getFieldFrame().operatorForward());
+              double maxLinear = drive.getMaxLinearSpeedMps();
+              double maxAngular = drive.getMaxAngularSpeedRadPerSec();
 
-          ChassisSpeeds desiredFieldSpeeds =
-              new ChassisSpeeds(
-                  fieldLinearPct.getX() * maxLinear,
-                  fieldLinearPct.getY() * maxLinear,
-                  omegaPct * maxAngular);
-          drive.runFieldRelative(
-              desiredFieldSpeeds,
-              deadManHeldSupplier.getAsBoolean(),
-              drive.getLastVisionSightAgeSec());
-        },
-        drive)
+              scratchFieldSpeeds.vxMetersPerSecond = fieldLinearPct.getX() * maxLinear;
+              scratchFieldSpeeds.vyMetersPerSecond = fieldLinearPct.getY() * maxLinear;
+              scratchFieldSpeeds.omegaRadiansPerSecond = omegaPct * maxAngular;
+              drive.runFieldRelative(
+                  scratchFieldSpeeds,
+                  deadManHeldSupplier.getAsBoolean(),
+                  drive.getLastVisionSightAgeSec());
+            },
+            drive)
         .finallyDo(drive::stopOutputs);
   }
 
@@ -131,10 +125,16 @@ public final class DriveCommands {
         deadManHeldSupplier);
   }
 
+  private static double safeMaxAngularSpeed(double rawAngularSpeedRadPerSec) {
+    return (Double.isFinite(rawAngularSpeedRadPerSec) && rawAngularSpeedRadPerSec > 0.0)
+        ? Math.max(Drive.MIN_ANGULAR_SPEED_RAD_PER_SEC, rawAngularSpeedRadPerSec)
+        : Drive.MIN_ANGULAR_SPEED_RAD_PER_SEC;
+  }
+
   /**
    * Field-relative joystick translation paired with closed-loop heading lock and angular velocity
-   * feedforward (`headingFeedforwardRadPerSecSupplier`) to eliminate dynamic lead lag during
-   * Shoot-on-the-Move.
+   * feedforward ({@code headingFeedforwardRadPerSecSupplier}) to eliminate dynamic lead lag during
+   * Shoot-on-the-Move, refreshing {@link TrapezoidProfile.Constraints} in {@code initialize()}.
    */
   public static Command joystickDriveAtAngle(
       Drive drive,
@@ -145,7 +145,7 @@ public final class DriveCommands {
       DoubleSupplier headingFeedforwardRadPerSecSupplier,
       BooleanSupplier deadManHeldSupplier,
       Subsystem... extraRequirements) {
-    double initialMaxAngular = drive.getMaxAngularSpeedRadPerSec();
+    double initialMaxAngular = safeMaxAngularSpeed(drive.getMaxAngularSpeedRadPerSec());
     ProfiledPIDController angleController =
         new ProfiledPIDController(
             ANGLE_KP,
@@ -153,6 +153,9 @@ public final class DriveCommands {
             ANGLE_KD,
             new TrapezoidProfile.Constraints(initialMaxAngular, ANGLE_MAX_ACCEL_RAD_PER_SEC_SQ));
     angleController.enableContinuousInput(-Math.PI, Math.PI);
+
+    final double[] lastConstraintAngular = {initialMaxAngular};
+    final ChassisSpeeds scratchFieldSpeeds = new ChassisSpeeds();
 
     Subsystem[] allRequirements = new Subsystem[1 + extraRequirements.length];
     allRequirements[0] = drive;
@@ -163,45 +166,54 @@ public final class DriveCommands {
               Translation2d linearPct =
                   getLinearVelocityFromJoysticks(
                       xSupplier.getAsDouble(), ySupplier.getAsDouble(), sensitivity);
-              Translation2d fieldLinearPct = linearPct.rotateBy(FieldPositions.operatorForward());
+              Translation2d fieldLinearPct =
+                  linearPct.rotateBy(drive.getFieldFrame().operatorForward());
               double maxLinear = drive.getMaxLinearSpeedMps();
-              double maxAngular = drive.getMaxAngularSpeedRadPerSec();
+              double maxAngular = safeMaxAngularSpeed(drive.getMaxAngularSpeedRadPerSec());
 
               Rotation2d currentHeading = drive.getPose().getRotation();
               Rotation2d targetHeading = targetHeadingSupplier.get();
               double rawOmegaCmd =
-                  angleController.calculate(
-                          currentHeading.getRadians(), targetHeading.getRadians())
+                  angleController.calculate(currentHeading.getRadians(), targetHeading.getRadians())
                       + headingFeedforwardRadPerSecSupplier.getAsDouble();
               double omegaCmd = MathUtil.clamp(rawOmegaCmd, -maxAngular, maxAngular);
 
-              ChassisSpeeds desiredFieldSpeeds =
-                  new ChassisSpeeds(
-                      fieldLinearPct.getX() * maxLinear,
-                      fieldLinearPct.getY() * maxLinear,
-                      omegaCmd);
+              scratchFieldSpeeds.vxMetersPerSecond = fieldLinearPct.getX() * maxLinear;
+              scratchFieldSpeeds.vyMetersPerSecond = fieldLinearPct.getY() * maxLinear;
+              scratchFieldSpeeds.omegaRadiansPerSecond = omegaCmd;
               drive.runFieldRelative(
-                  desiredFieldSpeeds,
+                  scratchFieldSpeeds,
                   deadManHeldSupplier.getAsBoolean(),
                   drive.getLastVisionSightAgeSec());
             },
             allRequirements)
-        .beforeStarting(() -> angleController.reset(drive.getPose().getRotation().getRadians()))
+        .beforeStarting(() -> {
+          double liveMaxAngular = safeMaxAngularSpeed(drive.getMaxAngularSpeedRadPerSec());
+          if (Double.compare(liveMaxAngular, lastConstraintAngular[0]) != 0) {
+            angleController.setConstraints(
+                new TrapezoidProfile.Constraints(liveMaxAngular, ANGLE_MAX_ACCEL_RAD_PER_SEC_SQ));
+            lastConstraintAngular[0] = liveMaxAngular;
+          }
+          angleController.reset(drive.getPose().getRotation().getRadians());
+        })
         .finallyDo(drive::stopOutputs);
   }
 
   /**
    * Automated spin-in-place wheel-radius characterization command: aligns modules, rotates slowly
    * in place, integrates unwrapped gyro yaw delta against mean wheel angular displacement across
-   * all 4 swerve corners, and logs {@code Drive/WheelRadiusCharacterizationMeters}.
+   * all 4 swerve corners, and logs {@code Drive/WheelRadiusCharacterizationMeters}. Aborts with
+   * {@link DriverStation#reportError} without publishing a radius if the gyro disconnects.
    */
   public static Command wheelRadiusCharacterization(Drive drive) {
     final double omegaTargetRadPerSec = 1.0;
     final double alignDwellSec = 0.50;
     final double[] elapsedSec = new double[1];
     final boolean[] baselineCaptured = new boolean[1];
+    final boolean[] aborted = new boolean[1];
     final double[] startGyroYawRad = new double[1];
     final double[][] startWheelPosRad = new double[1][];
+    final ChassisSpeeds scratchSpinSpeeds = new ChassisSpeeds();
 
     double sumRadius = 0.0;
     CornerConfig[] corners = drive.getConfig().corners();
@@ -213,10 +225,26 @@ public final class DriveCommands {
 
     return Commands.run(
             () -> {
+              if (aborted[0]) {
+                drive.stopOutputs();
+                return;
+              }
               double dt = drive.getLoopPeriodSeconds();
               elapsedSec[0] += dt;
               if (elapsedSec[0] < alignDwellSec) {
-                drive.runVelocity(new ChassisSpeeds(0.0, 0.0, 0.05));
+                scratchSpinSpeeds.vxMetersPerSecond = 0.0;
+                scratchSpinSpeeds.vyMetersPerSecond = 0.0;
+                scratchSpinSpeeds.omegaRadiansPerSecond = 0.05;
+                drive.runVelocity(scratchSpinSpeeds);
+                return;
+              }
+              if (!drive.isGyroConnected()) {
+                aborted[0] = true;
+                drive.stopOutputs();
+                DriverStation.reportError(
+                    "WheelRadiusCharacterization aborted: gyro disconnected (refusing to publish"
+                        + " wheel radius).",
+                    false);
                 return;
               }
               if (!baselineCaptured[0]) {
@@ -225,7 +253,10 @@ public final class DriveCommands {
                 baselineCaptured[0] = true;
               }
               double ramp = Math.min(1.0, (elapsedSec[0] - alignDwellSec) / 0.50);
-              drive.runVelocity(new ChassisSpeeds(0.0, 0.0, omegaTargetRadPerSec * ramp));
+              scratchSpinSpeeds.vxMetersPerSecond = 0.0;
+              scratchSpinSpeeds.vyMetersPerSecond = 0.0;
+              scratchSpinSpeeds.omegaRadiansPerSecond = omegaTargetRadPerSec * ramp;
+              drive.runVelocity(scratchSpinSpeeds);
 
               double gyroDeltaRad = Math.abs(drive.getUnwrappedGyroYawRad() - startGyroYawRad[0]);
               double[] currentWheelPosRad = drive.getWheelRadiusCharacterizationPositionsRad();
@@ -244,15 +275,14 @@ public final class DriveCommands {
               }
             },
             drive)
-        .beforeStarting(
-            () -> {
-              elapsedSec[0] = 0.0;
-              baselineCaptured[0] = false;
-              startGyroYawRad[0] = drive.getUnwrappedGyroYawRad();
-              startWheelPosRad[0] = drive.getWheelRadiusCharacterizationPositionsRad();
-              Logger.recordOutput(
-                  "Drive/WheelRadiusCharacterizationMeters", drive.getConfig().wheelRadiusMeters());
-            })
+        .beforeStarting(() -> {
+          elapsedSec[0] = 0.0;
+          baselineCaptured[0] = false;
+          aborted[0] = false;
+          startGyroYawRad[0] = drive.getUnwrappedGyroYawRad();
+          startWheelPosRad[0] = drive.getWheelRadiusCharacterizationPositionsRad();
+        })
+        .until(() -> aborted[0])
         .finallyDo(drive::stopOutputs);
   }
 
@@ -265,9 +295,7 @@ public final class DriveCommands {
             Units.Seconds.of(6.0),
             state -> Logger.recordOutput("Drive/SysIdTranslationState", state.toString())),
         new SysIdRoutine.Mechanism(
-            (Voltage volts) -> drive.runDriveCharacterization(volts.in(Units.Volts)),
-            null,
-            drive));
+            (Voltage volts) -> drive.runDriveCharacterization(volts.in(Units.Volts)), null, drive));
   }
 
   /** Creates a WPILib {@link SysIdRoutine} for swerve steer azimuth characterization (6 V cap). */
@@ -279,12 +307,12 @@ public final class DriveCommands {
             Units.Seconds.of(6.0),
             state -> Logger.recordOutput("Drive/SysIdSteerState", state.toString())),
         new SysIdRoutine.Mechanism(
-            (Voltage volts) -> drive.runSteerCharacterization(volts.in(Units.Volts)),
-            null,
-            drive));
+            (Voltage volts) -> drive.runSteerCharacterization(volts.in(Units.Volts)), null, drive));
   }
 
-  /** Creates a WPILib {@link SysIdRoutine} for in-place swerve rotation characterization (4 V cap). */
+  /**
+   * Creates a WPILib {@link SysIdRoutine} for in-place swerve rotation characterization (4 V cap).
+   */
   public static SysIdRoutine createRotationSysIdRoutine(Drive drive) {
     return new SysIdRoutine(
         new SysIdRoutine.Config(
@@ -298,9 +326,10 @@ public final class DriveCommands {
             drive));
   }
 
-  public static Command sysIdTranslationQuasistatic(
-      Drive drive, SysIdRoutine.Direction direction) {
-    return createTranslationSysIdRoutine(drive).quasistatic(direction).finallyDo(drive::stopOutputs);
+  public static Command sysIdTranslationQuasistatic(Drive drive, SysIdRoutine.Direction direction) {
+    return createTranslationSysIdRoutine(drive)
+        .quasistatic(direction)
+        .finallyDo(drive::stopOutputs);
   }
 
   public static Command sysIdTranslationDynamic(Drive drive, SysIdRoutine.Direction direction) {

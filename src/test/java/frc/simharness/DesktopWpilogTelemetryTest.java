@@ -50,13 +50,12 @@ public class DesktopWpilogTelemetryTest {
     if (Files.exists(outDir)) {
       try (Stream<Path> walk = Files.walk(outDir)) {
         walk.sorted(Comparator.reverseOrder())
-            .forEach(
-                p -> {
-                  try {
-                    Files.deleteIfExists(p);
-                  } catch (IOException ignored) {
-                  }
-                });
+            .forEach(p -> {
+              try {
+                Files.deleteIfExists(p);
+              } catch (IOException ignored) {
+              }
+            });
       }
     }
     Files.createDirectories(outDir);
@@ -100,7 +99,8 @@ public class DesktopWpilogTelemetryTest {
       while (robot.getRobotContainer() == null && System.currentTimeMillis() < waitDeadlineMs) {
         Thread.sleep(25);
       }
-      assertNotNull(robot.getRobotContainer(), "RobotContainer must initialize inside startCompetition");
+      assertNotNull(
+          robot.getRobotContainer(), "RobotContainer must initialize inside startCompetition");
       assertEquals(
           expectedIdentity,
           robot.getRobotContainer().getIdentity(),
@@ -129,7 +129,8 @@ public class DesktopWpilogTelemetryTest {
         }
         Thread.sleep(100);
       }
-      assertTrue(sawEnabledHeartbeat, "Atomic robot state file must report STATE=ENABLED during run");
+      assertTrue(
+          sawEnabledHeartbeat, "Atomic robot state file must report STATE=ENABLED during run");
 
       driverSim.setLeftY(0.0);
       driverSim.setRightX(0.0);
@@ -141,7 +142,8 @@ public class DesktopWpilogTelemetryTest {
 
       robot.endCompetition();
       robotThread.join(10_000L);
-      assertFalse(robotThread.isAlive(), "Robot loop thread must terminate cleanly on endCompetition()");
+      assertFalse(
+          robotThread.isAlive(), "Robot loop thread must terminate cleanly on endCompetition()");
       if (threadFailure[0] != null) {
         throw new AssertionError("Robot loop threw an exception", threadFailure[0]);
       }
@@ -168,12 +170,17 @@ public class DesktopWpilogTelemetryTest {
     assertFalse(wpilogs.isEmpty(), "Expected AdvantageKit WPILOGWriter to produce a .wpilog file");
 
     Path logFile = wpilogs.get(0);
-    assertTrue(Files.size(logFile) > 50_000L, "30s .wpilog must contain substantial telemetry data");
+    assertTrue(
+        Files.size(logFile) > 50_000L, "30s .wpilog must contain substantial telemetry data");
 
     FluxWpiLogCodec.ParsedLog parsed = FluxWpiLogCodec.read(logFile);
     assertTrue(
         parsed.durationSeconds() >= Math.max(1.0, durationSec - 2.0),
-        "Logged duration must cover ~" + durationSec + "s (actual=" + parsed.durationSeconds() + ")");
+        "Logged duration must cover ~"
+            + durationSec
+            + "s (actual="
+            + parsed.durationSeconds()
+            + ")");
 
     WpilogScan scan = scanWpilogEntries(logFile);
     String loggedIdentity = scan.stringValues.get("/RealMetadata/RobotIdentity");
@@ -200,6 +207,22 @@ public class DesktopWpilogTelemetryTest {
         loggedConfigSha,
         "ConfigSHA256 metadata must be recorded before Logger.start() and match FluxFig boot SHA");
 
+    String loggedDirMeta = scan.stringValues.get("/RealMetadata/LogDirectory");
+    if (loggedDirMeta == null) {
+      loggedDirMeta = scan.stringValues.get("/Metadata/LogDirectory");
+    }
+    assertNotNull(loggedDirMeta, "LogDirectory metadata must be recorded");
+    assertTrue(
+        loggedDirMeta.startsWith("SIM/"),
+        "Desktop simulation LogDirectory metadata must be sanitized to SIM/<leaf> (got "
+            + loggedDirMeta
+            + ")");
+    assertFalse(
+        loggedDirMeta.contains("/home/")
+            || loggedDirMeta.contains("/Users/")
+            || loggedDirMeta.toLowerCase(Locale.ROOT).contains("/usr/" + "local/google"),
+        "LogDirectory metadata must never leak absolute workstation paths: " + loggedDirMeta);
+
     assertTrue(
         scan.hasNonEmptyDoubleArrayEndingWith("Drive/Module0/OdometryTimestamps"),
         "Drive/Module0/OdometryTimestamps must be logged with non-empty samples");
@@ -213,16 +236,20 @@ public class DesktopWpilogTelemetryTest {
             && scan.hasEntryEndingWith("Drive/Module0/DrivePositionRad"),
         "Drive module voltage, velocity, and position channels must be logged");
     assertTrue(
-        scan.hasEntryEndingWith("Drive/CanBusUtilizationPct")
+        scan.hasEntryEndingWith("Drive/CanBusStatusOk")
+            && scan.hasEntryEndingWith("Drive/CanBusUtilization")
+            && scan.hasEntryEndingWith("Drive/CanBusUtilizationPct")
             && scan.hasEntryEndingWith("Drive/CanBusOffCount")
             && scan.hasEntryEndingWith("Drive/CanBusTxFullCount")
-            && scan.hasEntryEndingWith("Drive/RioCanUtilizationPct"),
-        "CAN bus utilization and error counter channels must be logged");
+            && scan.hasEntryEndingWith("Drive/RioCanUtilizationPct")
+            && scan.hasEntryEndingWith("Drive/RioCanBusOffCount")
+            && scan.hasEntryEndingWith("Drive/RioCanTxFullCount"),
+        "CAN bus status, utilization, and error counter channels must be logged");
     for (double pct : scan.doubleSeriesEndingWith("Drive/CanBusUtilizationPct")) {
-      assertTrue(Double.isFinite(pct) && pct >= 0.0 && pct <= 100.0);
+      assertTrue(Double.isNaN(pct) || (pct >= 0.0 && pct <= 100.0));
     }
     for (double pct : scan.doubleSeriesEndingWith("Drive/RioCanUtilizationPct")) {
-      assertTrue(Double.isFinite(pct) && pct >= 0.0 && pct <= 100.0);
+      assertTrue(Double.isNaN(pct) || (pct >= 0.0 && pct <= 100.0));
     }
     assertTrue(
         scan.hasEntryEndingWith("Shooter/AppliedVoltage")

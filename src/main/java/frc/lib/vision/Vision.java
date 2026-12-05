@@ -10,24 +10,28 @@ import edu.wpi.first.math.numbers.N1;
 import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Timer;
+import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.lib.fluxfig.FluxFig.CameraSpec;
 import frc.lib.safety.FaultSupervisor;
+import frc.lib.util.FieldFrame;
 import frc.lib.util.FieldPositions;
 import frc.lib.vision.VisionIO.ObservationType;
 import frc.lib.vision.VisionIO.PoseObservation;
+import frc.lib.vision.VisionIO.RawTagObservation;
 import frc.lib.vision.VisionIO.VisionIOInputs;
 import java.util.Arrays;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.littletonrobotics.junction.Logger;
 import org.littletonrobotics.junction.networktables.LoggedNetworkBoolean;
 
 /**
  * Multi-camera AprilTag vision subsystem that drains the entire unread frame queue from ALL cameras
  * every cycle (zero round-robin), computes quadratic {@code 0.01 * d^2 / N^2} covariance, enforces
- * finite-value, {@code 0.30 s} peak yaw-rate ({@code 1.6 rad/s}), {@code 5 deg} tilt, {@code 2.0
- * s} auto-start ignore, and timestamp freshness gates, checks {@link FieldPositions} bounds, and
- * quarantines bent camera mounts via {@link FaultSupervisor}.
+ * finite-value, {@code 0.30 s} peak yaw-rate ({@code 1.6 rad/s}), {@code 5 deg} tilt, {@code 2.0 s}
+ * auto-start ignore, and timestamp freshness gates, checks {@link FieldFrame} bounds, guards
+ * blackout re-entry covariance, and quarantines bent camera mounts via {@link FaultSupervisor}.
  */
 public class Vision extends SubsystemBase {
   public static final double MAX_AMBIGUITY = 0.30;
@@ -39,6 +43,8 @@ public class Vision extends SubsystemBase {
   public static final double MIN_LINEAR_STD_DEV_METERS = 0.01;
   public static final double MIN_ANGULAR_STD_DEV_RAD = 0.05;
   public static final double QUARANTINE_STDDEV_MULTIPLIER = 5.0;
+  public static final double BLACKOUT_REENTRY_STDDEV_MULTIPLIER = 2.5;
+  public static final int BLACKOUT_REENTRY_FRAMES = 5;
   public static final double MAX_CONSENSUS_PAIR_DT_SEC = 0.015;
 
   /** Spectrum 3847 + 6328-2026 vision motion and timing rejection gates. */
@@ -53,6 +59,7 @@ public class Vision extends SubsystemBase {
   public static final String VISION_ENABLED_NT_KEY = "/SmartDashboard/Vision/Enabled";
 
   private static final int YAW_HISTORY_CAPACITY = 64;
+  private static final RawTagObservation[] EMPTY_RAW_TAGS = new RawTagObservation[0];
 
   @FunctionalInterface
   public interface VisionConsumer {
@@ -71,9 +78,9 @@ public class Vision extends SubsystemBase {
   private final double[] latestCameraPoseTimestampSec;
   private final double[] scratchPeerDistances;
   private final boolean[] scratchWasQuarantined;
-  private boolean twoCameraTieActive = false;
   private final CameraSpec[] configs;
   private final FaultSupervisor faultSupervisor;
+  private final Supplier<FieldFrame> fieldFrameSupplier;
   private final LoggedNetworkBoolean visionEnabledInput;
 
   private final double[] yawSampleTimestamps = new double[YAW_HISTORY_CAPACITY];
@@ -81,6 +88,9 @@ public class Vision extends SubsystemBase {
   private int yawSampleWriteIdx = 0;
   private int yawSampleCount = 0;
 
+  private boolean twoCameraTieActive = false;
+  private boolean wasInTagBlackout = false;
+  private int blackoutReentryFramesRemaining = 0;
   private double latestTiltRad = 0.0;
   private boolean wasAutonomousEnabled = false;
   private double autoEnableStartSec = -1.0;
@@ -99,11 +109,37 @@ public class Vision extends SubsystemBase {
       FaultSupervisor faultSupervisor,
       CameraSpec[] configs,
       VisionIO... ios) {
-    if (configs.length != ios.length) {
+    this(consumer, faultSupervisor, FieldPositions::getActiveFrame, configs, ios);
+  }
+
+  public Vision(
+      VisionConsumer consumer,
+      FaultSupervisor faultSupervisor,
+      FieldFrame fieldFrame,
+      CameraSpec[] configs,
+      VisionIO... ios) {
+    this(
+        consumer,
+        faultSupervisor,
+        (fieldFrame != null) ? () -> fieldFrame : FieldPositions::getActiveFrame,
+        configs,
+        ios);
+  }
+
+  public Vision(
+      VisionConsumer consumer,
+      FaultSupervisor faultSupervisor,
+      Supplier<FieldFrame> fieldFrameSupplier,
+      CameraSpec[] configs,
+      VisionIO... ios) {
+    if (configs == null || ios == null || configs.length != ios.length) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
       throw new IllegalArgumentException("CameraSpec count must match VisionIO count");
     }
     this.consumer = consumer;
     this.faultSupervisor = faultSupervisor;
+    this.fieldFrameSupplier =
+        (fieldFrameSupplier != null) ? fieldFrameSupplier : FieldPositions::getActiveFrame;
     this.configs = configs;
     this.ios = ios;
     this.inputs = new VisionIOInputs[ios.length];
@@ -146,6 +182,7 @@ public class Vision extends SubsystemBase {
    * {@code WPILOGReader} replay verification without mutating global HAL simulation hooks.
    */
   public void periodicAtTimestamp(double nowSec) {
+    FieldFrame activeFrame = fieldFrameSupplier.get();
     boolean autoEnabled = DriverStation.isAutonomous() && DriverStation.isEnabled();
     if (autoEnabled && !wasAutonomousEnabled) {
       autoEnableStartSec = nowSec;
@@ -157,6 +194,7 @@ public class Vision extends SubsystemBase {
             && (nowSec - autoEnableStartSec) < AUTO_START_VISION_IGNORE_SEC;
 
     int totalVisibleTags = 0;
+    int rawTagObsCount = 0;
 
     for (int camIdx = 0; camIdx < ios.length; camIdx++) {
       latestCameraPose[camIdx] = null;
@@ -165,11 +203,20 @@ public class Vision extends SubsystemBase {
       Logger.processInputs(cameraLogKeys[camIdx], inputs[camIdx]);
       totalFramesDrained += inputs[camIdx].framesDrainedThisCycle;
       totalVisibleTags += inputs[camIdx].tagIds.length;
+      rawTagObsCount += inputs[camIdx].tagObservations.length;
     }
 
+    boolean tagBlackout = false;
     if (faultSupervisor != null) {
-      faultSupervisor.updateTagVisibility(totalVisibleTags);
+      tagBlackout = faultSupervisor.updateTagVisibility(totalVisibleTags);
+      if (wasInTagBlackout && !tagBlackout && totalVisibleTags > 0) {
+        blackoutReentryFramesRemaining = BLACKOUT_REENTRY_FRAMES;
+      }
+      wasInTagBlackout = tagBlackout;
     }
+    Logger.recordOutput("Vision/TagBlackout", tagBlackout);
+    Logger.recordOutput("Vision/BlackoutReentryActive", blackoutReentryFramesRemaining > 0);
+    Logger.recordOutput("Vision/RawTagObservationCount", rawTagObsCount);
 
     double peakYawRateRadPerSec = getRecentPeakYawRateRadPerSec(nowSec);
     boolean visionEnabled = isVisionEnabled();
@@ -196,7 +243,7 @@ public class Vision extends SubsystemBase {
     // Populate per-camera consensus poses strictly from post-filter accepted observations.
     for (int camIdx = 0; camIdx < ios.length; camIdx++) {
       for (PoseObservation obs : inputs[camIdx].poseObservations) {
-        if (passesObservationGates(obs, nowSec, motionGateTripped)
+        if (passesObservationGates(obs, nowSec, motionGateTripped, activeFrame)
             && (latestCameraPose[camIdx] == null
                 || obs.timestampSec() >= latestCameraPoseTimestampSec[camIdx])) {
           latestCameraPose[camIdx] = obs.robotPose().toPose2d();
@@ -225,8 +272,7 @@ public class Vision extends SubsystemBase {
 
     for (int camIdx = 0; camIdx < ios.length; camIdx++) {
       double camScalar = configs[camIdx].stdDevScalar();
-      boolean quarantined =
-          faultSupervisor != null && faultSupervisor.isCameraQuarantined(camIdx);
+      boolean quarantined = faultSupervisor != null && faultSupervisor.isCameraQuarantined(camIdx);
       boolean degradedConsensus = quarantined || twoCameraTieActive;
       double degradedMultiplier = degradedConsensus ? QUARANTINE_STDDEV_MULTIPLIER : 1.0;
 
@@ -245,12 +291,12 @@ public class Vision extends SubsystemBase {
           continue;
         }
 
-        Pose2d pose2d = obs.robotPose().toPose2d();
-        if (failsQualityOrFieldGates(obs, pose2d)) {
+        if (failsQualityOrFieldGates(obs, activeFrame)) {
           rejectedObservations++;
           continue;
         }
 
+        Pose2d pose2d = obs.robotPose().toPose2d();
         acceptedObservations++;
         if (!quarantined) {
           lastTagSightTimestampSec = Math.max(lastTagSightTimestampSec, obsTs);
@@ -259,14 +305,21 @@ public class Vision extends SubsystemBase {
           latestAcceptedPose = pose2d;
         }
 
+        double reentryMultiplier = 1.0;
+        if (blackoutReentryFramesRemaining > 0) {
+          reentryMultiplier = BLACKOUT_REENTRY_STDDEV_MULTIPLIER;
+          blackoutReentryFramesRemaining--;
+        }
+
         double tagCount = Math.max(1, obs.tagCount());
         double clampedDist = Math.max(MIN_AVG_TAG_DIST_METERS, obs.avgTagDistMeters());
         double stdDevFactor = (clampedDist * clampedDist) / (tagCount * tagCount);
-        // Apply quarantine/tie de-weighting AFTER nominal floors so close-range multi-tag frames
-        // never collapse back to 1x nominal covariance.
+        double totalMultiplier = degradedMultiplier * reentryMultiplier;
+        // Apply quarantine/tie/re-entry de-weighting AFTER nominal floors so close-range multi-tag
+        // frames never collapse back to 1x nominal covariance.
         double linearStdDev =
             Math.max(MIN_LINEAR_STD_DEV_METERS, LINEAR_STD_DEV_BASELINE * stdDevFactor * camScalar)
-                * degradedMultiplier;
+                * totalMultiplier;
         boolean trustYaw =
             obs.type() != ObservationType.MEGATAG_2
                 && !(obs.type() == ObservationType.PHOTONVISION && obs.tagCount() <= 1);
@@ -279,7 +332,7 @@ public class Vision extends SubsystemBase {
                 ? Math.max(
                         MIN_ANGULAR_STD_DEV_RAD,
                         ANGULAR_STD_DEV_BASELINE * stdDevFactor * camScalar)
-                    * degradedMultiplier
+                    * totalMultiplier
                 : Double.POSITIVE_INFINITY;
 
         consumer.accept(
@@ -304,23 +357,24 @@ public class Vision extends SubsystemBase {
         || (nowSec > MAX_OBS_AGE_SEC && (nowSec - obsTs) > MAX_OBS_AGE_SEC);
   }
 
-  private static boolean failsQualityOrFieldGates(PoseObservation obs, Pose2d pose2d) {
+  private static boolean failsQualityOrFieldGates(PoseObservation obs, FieldFrame frame) {
+    Pose3d pose3d = obs.robotPose();
     return obs.tagCount() <= 0
         || obs.ambiguity() < 0.0
         || (obs.tagCount() == 1 && obs.ambiguity() > MAX_AMBIGUITY)
-        || Math.abs(obs.robotPose().getZ()) > MAX_Z_ERROR_METERS
-        || !FieldPositions.isInsideField(pose2d.getX(), pose2d.getY(), FIELD_MARGIN_METERS);
+        || Math.abs(pose3d.getZ()) > MAX_Z_ERROR_METERS
+        || !frame.isInsideField(pose3d.getX(), pose3d.getY(), FIELD_MARGIN_METERS);
   }
 
   private static boolean passesObservationGates(
-      PoseObservation obs, double nowSec, boolean motionGateTripped) {
+      PoseObservation obs, double nowSec, boolean motionGateTripped, FieldFrame frame) {
     if (!isFinitePoseObservation(obs)) {
       return false;
     }
     if (motionGateTripped || isStaleOrFuture(obs.timestampSec(), nowSec)) {
       return false;
     }
-    return !failsQualityOrFieldGates(obs, obs.robotPose().toPose2d());
+    return !failsQualityOrFieldGates(obs, frame);
   }
 
   public static boolean isFinitePoseObservation(PoseObservation obs) {
@@ -356,13 +410,10 @@ public class Vision extends SubsystemBase {
     if (absTilt >= MAX_ODOMETRY_TILT_RAD) {
       return 0.0;
     }
-    return 1.0
-        - (absTilt - MAX_VISION_TILT_RAD) / (MAX_ODOMETRY_TILT_RAD - MAX_VISION_TILT_RAD);
+    return 1.0 - (absTilt - MAX_VISION_TILT_RAD) / (MAX_ODOMETRY_TILT_RAD - MAX_VISION_TILT_RAD);
   }
 
   private void auditInterCameraConsensus(Pose2d[] latestCameraPose) {
-    // Snapshot quarantine state before auditing so updating camera i never shifts the peer set
-    // seen by later cameras in the same cycle.
     boolean allCamerasQuarantined = latestCameraPose.length >= 2;
     for (int k = 0; k < latestCameraPose.length; k++) {
       scratchWasQuarantined[k] = faultSupervisor.isCameraQuarantined(k);
@@ -370,8 +421,6 @@ public class Vision extends SubsystemBase {
         allCamerasQuarantined = false;
       }
     }
-    // Compare each camera against time-aligned non-quarantined peers (or all time-aligned peers
-    // when every camera is quarantined so a transient shock cannot deadlock recovery forever).
     for (int i = 0; i < latestCameraPose.length; i++) {
       if (latestCameraPose[i] == null || !Double.isFinite(latestCameraPoseTimestampSec[i])) {
         continue;
@@ -396,9 +445,6 @@ public class Vision extends SubsystemBase {
       }
       Arrays.sort(scratchPeerDistances, 0, peers);
       double medianDist = scratchPeerDistances[(peers - 1) / 2];
-      // Two unquarantined cameras form an unbreakable tie on disagreement: flag disagreement and
-      // de-weight both rather than quarantining whichever index comes first. Agreeing 2-camera
-      // frames and quarantined cameras still pass to faultSupervisor so streaks reset/recover.
       if (!scratchWasQuarantined[i] && peers < 2) {
         if (medianDist > FaultSupervisor.CAMERA_OUTLIER_THRESHOLD_METERS) {
           twoCameraTieActive = true;
@@ -407,6 +453,14 @@ public class Vision extends SubsystemBase {
       }
       faultSupervisor.auditCameraDiscrepancy(i, medianDist);
     }
+  }
+
+  /** Returns the latest raw 6-DOF tag observations logged by camera {@code cameraIndex}. */
+  public RawTagObservation[] getLatestRawTagObservations(int cameraIndex) {
+    if (cameraIndex < 0 || cameraIndex >= inputs.length) {
+      return EMPTY_RAW_TAGS;
+    }
+    return inputs[cameraIndex].tagObservations;
   }
 
   public int getTotalFramesDrained() {
@@ -429,9 +483,10 @@ public class Vision extends SubsystemBase {
     return lastTagSightTimestampSec;
   }
 
-  /** Feeds current gyro yaw, yaw rate, and seeded state to all camera IOs for MT1 -> MT2 handoff. */
-  public void setRobotOrientation(
-      Rotation2d yaw, double yawRateRadPerSec, boolean gyroSeeded) {
+  /**
+   * Feeds current gyro yaw, yaw rate, and seeded state to all camera IOs for MT1 -> MT2 handoff.
+   */
+  public void setRobotOrientation(Rotation2d yaw, double yawRateRadPerSec, boolean gyroSeeded) {
     setRobotOrientation(yaw, yawRateRadPerSec, gyroSeeded, 0.0);
   }
 
@@ -444,9 +499,11 @@ public class Vision extends SubsystemBase {
     }
   }
 
-  /** Records a motion sample at an explicit timestamp for deterministic 0.30 s yaw-rate lookback tests. */
-  public void recordMotionSample(
-      double yawRateRadPerSec, double maxTiltRad, double timestampSec) {
+  /**
+   * Records a motion sample at an explicit timestamp for deterministic 0.30 s yaw-rate lookback
+   * tests.
+   */
+  public void recordMotionSample(double yawRateRadPerSec, double maxTiltRad, double timestampSec) {
     if (Double.isFinite(maxTiltRad)) {
       latestTiltRad = Math.abs(maxTiltRad);
     }

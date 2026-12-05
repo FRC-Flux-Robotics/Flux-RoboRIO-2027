@@ -9,15 +9,20 @@ import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import frc.lib.commands.DriveToPose;
 import frc.lib.drive.Drive;
+import frc.lib.util.FieldFrame;
 import frc.lib.util.FieldPositions;
+import frc.lib.util.FieldPositions.FieldProfile;
 import frc.lib.util.SafeAutoBuilder;
 import frc.robot.RobotContainer;
 import frc.robot.Superstructure;
 import frc.robot.Superstructure.State;
 import frc.robot.util.ShotCalculator;
 import frc.robot.util.ShotCalculator.ShotSolution;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Pure WPILib Autonomous {@link Command} Definitions for {@code Flux-RoboRIO-2027} ({@code FUEL}).
@@ -25,15 +30,15 @@ import java.util.Map;
  * <p>Provides:
  *
  * <ol>
- *   <li>{@link #createStudentDefaultAuto(Drive, Superstructure, ShotCalculator)} — Empty starter
- *       autonomous routine (selected by default in {@code Auto/Chooser} and rendered by {@code
- *       ./gradlew renderAuto}) where students build and visualize their own 2026 autonomous
- *       routine.
- *   <li><b>Track A (Fixed Code Moves):</b> {@link #createFixedMovesExampleAuto(Drive,
- *       Superstructure, ShotCalculator)} and {@link #createExampleSquareCircleAndShootAuto(Drive,
- *       Superstructure, ShotCalculator)} demonstrating relative moves ({@link #driveRelative}),
- *       timed velocity moves ({@link #driveTimedVelocity}), loop-counted waits ({@link
- *       #waitLoopSeconds}), and field-pose PID ({@link DriveToPose}).
+ *   <li>{@link #createStudentDefaultAuto(Drive, Superstructure, ShotCalculator)} — Student starter
+ *       autonomous routine (rendered by {@code ./gradlew renderAuto}) where students build and
+ *       visualize their own 2026 autonomous routine.
+ *   <li><b>Track A (Fixed Code Moves):</b> {@link #createFixedMovesExampleAuto}, {@link
+ *       #createExampleSquareCircleAndShootAuto}, and {@link #createCustomFieldMultiWaypointAuto}
+ *       demonstrating relative moves ({@link #driveRelative}), timed velocity moves ({@link
+ *       #driveTimedVelocity}), loop-counted waits ({@link #waitLoopSeconds}), field-pose PID
+ *       ({@link DriveToPose}), and {@link SafeAutoBuilder} + {@link FieldFrame} multi-waypoint
+ *       cruising.
  *   <li><b>Track B (PathPlanner {@code .path} Moves):</b> {@link #createFullCyclePathPlannerAuto},
  *       {@link #createHubToDepotShowcaseAuto}, {@link #createHubToDepotAuto}, {@link
  *       #createLeftToDepotAuto}, and {@link #createRightToDepotAuto} demonstrating {@link
@@ -43,7 +48,8 @@ import java.util.Map;
  * </ol>
  */
 public final class StudentAutoRoutines {
-  public static final String DEFAULT_STUDENT_AUTO_NAME = "STUDENT: Left-Right-Left-Shoot Autonomous";
+  public static final String DEFAULT_STUDENT_AUTO_NAME =
+      "STUDENT: Left-Right-Left-Shoot Autonomous";
   public static final String FIXED_MOVES_AUTO_NAME = "EXAMPLE: 2026 Fixed Code Moves + Hub Shoot";
   public static final String FULL_CYCLE_PATHPLANNER_AUTO_NAME =
       "EXAMPLE: 2026 PathPlanner 2-Path (Hub to Depot + Collect)";
@@ -53,68 +59,59 @@ public final class StudentAutoRoutines {
   public static final String LEFT_TO_DEPOT_AUTO_NAME = "EXAMPLE: 2026 Left to Depot 2-Volley";
   public static final String RIGHT_TO_DEPOT_AUTO_NAME = "EXAMPLE: 2026 Right to Depot 2-Volley";
   public static final String EXAMPLE_AUTO_NAME = "EXAMPLE: 2026 Wing Square, Circle & Shoot";
+  public static final String CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME =
+      "EXAMPLE: M3.4 Custom-Field Multi-Waypoint Auto";
+
+  public static final double CUSTOM_WAYPOINT_CRUISE_SPEED_MPS = 2.0;
 
   private StudentAutoRoutines() {}
 
+  private static void prepShortRangeFromTable(
+      Superstructure superstructure, ShotCalculator shotCalculator) {
+    ShotSolution preset = shotCalculator.getShortRangePreset();
+    superstructure.prepShot(preset.shooterRps(), preset.hoodRotations());
+  }
+
+  private static void prepMidRangeFromTable(
+      Superstructure superstructure, ShotCalculator shotCalculator) {
+    ShotSolution preset = shotCalculator.getMidRangePreset();
+    superstructure.prepShot(preset.shooterRps(), preset.hoodRotations());
+  }
+
   /**
-   * Default Student 2026 Autonomous Routine (selected by default in {@code Auto/Chooser} and
-   * rendered by {@code ./gradlew renderAuto}).
+   * Default Student 2026 Autonomous Routine (rendered by {@code ./gradlew renderAuto}).
    *
-   * <p>Starts empty at {@code (3.10m, 4.05m, 0°)} in front of the 2026 Blue Hub so you can build
-   * and visualize your own 15-second autonomous routine from scratch.
+   * <p>Starts at {@code (3.10m, 4.05m, 0°)} in front of the 2026 Blue Hub so students can build and
+   * visualize their own 15-second autonomous routine.
    */
   public static Command createStudentDefaultAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
-    // STUDENT: Build your own 15-second 2026 autonomous routine inside Commands.sequence(...) below, then run `./gradlew renderAuto` and open `build/auto-sim/student-auto.html`!
-    // Track A — Fixed Code Moves (see createFixedMovesExampleAuto & createExampleSquareCircleAndShootAuto below):
-    //   • Relative move:   driveRelative(drive, 1.20, 0.0, 0.0, 2.0)        // forward +X m, left +Y m, turn +CCW deg
-    //   • Turn in place:   driveRelative(drive, 0.0, 0.0, -90.0, 1.2)
-    //   • Timed velocity:  driveTimedVelocity(drive, -0.80, 0.0, 0.0, 0.8)  // vx m/s, vy m/s, omega deg/s, seconds
-    //   • Field pose PID:  withLoopTimeout(new DriveToPose(drive, new Pose2d(2.55, 2.55, Rotation2d.fromDegrees(40.0))), 2.2)
-    //   • Wait / timeout:  use waitLoopSeconds(0.5) & withLoopTimeout(cmd, 2.0) — NOT Commands.waitSeconds / .withTimeout!
-    // Track B — PathPlanner .path Moves (see createFullCyclePathPlannerAuto & createHubToDepotAuto below):
-    //   • Snap start pose: resetPoseToPathStart(drive, "Hub to Depot")      // auto-reads start pose of any .path file
-    //   • Follow .path:    withLoopTimeout(drive.followPathCommand("Hub to Depot"), 5.5)
-    //                      (paths in deploy/pathplanner/paths/: "Hub to Depot", "Left to Depot", "Right to Depot", "Collect")
-    // Shooting & Intake Helpers:
-    //   • Toggle intake:   Commands.runOnce(() -> superstructure.requestState(State.INTAKING))
-    //   • Aim & shoot Hub: createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.0)
-    //   • Orbit & shoot:   createShootOnTheMoveCircleCommand(drive, superstructure, shotCalculator, 0.80, 3.0)
-    return Commands.sequence
-    (
-        Commands.runOnce
-        (
-            () ->
-            {
-                drive.setPose(new Pose2d(3.10, 4.05, Rotation2d.kZero));
-                // superstructure.requestState(State.IDLE); // OG code
-                superstructure.prepShot
-                (
-                    Superstructure.DEFAULT_SHORT_SHOOTER_RPS,
-                    Superstructure.DEFAULT_SHORT_HOOD_ROT
-                );
-            }
-        ),
-        createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.0),
-        Commands.runOnce(() -> superstructure.requestState(State.INTAKING)),
-        driveRelative(drive, 0.0, 0.0, -90.0, 2.0),
-        driveRelative(drive, 2.0, 0.0, 0.0, 3.0),
-        driveRelative(drive, 0.0, 0.0, 180.0, 2.0),
-        driveRelative(drive, 4.0, 0.0, 0.0, 4.0),
-        driveRelative(drive, 0.0, 0.0, -90.0, 2.0),
-        driveRelative(drive, 0.0, -2.0, 0.0, 3.0),
-        createAimAndShootHubCommand(drive, superstructure, shotCalculator, 4.0),
-        Commands.runOnce(() -> superstructure.requestState(State.IDLE))
-    )
-    .withName(DEFAULT_STUDENT_AUTO_NAME);
+    return Commands.sequence(
+            Commands.runOnce(
+                () -> {
+                  drive.setPose(new Pose2d(3.10, 4.05, Rotation2d.kZero));
+                  prepShortRangeFromTable(superstructure, shotCalculator);
+                },
+                drive,
+                superstructure),
+            createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.0),
+            Commands.runOnce(() -> superstructure.requestState(State.INTAKING), superstructure),
+            driveRelative(drive, 0.0, 0.0, -90.0, 2.0),
+            driveRelative(drive, 2.0, 0.0, 0.0, 3.0),
+            driveRelative(drive, 0.0, 0.0, 180.0, 2.0),
+            driveRelative(drive, 4.0, 0.0, 0.0, 4.0),
+            driveRelative(drive, 0.0, 0.0, -90.0, 2.0),
+            driveRelative(drive, 0.0, -2.0, 0.0, 3.0),
+            createAimAndShootHubCommand(drive, superstructure, shotCalculator, 4.0),
+            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
+        .withName(DEFAULT_STUDENT_AUTO_NAME);
   }
 
   /**
    * Track A Reference Example (Fixed Code Moves — zero PathPlanner files or field coordinates
    * needed): fires the 3-ball preload volley, uses {@link #driveRelative}, {@link
-   * #waitLoopSeconds}, and {@link #driveTimedVelocity} to collect both South Wing {@code FUEL}
-   * balls, turns back toward the Blue Hub, and fires the collected volley (render via {@code
-   * ./gradlew renderAuto -Pauto="Fixed Code Moves"}).
+   * #waitLoopSeconds}, and {@link #driveTimedVelocity} to collect South Wing {@code FUEL} balls,
+   * turns back toward the Blue Hub, and fires the collected volley.
    */
   public static Command createFixedMovesExampleAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
@@ -122,175 +119,304 @@ public final class StudentAutoRoutines {
             Commands.runOnce(
                 () -> {
                   drive.setPose(new Pose2d(3.10, 4.05, Rotation2d.kZero));
-                  superstructure.prepShot(
-                      Superstructure.DEFAULT_SHORT_SHOOTER_RPS,
-                      Superstructure.DEFAULT_SHORT_HOOD_ROT);
-                }),
+                  prepShortRangeFromTable(superstructure, shotCalculator);
+                },
+                drive,
+                superstructure),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.0),
-            Commands.runOnce(() -> superstructure.requestState(State.INTAKING)),
+            Commands.runOnce(() -> superstructure.requestState(State.INTAKING), superstructure),
             driveRelative(drive, -0.30, -0.80, 0.0, 1.8),
-            waitLoopSeconds(0.25),
+            waitLoopSeconds(0.25, drive.getLoopPeriodSeconds()),
             driveRelative(drive, 0.0, 0.0, -90.0, 1.2),
             driveRelative(drive, 0.70, 0.0, 0.0, 1.6),
             driveTimedVelocity(drive, -0.80, 0.0, 0.0, 0.8),
             driveRelative(drive, 0.0, 0.0, 90.0, 1.2),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.6),
-            Commands.runOnce(() -> superstructure.requestState(State.IDLE)))
+            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
         .withName(FIXED_MOVES_AUTO_NAME);
   }
 
   /**
    * Track B Reference Example (Chaining Multiple PathPlanner {@code .path} Files): snaps the robot
    * to {@code "Hub to Depot.path"} start via {@link #resetPoseToPathStart}, fires the preload
-   * volley, follows {@code "Hub to Depot"} (triggering {@code "startIntake"} and {@code
-   * "stopIntake"} event markers), fires the Depot volley, and chains {@code "Collect.path"} out to
-   * the centerline {@code X = 7.68m} to intake 3 neutral-zone {@code FUEL} balls (render via {@code
-   * ./gradlew renderAuto -Pauto="PathPlanner 2-Path"}).
+   * volley, follows {@code "Hub to Depot"}, fires the Depot volley, chains {@code "Collect.path"},
+   * and returns the superstructure cleanly to {@link State#IDLE}.
    */
   public static Command createFullCyclePathPlannerAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
+    double dtSec = drive.getLoopPeriodSeconds();
     return Commands.sequence(
             resetPoseToPathStart(drive, "Hub to Depot"),
             Commands.runOnce(
-                () ->
-                    superstructure.prepShot(
-                        Superstructure.DEFAULT_SHORT_SHOOTER_RPS,
-                        Superstructure.DEFAULT_SHORT_HOOD_ROT)),
+                () -> prepShortRangeFromTable(superstructure, shotCalculator), superstructure),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 1.8),
-            withLoopTimeout(drive.followPathCommand("Hub to Depot"), 5.2),
+            SafeAutoBuilder.withLoopTimeout(drive.followPathCommand("Hub to Depot"), 5.2, dtSec),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.0),
-            withLoopTimeout(drive.followPathCommand("Collect"), 6.0))
+            SafeAutoBuilder.withLoopTimeout(drive.followPathCommand("Collect"), 6.0, dtSec),
+            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
         .withName(FULL_CYCLE_PATHPLANNER_AUTO_NAME);
   }
 
-  /**
-   * Full 3-Volley {@code "Hub to Depot"} + South Wing Shoot-on-the-Move showcase routine (render
-   * via {@code ./gradlew renderAuto -Pauto="Hub to Depot + Wing"}):
-   *
-   * <ol>
-   *   <li>Starts at {@code (3.10m, 4.05m, 0°)} in front of the 2026 Blue Hub and fires the 3-ball
-   *       preload {@code FUEL} volley.
-   *   <li>Follows PathPlanner {@code "Hub to Depot.path"} into the Blue Depot {@code (1.024m,
-   *       6.40m) -> (0.774m, 6.40m) -> (0.774m, 5.44m)} facing {@code 180°}, triggering {@code
-   *       "startIntake"} and {@code "stopIntake"} {@code NamedCommands} to collect 3 Depot {@code
-   *       FUEL} balls and return to {@code (3.047m, 4.05m, 0°)}.
-   *   <li>Aims and fires the collected Depot {@code FUEL} volley into the Blue Hub.
-   *   <li>Sweeps the South Wing {@code (2.55m, 2.55m)} for bonus {@code FUEL} balls and finishes
-   *       with a 360° Shoot-on-the-Move orbit into the Blue Hub.
-   * </ol>
-   */
+  /** Full 3-Volley {@code "Hub to Depot"} + South Wing Shoot-on-the-Move showcase routine. */
   public static Command createHubToDepotShowcaseAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
+    double dtSec = drive.getLoopPeriodSeconds();
     return Commands.sequence(
             resetPoseToPathStart(drive, "Hub to Depot"),
             Commands.runOnce(
-                () ->
-                    superstructure.prepShot(
-                        Superstructure.DEFAULT_SHORT_SHOOTER_RPS,
-                        Superstructure.DEFAULT_SHORT_HOOD_ROT)),
+                () -> prepShortRangeFromTable(superstructure, shotCalculator), superstructure),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.0),
-            withLoopTimeout(drive.followPathCommand("Hub to Depot"), 5.4),
+            SafeAutoBuilder.withLoopTimeout(drive.followPathCommand("Hub to Depot"), 5.4, dtSec),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.4),
-            Commands.runOnce(() -> superstructure.requestState(State.INTAKING)),
-            withLoopTimeout(
-                new DriveToPose(drive, new Pose2d(2.55, 2.55, Rotation2d.fromDegrees(40.0))), 2.2),
-            createShootOnTheMoveCircleCommand(drive, superstructure, shotCalculator, 0.80, 3.0))
+            Commands.runOnce(() -> superstructure.requestState(State.INTAKING), superstructure),
+            SafeAutoBuilder.withLoopTimeout(
+                new DriveToPose(drive, new Pose2d(2.55, 2.55, Rotation2d.fromDegrees(40.0))),
+                2.2,
+                dtSec),
+            createShootOnTheMoveCircleCommand(drive, superstructure, shotCalculator, 0.80, 3.0),
+            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
         .withName(HUB_TO_DEPOT_SHOWCASE_AUTO_NAME);
   }
 
-  /**
-   * Focused 2-Volley {@code "Hub to Depot"} reference routine: snaps to {@code "Hub to Depot.path"}
-   * start, fires the 3-ball preload volley, follows PathPlanner {@code "Hub to Depot.path"} to
-   * intake 3 Depot {@code FUEL} balls, and fires the Depot volley into the Blue Hub.
-   */
+  /** Focused 2-Volley {@code "Hub to Depot"} reference routine. */
   public static Command createHubToDepotAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
+    double dtSec = drive.getLoopPeriodSeconds();
     return Commands.sequence(
             resetPoseToPathStart(drive, "Hub to Depot"),
             Commands.runOnce(
-                () ->
-                    superstructure.prepShot(
-                        Superstructure.DEFAULT_SHORT_SHOOTER_RPS,
-                        Superstructure.DEFAULT_SHORT_HOOD_ROT)),
+                () -> prepShortRangeFromTable(superstructure, shotCalculator), superstructure),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.2),
-            withLoopTimeout(drive.followPathCommand("Hub to Depot"), 5.8),
+            SafeAutoBuilder.withLoopTimeout(drive.followPathCommand("Hub to Depot"), 5.8, dtSec),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.6),
-            Commands.runOnce(() -> superstructure.requestState(State.IDLE)))
+            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
         .withName(HUB_TO_DEPOT_AUTO_NAME);
   }
 
-  /**
-   * Left-Start 2-Volley {@code "Left to Depot"} reference routine: snaps to {@code "Left to
-   * Depot.path"} start {@code (3.10m, 6.55m, 0°)}, fires preload into the Blue Hub, follows
-   * PathPlanner {@code "Left to Depot.path"} into the Blue Depot, and fires the collected Depot
-   * volley.
-   */
+  /** Left-Start 2-Volley {@code "Left to Depot"} reference routine. */
   public static Command createLeftToDepotAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
+    double dtSec = drive.getLoopPeriodSeconds();
     return Commands.sequence(
             resetPoseToPathStart(drive, "Left to Depot"),
             Commands.runOnce(
-                () ->
-                    superstructure.prepShot(
-                        Superstructure.DEFAULT_MID_SHOOTER_RPS,
-                        Superstructure.DEFAULT_MID_HOOD_ROT)),
+                () -> prepMidRangeFromTable(superstructure, shotCalculator), superstructure),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.2),
-            withLoopTimeout(drive.followPathCommand("Left to Depot"), 6.2),
+            SafeAutoBuilder.withLoopTimeout(drive.followPathCommand("Left to Depot"), 6.2, dtSec),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.6),
-            Commands.runOnce(() -> superstructure.requestState(State.IDLE)))
+            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
         .withName(LEFT_TO_DEPOT_AUTO_NAME);
   }
 
-  /**
-   * Right-Start 2-Volley {@code "Right to Depot"} reference routine: snaps to {@code "Right to
-   * Depot.path"} start {@code (3.10m, 1.55m, 0°)}, fires preload into the Blue Hub, follows
-   * PathPlanner {@code "Right to Depot.path"} into the Blue Depot, and fires the collected Depot
-   * volley.
-   */
+  /** Right-Start 2-Volley {@code "Right to Depot"} reference routine. */
   public static Command createRightToDepotAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
+    double dtSec = drive.getLoopPeriodSeconds();
     return Commands.sequence(
             resetPoseToPathStart(drive, "Right to Depot"),
             Commands.runOnce(
-                () ->
-                    superstructure.prepShot(
-                        Superstructure.DEFAULT_MID_SHOOTER_RPS,
-                        Superstructure.DEFAULT_MID_HOOD_ROT)),
+                () -> prepMidRangeFromTable(superstructure, shotCalculator), superstructure),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.2),
-            withLoopTimeout(drive.followPathCommand("Right to Depot"), 6.8),
+            SafeAutoBuilder.withLoopTimeout(drive.followPathCommand("Right to Depot"), 6.8, dtSec),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.6),
-            Commands.runOnce(() -> superstructure.requestState(State.IDLE)))
+            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
         .withName(RIGHT_TO_DEPOT_AUTO_NAME);
   }
 
-  /**
-   * Reference Example Autonomous Routine on the 2026 REBUILT field: starts at {@code (2.0, 2.6,
-   * 0°)}, drives a rectangle on the Blue Wing while intaking floor {@code FUEL}, aims and fires at
-   * the Blue Hub {@code (4.626, 4.035)}, and drives a 360° circle orbit.
-   */
+  /** Reference Example Autonomous Routine on the 2026 REBUILT field. */
   public static Command createExampleSquareCircleAndShootAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
+    double dtSec = drive.getLoopPeriodSeconds();
     return Commands.sequence(
             Commands.runOnce(
                 () -> {
                   drive.setPose(new Pose2d(2.0, 2.6, Rotation2d.kZero));
                   superstructure.requestState(State.INTAKING);
-                }),
-            withLoopTimeout(new DriveToPose(drive, new Pose2d(3.3, 2.6, Rotation2d.kZero)), 2.0),
-            withLoopTimeout(
-                new DriveToPose(drive, new Pose2d(3.3, 5.3, Rotation2d.fromDegrees(90.0))), 2.2),
-            withLoopTimeout(
-                new DriveToPose(drive, new Pose2d(1.8, 5.3, Rotation2d.fromDegrees(180.0))), 2.0),
-            withLoopTimeout(new DriveToPose(drive, new Pose2d(2.1, 4.21, Rotation2d.kZero)), 2.0),
+                },
+                drive,
+                superstructure),
+            SafeAutoBuilder.withLoopTimeout(
+                new DriveToPose(drive, new Pose2d(3.3, 2.6, Rotation2d.kZero)), 2.0, dtSec),
+            SafeAutoBuilder.withLoopTimeout(
+                new DriveToPose(drive, new Pose2d(3.3, 5.3, Rotation2d.fromDegrees(90.0))),
+                2.2,
+                dtSec),
+            SafeAutoBuilder.withLoopTimeout(
+                new DriveToPose(drive, new Pose2d(1.8, 5.3, Rotation2d.fromDegrees(180.0))),
+                2.0,
+                dtSec),
+            SafeAutoBuilder.withLoopTimeout(
+                new DriveToPose(drive, new Pose2d(2.1, 4.21, Rotation2d.kZero)), 2.0, dtSec),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.4),
-            createShootOnTheMoveCircleCommand(drive, superstructure, shotCalculator, 0.85, 4.4))
+            createShootOnTheMoveCircleCommand(drive, superstructure, shotCalculator, 0.85, 4.4),
+            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
         .withName(EXAMPLE_AUTO_NAME);
   }
 
   /**
+   * M3.4 Custom-Field Multi-Waypoint Autonomous Routine ({@code 1.5-2.5 m/s} cruise, wrapped in
+   * {@link SafeAutoBuilder} + {@link FieldFrame}): dynamically builds an alliance-aware or
+   * custom-arena-bounded 4-waypoint circuit inside {@code drive.getFieldFrame()}, enforces {@code
+   * SafeAutoBuilder} pre-flight/runtime bounds and speed/collision guards, and finishes cleanly in
+   * {@link State#IDLE}.
+   */
+  public static Command createCustomFieldMultiWaypointAuto(
+      Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
+    return Commands.defer(
+            () ->
+                createCustomFieldMultiWaypointAuto(
+                    drive,
+                    superstructure,
+                    shotCalculator,
+                    resolveDefaultCustomFieldWaypoints(drive.getFieldFrame()),
+                    CUSTOM_WAYPOINT_CRUISE_SPEED_MPS),
+            Set.of(drive, superstructure))
+        .withName(CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME);
+  }
+
+  /**
+   * Parameterized M3.4 multi-waypoint autonomous routine validating {@code waypoints} against
+   * {@link SafeAutoBuilder} and {@code drive::getFieldFrame} while cruising strictly within {@code
+   * [1.5, 2.5] m/s}.
+   */
+  public static Command createCustomFieldMultiWaypointAuto(
+      Drive drive,
+      Superstructure superstructure,
+      ShotCalculator shotCalculator,
+      List<Pose2d> waypoints,
+      double cruiseSpeedMps) {
+    double clampedCruiseMps = MathUtil.clamp(cruiseSpeedMps, 1.5, 2.5);
+    List<Pose2d> safeWaypoints =
+        (waypoints != null && !waypoints.isEmpty())
+            ? List.copyOf(waypoints)
+            : resolveDefaultCustomFieldWaypoints(drive.getFieldFrame());
+
+    Command follower = createWaypointCruiseCommand(drive, safeWaypoints, clampedCruiseMps);
+    Command guardedCircuit =
+        SafeAutoBuilder.wrap(
+            follower,
+            () -> safeWaypoints,
+            clampedCruiseMps,
+            drive::getPose,
+            drive::getChassisSpeeds,
+            drive::stopOutputs,
+            SafeAutoBuilder.Limits.DEFAULT,
+            drive::getLoopPeriodSeconds,
+            drive::getFieldFrame);
+
+    return Commands.sequence(
+            Commands.runOnce(
+                () -> {
+                  drive.setPose(safeWaypoints.get(0));
+                  prepShortRangeFromTable(superstructure, shotCalculator);
+                },
+                drive,
+                superstructure),
+            createAimAndShootHubCommand(drive, superstructure, shotCalculator, 1.8),
+            Commands.runOnce(() -> superstructure.requestState(State.INTAKING), superstructure),
+            guardedCircuit,
+            createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.2),
+            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
+        .withName(CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME);
+  }
+
+  /** Resolves safe interior waypoints for either a full/half field or bounded custom/shop arena. */
+  public static List<Pose2d> resolveDefaultCustomFieldWaypoints(FieldFrame frame) {
+    FieldFrame active = (frame != null) ? frame : FieldPositions.getActiveFrame();
+    if (active.effectiveFieldProfile() == FieldProfile.SHOP_5X3) {
+      double cx = 0.5 * (active.shopMinX() + active.shopMaxX());
+      double cy = 0.5 * (active.shopMinY() + active.shopMaxY());
+      double halfSpanX = Math.max(0.35, (active.shopLengthMeters() * 0.5) - 0.90);
+      double halfSpanY = Math.max(0.30, (active.shopWidthMeters() * 0.5) - 0.90);
+      return List.of(
+          new Pose2d(cx - halfSpanX * 0.6, cy, Rotation2d.kZero),
+          new Pose2d(cx + halfSpanX * 0.6, cy + halfSpanY * 0.6, Rotation2d.fromDegrees(45.0)),
+          new Pose2d(cx + halfSpanX * 0.6, cy - halfSpanY * 0.6, Rotation2d.fromDegrees(-45.0)),
+          new Pose2d(cx - halfSpanX * 0.6, cy, Rotation2d.kZero));
+    }
+    List<Pose2d> bluePoses =
+        List.of(
+            new Pose2d(3.10, 4.05, Rotation2d.kZero),
+            new Pose2d(2.35, 5.55, Rotation2d.fromDegrees(120.0)),
+            new Pose2d(1.65, 3.05, Rotation2d.fromDegrees(-60.0)),
+            new Pose2d(2.85, 3.85, Rotation2d.kZero));
+    List<Pose2d> resolved = new ArrayList<>(bluePoses.size());
+    for (Pose2d p : bluePoses) {
+      resolved.add(active.forAlliance(p));
+    }
+    return resolved;
+  }
+
+  private static Command createWaypointCruiseCommand(
+      Drive drive, List<Pose2d> waypoints, double cruiseSpeedMps) {
+    final int[] targetIdx = {1};
+    final int[] loops = {0};
+    final int maxLoopsPerLeg = 140;
+    return new Command() {
+      {
+        addRequirements(drive);
+      }
+
+      @Override
+      public void initialize() {
+        targetIdx[0] = (waypoints.size() > 1) ? 1 : 0;
+        loops[0] = 0;
+      }
+
+      @Override
+      public void execute() {
+        loops[0]++;
+        if (targetIdx[0] >= waypoints.size()) {
+          drive.stopOutputs();
+          return;
+        }
+        Pose2d current = drive.getPose();
+        Pose2d goal = waypoints.get(targetIdx[0]);
+        double dx = goal.getX() - current.getX();
+        double dy = goal.getY() - current.getY();
+        double dist = Math.hypot(dx, dy);
+        double headingErrRad =
+            MathUtil.angleModulus(goal.getRotation().minus(current.getRotation()).getRadians());
+        if (dist <= 0.14 && Math.abs(headingErrRad) <= Math.toRadians(8.0)) {
+          targetIdx[0]++;
+          loops[0] = 0;
+          if (targetIdx[0] >= waypoints.size()) {
+            drive.stopOutputs();
+            return;
+          }
+          goal = waypoints.get(targetIdx[0]);
+          dx = goal.getX() - current.getX();
+          dy = goal.getY() - current.getY();
+          dist = Math.hypot(dx, dy);
+          headingErrRad =
+              MathUtil.angleModulus(goal.getRotation().minus(current.getRotation()).getRadians());
+        }
+        double speed =
+            MathUtil.clamp(
+                dist * 2.8, 0.35, Math.min(cruiseSpeedMps, drive.getMaxLinearSpeedMps()));
+        double vxField = (dist > 1e-4) ? (dx / dist) * speed : 0.0;
+        double vyField = (dist > 1e-4) ? (dy / dist) * speed : 0.0;
+        double maxOmega = drive.getMaxAngularSpeedRadPerSec();
+        double omega = MathUtil.clamp(headingErrRad * 4.5, -maxOmega, maxOmega);
+        drive.runVelocity(
+            ChassisSpeeds.fromFieldRelativeSpeeds(vxField, vyField, omega, current.getRotation()));
+      }
+
+      @Override
+      public boolean isFinished() {
+        return targetIdx[0] >= waypoints.size() || loops[0] >= maxLoopsPerLeg;
+      }
+
+      @Override
+      public void end(boolean interrupted) {
+        drive.stopOutputs();
+      }
+    };
+  }
+
+  /**
    * Returns all named 2026 autonomous routines registered for {@code Auto/Chooser} and {@code
-   * ./gradlew renderAuto -Pauto="<name>"}. Students can register their own named routines here to
-   * compare and visualize multiple autos without overwriting {@link #createStudentDefaultAuto}.
+   * ./gradlew renderAuto -Pauto="<name>"}.
    */
   public static Map<String, Command> createNamedAutos(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
@@ -305,8 +431,7 @@ public final class StudentAutoRoutines {
     autos.put(
         HUB_TO_DEPOT_SHOWCASE_AUTO_NAME,
         createHubToDepotShowcaseAuto(drive, superstructure, shotCalculator));
-    autos.put(
-        HUB_TO_DEPOT_AUTO_NAME, createHubToDepotAuto(drive, superstructure, shotCalculator));
+    autos.put(HUB_TO_DEPOT_AUTO_NAME, createHubToDepotAuto(drive, superstructure, shotCalculator));
     autos.put(
         LEFT_TO_DEPOT_AUTO_NAME, createLeftToDepotAuto(drive, superstructure, shotCalculator));
     autos.put(
@@ -314,6 +439,9 @@ public final class StudentAutoRoutines {
     autos.put(
         EXAMPLE_AUTO_NAME,
         createExampleSquareCircleAndShootAuto(drive, superstructure, shotCalculator));
+    autos.put(
+        CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME,
+        createCustomFieldMultiWaypointAuto(drive, superstructure, shotCalculator));
     return autos;
   }
 
@@ -331,10 +459,11 @@ public final class StudentAutoRoutines {
     final Pose2d[] goalPose = {Pose2d.kZero};
     Transform2d delta =
         new Transform2d(forwardMeters, leftMeters, Rotation2d.fromDegrees(turnDegrees));
-    return withLoopTimeout(
+    return SafeAutoBuilder.withLoopTimeout(
         new DriveToPose(drive, () -> goalPose[0], () -> true)
             .beforeStarting(() -> goalPose[0] = drive.getPose().plus(delta)),
-        timeoutSeconds);
+        timeoutSeconds,
+        drive.getLoopPeriodSeconds());
   }
 
   /**
@@ -350,25 +479,32 @@ public final class StudentAutoRoutines {
       double durationSeconds) {
     ChassisSpeeds speeds =
         new ChassisSpeeds(vxRobotMps, vyRobotMps, Math.toRadians(omegaDegPerSec));
-    return withLoopTimeout(Commands.run(() -> drive.runVelocity(speeds), drive), durationSeconds)
+    return SafeAutoBuilder.withLoopTimeout(
+            Commands.run(() -> drive.runVelocity(speeds), drive),
+            durationSeconds,
+            drive.getLoopPeriodSeconds())
         .finallyDo(drive::stopOutputs);
   }
 
   /**
    * Resets {@link Drive} odometry to the starting pose of {@code pathName} ({@code
-   * src/main/deploy/pathplanner/paths/<pathName>.path}) so newly drawn PathPlanner GUI paths pass
-   * {@link SafeAutoBuilder} start-pose checks without hardcoding coordinates.
+   * src/main/deploy/pathplanner/paths/<pathName>.path}) while requiring {@link Drive}.
    */
   public static Command resetPoseToPathStart(Drive drive, String pathName) {
-    return Commands.runOnce(() -> drive.getPathStartingPose(pathName).ifPresent(drive::setPose));
+    return Commands.runOnce(
+        () -> drive.getPathStartingPose(pathName).ifPresent(drive::setPose), drive);
+  }
+
+  /** Pauses a command sequence for {@code durationSeconds} using deterministic loop counting. */
+  public static Command waitLoopSeconds(double durationSeconds) {
+    return SafeAutoBuilder.waitLoopSeconds(durationSeconds);
   }
 
   /**
-   * Pauses a command sequence for {@code durationSeconds} using deterministic 50 Hz (20 ms) loop
-   * counting (safe in both real-robot execution and fast-forward {@code ./gradlew renderAuto}).
+   * Pauses a command sequence for {@code durationSeconds} parameterized on {@code loopPeriodSec}.
    */
-  public static Command waitLoopSeconds(double durationSeconds) {
-    return SafeAutoBuilder.waitLoopSeconds(durationSeconds);
+  public static Command waitLoopSeconds(double durationSeconds, double loopPeriodSec) {
+    return SafeAutoBuilder.waitLoopSeconds(durationSeconds, loopPeriodSec);
   }
 
   /**
@@ -381,8 +517,8 @@ public final class StudentAutoRoutines {
       Superstructure superstructure,
       ShotCalculator shotCalculator,
       double durationSeconds) {
-    final int maxLoops = Math.max(1, (int) Math.round(durationSeconds / 0.020));
     final int[] loops = {0};
+    final int[] maxLoops = {1};
 
     return Commands.run(
             () -> {
@@ -394,33 +530,36 @@ public final class StudentAutoRoutines {
                   shotCalculator.calculate(
                       pose,
                       fieldSpeeds,
-                      FieldPositions.forAlliance(RobotContainer.HUB_TARGET_METERS));
+                      drive.getFieldFrame().forAlliance(RobotContainer.HUB_TARGET_METERS));
               double yawErrRad =
                   MathUtil.angleModulus(
                       sol.driveAimHeading().minus(pose.getRotation()).getRadians());
               boolean inRange = shotCalculator.isInRange(sol.effectiveDistanceMeters());
               superstructure.applyShotSolution(sol, true, Math.abs(yawErrRad), inRange);
 
-              double maxAngular = drive.getConfig().maxAngularSpeedRadPerSec();
+              double maxAngular = drive.getMaxAngularSpeedRadPerSec();
               double omegaCmd = MathUtil.clamp(yawErrRad * 6.5, -maxAngular, maxAngular);
               drive.runVelocity(new ChassisSpeeds(0.0, 0.0, omegaCmd));
               loops[0]++;
             },
             drive,
             superstructure)
-        .beforeStarting(() -> loops[0] = 0)
-        .until(() -> loops[0] >= maxLoops)
-        .finallyDo(
-            () -> {
-              drive.stopOutputs();
-              superstructure.requestState(State.IDLE);
-            });
+        .beforeStarting(() -> {
+          loops[0] = 0;
+          double dtSec = Math.max(0.002, drive.getLoopPeriodSeconds());
+          maxLoops[0] = Math.max(1, (int) Math.round(durationSeconds / dtSec));
+        })
+        .until(() -> loops[0] >= maxLoops[0])
+        .finallyDo(() -> {
+          drive.stopOutputs();
+          superstructure.requestState(State.IDLE);
+        });
   }
 
   /**
    * Drives a continuous 360° holonomic circle of radius {@code radiusMeters} while locking robot
-   * heading onto the 2026 Blue Hub with {@link ShotCalculator} Shoot-on-the-Move lead compensation
-   * and firing {@code FUEL} balls.
+   * heading onto the Hub with {@link ShotCalculator} Shoot-on-the-Move lead compensation and firing
+   * {@code FUEL} balls.
    */
   public static Command createShootOnTheMoveCircleCommand(
       Drive drive,
@@ -428,14 +567,15 @@ public final class StudentAutoRoutines {
       ShotCalculator shotCalculator,
       double radiusMeters,
       double durationSeconds) {
-    final int maxLoops = Math.max(1, (int) Math.round(durationSeconds / 0.020));
     final int[] loops = {0};
+    final int[] maxLoops = {1};
     final double omegaOrbit = (2.0 * Math.PI) / Math.max(0.5, durationSeconds);
     final double tangentialSpeed = radiusMeters * omegaOrbit;
 
     return Commands.run(
             () -> {
-              double elapsedSec = loops[0] * 0.020;
+              double dtSec = Math.max(0.002, drive.getLoopPeriodSeconds());
+              double elapsedSec = loops[0] * dtSec;
               double angle = omegaOrbit * elapsedSec;
               double vxField = tangentialSpeed * Math.cos(angle);
               double vyField = -tangentialSpeed * Math.sin(angle);
@@ -445,19 +585,17 @@ public final class StudentAutoRoutines {
                   shotCalculator.calculate(
                       pose,
                       new ChassisSpeeds(vxField, vyField, 0.0),
-                      FieldPositions.forAlliance(RobotContainer.HUB_TARGET_METERS));
+                      drive.getFieldFrame().forAlliance(RobotContainer.HUB_TARGET_METERS));
               double yawErrRad =
                   MathUtil.angleModulus(
                       sol.driveAimHeading().minus(pose.getRotation()).getRadians());
               boolean inRange = shotCalculator.isInRange(sol.effectiveDistanceMeters());
               superstructure.applyShotSolution(sol, true, Math.abs(yawErrRad), inRange);
 
-              double maxAngular = drive.getConfig().maxAngularSpeedRadPerSec();
+              double maxAngular = drive.getMaxAngularSpeedRadPerSec();
               double omegaCmd =
                   MathUtil.clamp(
-                      yawErrRad * 6.5 + sol.headingFeedforwardRadPerSec(),
-                      -maxAngular,
-                      maxAngular);
+                      yawErrRad * 6.5 + sol.headingFeedforwardRadPerSec(), -maxAngular, maxAngular);
 
               drive.runVelocity(
                   ChassisSpeeds.fromFieldRelativeSpeeds(
@@ -466,13 +604,16 @@ public final class StudentAutoRoutines {
             },
             drive,
             superstructure)
-        .beforeStarting(() -> loops[0] = 0)
-        .until(() -> loops[0] >= maxLoops)
-        .finallyDo(
-            () -> {
-              drive.stopOutputs();
-              superstructure.requestState(State.IDLE);
-            });
+        .beforeStarting(() -> {
+          loops[0] = 0;
+          double dtSec = Math.max(0.002, drive.getLoopPeriodSeconds());
+          maxLoops[0] = Math.max(1, (int) Math.round(durationSeconds / dtSec));
+        })
+        .until(() -> loops[0] >= maxLoops[0])
+        .finallyDo(() -> {
+          drive.stopOutputs();
+          superstructure.requestState(State.IDLE);
+        });
   }
 
   /**

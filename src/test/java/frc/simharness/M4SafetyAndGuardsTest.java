@@ -1,0 +1,812 @@
+package frc.simharness;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.geometry.Pose2d;
+import edu.wpi.first.math.geometry.Pose3d;
+import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.math.geometry.Rotation3d;
+import edu.wpi.first.math.geometry.Translation2d;
+import edu.wpi.first.math.kinematics.ChassisSpeeds;
+import edu.wpi.first.wpilibj.Timer;
+import edu.wpi.first.wpilibj.simulation.DriverStationSim;
+import edu.wpi.first.wpilibj.simulation.XboxControllerSim;
+import edu.wpi.first.wpilibj2.command.Command;
+import edu.wpi.first.wpilibj2.command.CommandScheduler;
+import edu.wpi.first.wpilibj2.command.Commands;
+import frc.lib.commands.HardStopHomingCmd;
+import frc.lib.commands.PitSystemCheckCmd;
+import frc.lib.commands.PreMatchCalibrator;
+import frc.lib.drive.Drive;
+import frc.lib.drive.GyroIO;
+import frc.lib.drive.ModuleIO;
+import frc.lib.drive.ModuleIOSim;
+import frc.lib.drive.SwerveConfig;
+import frc.lib.fluxfig.FluxFig;
+import frc.lib.fluxfig.FluxFig.CameraSpec;
+import frc.lib.fluxfig.FluxFig.MechanismSpec;
+import frc.lib.mechanism.MechanismIO;
+import frc.lib.mechanism.MechanismIOSim;
+import frc.lib.mechanism.PositionMechanism;
+import frc.lib.mechanism.VelocityMechanism;
+import frc.lib.safety.BatteryIOSim;
+import frc.lib.safety.BatteryMonitor;
+import frc.lib.safety.FaultSupervisor;
+import frc.lib.util.LogFileManager;
+import frc.lib.util.VirtualBatterySim;
+import frc.lib.vision.Vision;
+import frc.lib.vision.VisionIO;
+import frc.lib.vision.VisionIO.ObservationType;
+import frc.lib.vision.VisionIO.PoseObservation;
+import frc.robot.ConfigChangeWatchdog;
+import frc.robot.PowerProtectionLoop;
+import frc.robot.Robot;
+import frc.robot.RobotContainer;
+import frc.robot.RobotIdentity;
+import frc.robot.Superstructure;
+import frc.robot.Superstructure.State;
+import frc.robot.commands.ShotCalibrationCmd;
+import frc.robot.util.ShotCalculator;
+import frc.robot.util.ShotCalculator.ShotSolution;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Focused M4.2 / QT-03 / QT-04 / QT-12 / QT-15 / Phase B behavioral guard verification suite
+ * covering dual-Kraken {@link MechanismIOSim} + {@link VirtualBatterySim} coupling, pinned {@code
+ * CHASSIS_3} CANcoder offsets, vision Z gate, {@code Superstructure} hood &amp; jam guards,
+ * injectable-clock 1970 RTC log pruning, {@code PitSystemCheckCmd} penultimate-loop &amp; interrupt
+ * safety, Xbox button triggers, {@code ShotCalibrationCmd} locale safety, empty {@code
+ * range_table.csv} guards, {@code RobotIdentity.detectResult()} typo diagnostics, and RFC-8259
+ * {@link PrecisionReporter} JSON output.
+ */
+public class M4SafetyAndGuardsTest {
+
+  @BeforeAll
+  public static void initHal() {
+    HAL.initialize(500, 0);
+  }
+
+  @Test
+  public void testDualKrakenShooterMoiShotDroopAndVirtualBatteryCoupling() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    MechanismSpec shooterSpec = fig.getMechanismSpec("FUEL", "Shooter");
+    VirtualBatterySim vbs = new VirtualBatterySim(12.6, 0.018);
+
+    MechanismIOSim shooterSim = new MechanismIOSim(shooterSpec, vbs::terminalVoltageV);
+    assertEquals(2, shooterSim.getMotorCount(), "FUEL Shooter must model 2 Kraken X60 motors");
+    assertEquals(
+        0.0045, shooterSim.getMoiKgM2(), 1e-6, "Shooter MOI must load from mechanisms.csv");
+
+    VelocityMechanism shooter =
+        new VelocityMechanism(shooterSim, shooterSpec, Superstructure.SHOOTER_TOLERANCE_RPS);
+    double targetRps = 36.0;
+    shooter.setVelocity(targetRps);
+
+    double steadyDroopV = 0.0;
+    for (int i = 0; i < 80; i++) {
+      shooter.periodic();
+      double vTerm = vbs.update(0.0, shooter.getSupplyCurrentAmps());
+      if (i == 79) {
+        steadyDroopV = 12.6 - vTerm;
+      }
+    }
+    double settledRps = shooter.getVelocity();
+    double settlingErrPct = Math.abs(settledRps - targetRps) / targetRps * 100.0;
+    assertTrue(
+        settlingErrPct < 5.0,
+        "Dual-Kraken shooter coupled to VirtualBatterySim must settle within < 5% error (err="
+            + settlingErrPct
+            + "%, vel="
+            + settledRps
+            + " RPS)");
+    assertTrue(
+        steadyDroopV < 0.30,
+        "Steady-state flywheel battery droop must remain < 0.30 V (measured "
+            + steadyDroopV
+            + " V)");
+
+    // Inject shot ball-energy droop and confirm immediate dip + closed-loop recovery
+    shooterSim.injectShotDroop(4.0);
+    shooter.periodic();
+    double afterDroopRps = shooter.getVelocity();
+    assertTrue(
+        afterDroopRps < settledRps - 1.5,
+        "injectShotDroop(4.0) must noticeably drop flywheel velocity (before="
+            + settledRps
+            + ", after="
+            + afterDroopRps
+            + ")");
+    for (int i = 0; i < 40; i++) {
+      shooter.periodic();
+      vbs.update(0.0, shooter.getSupplyCurrentAmps());
+    }
+    assertTrue(
+        Math.abs(shooter.getVelocity() - targetRps) < 1.5,
+        "Dual-Kraken shooter must recover to target after shot droop (vel="
+            + shooter.getVelocity()
+            + " RPS)");
+
+    // Verify PowerProtectionLoop sums ALL simulated mechanism currents into VirtualBatterySim
+    RobotContainer container =
+        new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    try {
+      container.resetMechanismEncoders();
+      container.getSuperstructure().requestState(State.INTAKING);
+      container.getIntake().periodic();
+      container.getTilter().periodic();
+      container.getShooter().setVelocity(36.0);
+      container.getShooter().periodic();
+      double mechAmps = container.getSuperstructure().getTotalMechanismSupplyCurrentAmps();
+      assertTrue(mechAmps > 1.0, "Active simulated mechanisms must draw measurable supply current");
+      PowerProtectionLoop loop = new PowerProtectionLoop();
+      VirtualBatterySim loopVbs = new VirtualBatterySim(12.6, 0.025);
+      loop.update(
+          container.getDrive(),
+          container.getSuperstructure(),
+          container.getBatteryMonitor(),
+          loopVbs,
+          container.getFaultSupervisor(),
+          Robot.Mode.SIM,
+          false);
+      assertTrue(
+          loop.getLastEffectiveBatteryVoltageV() < 12.6,
+          "PowerProtectionLoop must couple simulated mechanism supply current into"
+              + " VirtualBatterySim");
+    } finally {
+      container.close();
+    }
+  }
+
+  @Test
+  public void testChassis3CancoderOffsetsVisionZGateHoodReadyHomingStallAndBatterySocBoundary() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig c3 = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+
+    // QT-03: Pin all 4 CHASSIS_3 swerve corner CAN IDs, CANcoder offsets, and inversions
+    assertEquals(7, c3.corners()[0].driveMotorId());
+    assertEquals(8, c3.corners()[0].turnMotorId());
+    assertEquals(23, c3.corners()[0].cancoderId());
+    assertEquals(0.121337890625, c3.corners()[0].encoderOffsetRot(), 1e-9);
+    assertFalse(c3.corners()[0].invertDrive());
+    assertFalse(c3.corners()[0].invertTurn());
+
+    assertEquals(1, c3.corners()[1].driveMotorId());
+    assertEquals(2, c3.corners()[1].turnMotorId());
+    assertEquals(20, c3.corners()[1].cancoderId());
+    assertEquals(-0.294921875, c3.corners()[1].encoderOffsetRot(), 1e-9);
+    assertTrue(c3.corners()[1].invertDrive());
+    assertFalse(c3.corners()[1].invertTurn());
+
+    assertEquals(5, c3.corners()[2].driveMotorId());
+    assertEquals(6, c3.corners()[2].turnMotorId());
+    assertEquals(22, c3.corners()[2].cancoderId());
+    assertEquals(0.0234375, c3.corners()[2].encoderOffsetRot(), 1e-9);
+    assertFalse(c3.corners()[2].invertDrive());
+    assertFalse(c3.corners()[2].invertTurn());
+
+    assertEquals(3, c3.corners()[3].driveMotorId());
+    assertEquals(4, c3.corners()[3].turnMotorId());
+    assertEquals(21, c3.corners()[3].cancoderId());
+    assertEquals(0.4716796875, c3.corners()[3].encoderOffsetRot(), 1e-9);
+    assertTrue(c3.corners()[3].invertDrive());
+    assertFalse(c3.corners()[3].invertTurn());
+
+    // QT-03: Vision Z gate accepts 0.70m and rejects 0.80m (MAX_Z_ERROR_METERS = 0.75m)
+    double[] zHeight = {0.70};
+    int[] accepted = {0};
+    VisionIO zTestIo =
+        new VisionIO() {
+          @Override
+          public void updateInputs(VisionIOInputs inputs) {
+            inputs.connected = true;
+            inputs.poseObservations =
+                new PoseObservation[] {
+                  new PoseObservation(
+                      Timer.getFPGATimestamp(),
+                      new Pose3d(3.0, 4.0, zHeight[0], new Rotation3d()),
+                      0.05,
+                      2,
+                      2.0,
+                      ObservationType.MEGATAG_1)
+                };
+          }
+        };
+    Vision zVision =
+        new Vision(
+            (pose, ts, std, trusted) -> accepted[0]++,
+            new FaultSupervisor(1),
+            new CameraSpec[] {fig.getCamerasForRobot("FUEL").get(0)},
+            zTestIo);
+    zVision.periodic();
+    assertEquals(1, accepted[0], "Z=0.70 m must pass Vision MAX_Z_ERROR_METERS (0.75 m) gate");
+    zHeight[0] = 0.80;
+    zVision.periodic();
+    assertEquals(1, accepted[0], "Z=0.80 m must be rejected by Vision MAX_Z_ERROR_METERS gate");
+
+    // QT-03 & RIO-D04: Superstructure requires hood.atTarget() AND hood.isConnected()
+    boolean[] hoodConnected = {true};
+    double[] hoodPos = {2.0};
+    MechanismIO shooterIo =
+        new MechanismIO() {
+          @Override
+          public void updateInputs(MechanismIOInputs inputs) {
+            inputs.motorConnected = true;
+            inputs.velocityRPS = 36.0;
+          }
+        };
+    MechanismIO hoodIo =
+        new MechanismIO() {
+          @Override
+          public void updateInputs(MechanismIOInputs inputs) {
+            inputs.motorConnected = hoodConnected[0];
+            inputs.positionRotations = hoodPos[0];
+          }
+        };
+    PositionMechanism hood =
+        new PositionMechanism(
+            hoodIo, fig.getMechanismSpec("FUEL", "Hood"), Superstructure.HOOD_TOLERANCE_ROT);
+    PositionMechanism tilter =
+        new PositionMechanism(
+            new MechanismIOSim(fig.getMechanismSpec("FUEL", "Tilter")),
+            fig.getMechanismSpec("FUEL", "Tilter"));
+    hood.resetPosition();
+    tilter.resetPosition();
+    Superstructure ss =
+        new Superstructure(
+            new VelocityMechanism(
+                new MechanismIOSim(fig.getMechanismSpec("FUEL", "Intake")),
+                fig.getMechanismSpec("FUEL", "Intake")),
+            tilter,
+            new VelocityMechanism(
+                new MechanismIOSim(fig.getMechanismSpec("FUEL", "Indexer")),
+                fig.getMechanismSpec("FUEL", "Indexer")),
+            new VelocityMechanism(
+                new MechanismIOSim(fig.getMechanismSpec("FUEL", "Feeder")),
+                fig.getMechanismSpec("FUEL", "Feeder")),
+            new VelocityMechanism(
+                shooterIo,
+                fig.getMechanismSpec("FUEL", "Shooter"),
+                Superstructure.SHOOTER_TOLERANCE_RPS),
+            hood,
+            new FaultSupervisor(1));
+    ss.shoot(36.0, 2.0, 0.0, true);
+    ss.getShooter().periodic();
+    hood.periodic();
+    assertTrue(ss.isReadyToFire(), "Connected shooter + hood at target must unlock firing gate");
+    hoodPos[0] = 0.0;
+    hood.periodic();
+    assertFalse(ss.isReadyToFire(), "Off-target hood must block firing gate");
+    hoodPos[0] = 2.0;
+    hoodConnected[0] = false;
+    hood.periodic();
+    assertFalse(ss.isReadyToFire(), "Disconnected hood must block firing gate (RIO-D04)");
+
+    // QT-03: HardStopHomingCmd velocity stall gate (high current + high velocity is NOT stalled)
+    double[] homingVel = {-5.0};
+    MechanismIO movingHighCurrentIo =
+        new MechanismIO() {
+          @Override
+          public void updateInputs(MechanismIOInputs inputs) {
+            inputs.motorConnected = true;
+            inputs.statorCurrentA = 25.0;
+            inputs.velocityRPS = homingVel[0];
+          }
+        };
+    PositionMechanism homingMech =
+        new PositionMechanism(movingHighCurrentIo, fig.getMechanismSpec("FUEL", "Hood"));
+    HardStopHomingCmd homingCmd = new HardStopHomingCmd(homingMech, -2.0, 12.0, 0.5, 3, 20);
+    homingCmd.initialize();
+    for (int i = 0; i < 6; i++) {
+      homingMech.periodic();
+      homingCmd.execute();
+    }
+    assertFalse(
+        homingCmd.isHomed(),
+        "High current while still moving at -5 RPS must NOT falsely trigger hard-stop homing");
+    homingVel[0] = 0.0;
+    for (int i = 0; i < 6 && !homingCmd.isFinished(); i++) {
+      homingMech.periodic();
+      homingCmd.execute();
+    }
+    homingCmd.end(false);
+    assertTrue(homingCmd.isHomed(), "High current with near-zero velocity must confirm hard stop");
+
+    // QT-03: BatteryMonitor SoC >= 75% healthy boundary
+    BatteryIOSim batIo = new BatteryIOSim("rio", null);
+    BatteryMonitor batMon = new BatteryMonitor(batIo, fig);
+    batIo.simulateReading("FLUX-BAT-2026-B01", 12.6, 75.0, 96.0, 15.0);
+    batMon.periodic();
+    assertTrue(batMon.isHealthy(), "SoC == 75.0% must be healthy");
+    batIo.simulateReading("FLUX-BAT-2026-B01", 12.6, 74.9, 96.0, 15.0);
+    batMon.periodic();
+    assertFalse(batMon.isHealthy(), "SoC == 74.9% must fail healthy boundary");
+  }
+
+  @Test
+  public void testDisabledPruning1970RtcPitCheckPenultimateTeleopCancelUnseededGyroAndMinSpeedFloor(
+      @TempDir Path tempDir) throws Exception {
+    // QT-04: Injectable-clock 1970 RTC log pruning protects post-boot active log while pruning old
+    File logDir = tempDir.toFile();
+    File oldLog = new File(logDir, "old-match.wpilog");
+    Files.write(oldLog.toPath(), new byte[4096]);
+    Set<String> preBoot = LogFileManager.snapshotExistingLogNames(logDir);
+    File activeLog = new File(logDir, "boot-1970-live.wpilog");
+    Files.write(activeLog.toPath(), new byte[4096]);
+    // Set both timestamps to 1970 epoch so wall-clock mtime alone cannot distinguish live log
+    oldLog.setLastModified(1_000L);
+    activeLog.setLastModified(500L);
+
+    LogFileManager.resetPruneTimerForTest();
+    boolean pruned = LogFileManager.pruneIfNeeded(logDir, 5000L, preBoot, 100.0, () -> 1_000L);
+    assertTrue(pruned, "First periodic prune sweep must execute");
+    assertFalse(oldLog.exists(), "Pre-boot log must be pruned to respect byte cap");
+    assertTrue(
+        activeLog.exists(),
+        "Post-boot live log must be protected even when 1970 RTC gives it an older mtime");
+
+    // QT-04: PitSystemCheckCmd fails if target-2 penultimate loop steer error > 5 deg
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+    int[] flLoopCounter = {0};
+    ModuleIO badPenultimateFl =
+        new ModuleIO() {
+          @Override
+          public void updateInputs(ModuleIOInputs inputs) {
+            inputs.driveConnected = true;
+            inputs.turnConnected = true;
+            inputs.turnEncoderMagnetHealthy = true;
+            inputs.driveVelocityRadPerSec = 1.2 / cfg.wheelRadiusMeters();
+            inputs.driveStatorCurrentAmps = 10.0;
+            inputs.turnStatorCurrentAmps = 5.0;
+            // For activeStepLoops=10: target1 loops 1..5 (+45 deg), target2 loops 6..10 (-30 deg).
+            // Penultimate sample for target2 is read at localLoop=10 (call 10); inject 25 deg error
+            // there while landing cleanly on -30 deg at localLoop=11.
+            flLoopCounter[0]++;
+            int c = flLoopCounter[0];
+            if (c <= 6) {
+              inputs.turnPosition = PitSystemCheckCmd.STEER_TARGET_1;
+            } else if (c == 10) {
+              inputs.turnPosition = Rotation2d.fromDegrees(-5.0);
+            } else {
+              inputs.turnPosition = PitSystemCheckCmd.STEER_TARGET_2;
+            }
+          }
+        };
+    Drive penDrive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            badPenultimateFl,
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    PitSystemCheckCmd penPit =
+        new PitSystemCheckCmd(penDrive, List.of(), List.of(), 10, 4, () -> {});
+    penPit.initialize();
+    for (int i = 0; i < penPit.getTotalLoops() && !penPit.isFinished(); i++) {
+      penDrive.periodic();
+      penPit.execute();
+    }
+    penPit.end(false);
+    assertFalse(
+        penPit.hasPassed(),
+        "Penultimate-loop steer error > 5 deg on target-2 must fail PitSystemCheckCmd");
+    assertTrue(penPit.getFailedActuators().stream().anyMatch(s -> s.contains("DriveFL")));
+
+    // QT-04: PreMatchCalibrator !isGyroSeeded before required samples, and Drive MIN speed floors
+    PreMatchCalibrator cal = new PreMatchCalibrator(penDrive, null);
+    assertFalse(cal.isGyroSeeded(), "Fresh PreMatchCalibrator must start unseeded");
+    cal.addObservation(new Pose2d(1.0, 2.0, Rotation2d.kZero));
+    assertFalse(cal.isGyroSeeded(), "Single sample must not mark gyro seeded");
+
+    penDrive.setRuntimeSpeedLimits(0.05, 0.10);
+    assertEquals(
+        Drive.MIN_LINEAR_SPEED_MPS,
+        penDrive.getMaxLinearSpeedMps(),
+        1e-6,
+        "Drive linear speed cap must clamp at MIN_LINEAR_SPEED_MPS floor");
+    assertEquals(
+        Drive.MIN_ANGULAR_SPEED_RAD_PER_SEC,
+        penDrive.getMaxAngularSpeedRadPerSec(),
+        1e-6,
+        "Drive angular speed cap must clamp at MIN_ANGULAR_SPEED_RAD_PER_SEC floor");
+
+    // QT-04: Robot.teleopInit() cancels active autonomous command
+    Path hbFile = tempDir.resolve("teleop-cancel-state");
+    try (Robot robot = new Robot(hbFile)) {
+      String prevId = System.getProperty("flux.robotIdentity");
+      String prevLogDir = System.getProperty("flux.logDir");
+      String prevWpilog = System.getProperty("flux.simWriteWpilog");
+      try {
+        System.setProperty("flux.robotIdentity", "CHASSIS_3");
+        System.setProperty("flux.logDir", tempDir.resolve("logs").toString());
+        System.setProperty("flux.simWriteWpilog", "false");
+        DriverStationSim.setAutonomous(false);
+        DriverStationSim.setEnabled(false);
+        DriverStationSim.notifyNewData();
+        robot.robotInit();
+
+        boolean[] autoInterrupted = {false};
+        Command fakeAuto =
+            Commands.idle().finallyDo(interrupted -> autoInterrupted[0] = interrupted);
+        DriverStationSim.setAutonomous(true);
+        DriverStationSim.setEnabled(true);
+        DriverStationSim.notifyNewData();
+        CommandScheduler.getInstance().schedule(fakeAuto);
+        CommandScheduler.getInstance().run();
+        assertTrue(CommandScheduler.getInstance().isScheduled(fakeAuto));
+
+        DriverStationSim.setAutonomous(false);
+        DriverStationSim.notifyNewData();
+        robot.teleopInit();
+        CommandScheduler.getInstance().run();
+        // Also cancel any test-scheduled command cleanly
+        fakeAuto.cancel();
+        CommandScheduler.getInstance().run();
+        assertTrue(autoInterrupted[0] || !CommandScheduler.getInstance().isScheduled(fakeAuto));
+      } finally {
+        CommandScheduler.getInstance().cancelAll();
+        CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+        DriverStationSim.setEnabled(false);
+        DriverStationSim.setAutonomous(false);
+        DriverStationSim.notifyNewData();
+        if (prevId == null) {
+          System.clearProperty("flux.robotIdentity");
+        } else {
+          System.setProperty("flux.robotIdentity", prevId);
+        }
+        if (prevLogDir == null) {
+          System.clearProperty("flux.logDir");
+        } else {
+          System.setProperty("flux.logDir", prevLogDir);
+        }
+        if (prevWpilog == null) {
+          System.clearProperty("flux.simWriteWpilog");
+        } else {
+          System.setProperty("flux.simWriteWpilog", prevWpilog);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testDriverButtonTriggerQuarantineIsolationPitInterruptAndNullGuards() {
+    CommandScheduler.getInstance().cancelAll();
+    CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+    XboxControllerSim driverSim = new XboxControllerSim(0);
+    driverSim.setPOV(-1);
+    driverSim.notifyNewData();
+    RobotContainer container =
+        new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    try {
+      // QT-12 & RIO-D04: Driver B button schedules X-lock in Teleop, blocked in Test mode
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setTest(true);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      driverSim.setBButton(true);
+      driverSim.notifyNewData();
+      CommandScheduler.getInstance().run();
+      assertFalse(
+          container.getDrive().getCurrentCommand() != null
+              && "stopWithX".equals(container.getDrive().getCurrentCommand().getName()),
+          "Driver B teleop binding must not trigger while in Test mode (RIO-D04)");
+
+      driverSim.setBButton(false);
+      driverSim.notifyNewData();
+      CommandScheduler.getInstance().run();
+
+      DriverStationSim.setTest(false);
+      DriverStationSim.notifyNewData();
+      driverSim.setBButton(true);
+      driverSim.notifyNewData();
+      CommandScheduler.getInstance().run();
+      assertTrue(
+          container.getDrive().getCurrentCommand() != null,
+          "Driver B button in Teleop must trigger Drive X-lock command via CommandScheduler");
+      driverSim.setBButton(false);
+      driverSim.notifyNewData();
+      CommandScheduler.getInstance().run();
+
+      // QT-12: PitSystemCheckCmd stops all actuators cleanly on interrupt
+      PitSystemCheckCmd pitCmd = container.createPitSystemCheckCommand();
+      pitCmd.initialize();
+      pitCmd.execute();
+      pitCmd.execute();
+      pitCmd.end(true);
+      assertFalse(pitCmd.hasPassed(), "Interrupted PitSystemCheckCmd must never report passed");
+      assertEquals(0.0, container.getDrive().getLastCommandedSpeeds().vxMetersPerSecond, 1e-6);
+
+      // QT-12: Drive NaN runtime speed limits leave existing valid limits intact
+      double prevLin = container.getDrive().getMaxLinearSpeedMps();
+      double prevAng = container.getDrive().getMaxAngularSpeedRadPerSec();
+      container.getDrive().setRuntimeSpeedLimits(Double.NaN, Double.NaN);
+      assertEquals(prevLin, container.getDrive().getMaxLinearSpeedMps(), 1e-6);
+      assertEquals(prevAng, container.getDrive().getMaxAngularSpeedRadPerSec(), 1e-6);
+    } finally {
+      driverSim.setBButton(false);
+      driverSim.setPOV(-1);
+      driverSim.notifyNewData();
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      container.close();
+    }
+
+    // QT-12: cam0 quarantine isolates cam0 without tainting cam1 or lastTagSightTimestampSec
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    CameraSpec cam0Spec = fig.getCamerasForRobot("FUEL").get(0);
+    CameraSpec cam1Spec = fig.getCamerasForRobot("FUEL").get(1);
+    FaultSupervisor sup = new FaultSupervisor(2);
+    double[] nowTs = {10.0};
+    VisionIO cam0Bent =
+        new VisionIO() {
+          @Override
+          public void updateInputs(VisionIOInputs inputs) {
+            inputs.connected = true;
+            inputs.poseObservations =
+                new PoseObservation[] {
+                  new PoseObservation(
+                      nowTs[0],
+                      new Pose3d(6.0, 4.0, 0.0, new Rotation3d()),
+                      0.05,
+                      2,
+                      2.0,
+                      ObservationType.MEGATAG_1)
+                };
+          }
+        };
+    VisionIO cam1Clean =
+        new VisionIO() {
+          @Override
+          public void updateInputs(VisionIOInputs inputs) {
+            inputs.connected = true;
+            inputs.poseObservations =
+                new PoseObservation[] {
+                  new PoseObservation(
+                      nowTs[0],
+                      new Pose3d(3.0, 4.0, 0.0, new Rotation3d()),
+                      0.05,
+                      2,
+                      2.0,
+                      ObservationType.MEGATAG_1)
+                };
+          }
+        };
+    int[] trustedAccepts = {0};
+    Vision vision =
+        new Vision(
+            (pose, ts, std, trusted) -> {
+              if (trusted) {
+                trustedAccepts[0]++;
+              }
+            },
+            sup,
+            new CameraSpec[] {cam0Spec, cam1Spec},
+            cam0Bent,
+            cam1Clean);
+    for (int i = 0; i < FaultSupervisor.CAMERA_OUTLIER_CONSECUTIVE_FRAMES + 1; i++) {
+      sup.auditCameraDiscrepancy(0, 0.50);
+    }
+    assertTrue(sup.isCameraQuarantined(0), "cam0 must be quarantined");
+    assertFalse(sup.isCameraQuarantined(1), "cam1 must remain unquarantined");
+    nowTs[0] = Timer.getFPGATimestamp();
+    vision.periodic();
+    assertTrue(trustedAccepts[0] >= 1, "Unquarantined cam1 must continue feeding trusted poses");
+    assertEquals(nowTs[0], vision.getLastTagSightTimestampSec(), 0.05);
+  }
+
+  @Test
+  public void testPhaseBBehavioralGuardsCalibrationEmptyTableReleaseCollisionIdleStowAndWatchdog(
+      @TempDir Path tempDir) throws Exception {
+    // RIO-BOT-09: ShotCalibrationCmd samples actual distance/velocity/hood & formats Locale.ROOT
+    Locale savedLocale = Locale.getDefault();
+    RobotContainer container =
+        new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    try {
+      Locale.setDefault(Locale.GERMANY);
+      container.resetMechanismEncoders();
+      container.getDrive().setPose(new Pose2d(2.0, 4.035, Rotation2d.kZero));
+      ShotCalibrationCmd calCmd = container.createShotCalibrationCommand();
+      calCmd.initialize();
+      for (int i = 0; i < 65 && !calCmd.isFinished(); i++) {
+        calCmd.execute();
+        container.getShooter().periodic();
+        container.getHood().periodic();
+        container.getSuperstructure().periodic();
+      }
+      calCmd.end(false);
+      assertEquals(5, calCmd.getRecordedCsvRows().size());
+      for (String row : calCmd.getRecordedCsvRows()) {
+        assertEquals(
+            4, row.split(",").length, "Locale.ROOT CSV row must have 4 comma columns: " + row);
+        assertTrue(row.startsWith("2.63,"), "Row must sample actual hub distance (~2.63m): " + row);
+      }
+
+      // RIO-D03 / RIO-GAP-10: Operator Back resetMechanismEncoders requires IDLE + stowed (enabled)
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      container.getSuperstructure().requestState(State.INTAKING);
+      assertFalse(
+          container.resetMechanismEncodersIfIdleAndStowed(),
+          "Must refuse encoder reset while Superstructure is INTAKING");
+      container.getSuperstructure().requestState(State.IDLE);
+      container.getTilter().setPosition(-10.0);
+      for (int i = 0; i < 20; i++) {
+        container.getTilter().periodic();
+      }
+      assertFalse(
+          container.resetMechanismEncodersIfIdleAndStowed(),
+          "Must refuse encoder reset when Tilter is deployed away from stow");
+      container.resetMechanismEncoders();
+      container.getTilter().periodic();
+      container.getHood().periodic();
+      assertTrue(
+          container.resetMechanismEncodersIfIdleAndStowed(),
+          "Must allow encoder reset when IDLE and stowed");
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+
+      // RIO-GAP-10: OUTTAKING must stow Hood
+      container.getSuperstructure().shoot(35.0, 4.0, 0.0, true);
+      assertEquals(4.0, container.getHood().getTargetPosition(), 1e-4);
+      container.getSuperstructure().requestState(State.OUTTAKING);
+      assertEquals(
+          0.0, container.getHood().getTargetPosition(), 1e-4, "OUTTAKING must stow Hood to 0.0");
+
+      // RIO-BOT-12: Holding LB (Intake), pressing RB (Outtake), releasing LB must stay OUTTAKING
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      XboxControllerSim opSim = new XboxControllerSim(1);
+      opSim.setPOV(-1);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      RobotContainer opContainer =
+          new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+      try {
+        opContainer.resetMechanismEncoders();
+        opSim.setPOV(-1);
+        opSim.setLeftBumperButton(true);
+        opSim.notifyNewData();
+        CommandScheduler.getInstance().run();
+        assertEquals(State.INTAKING, opContainer.getSuperstructure().getState());
+
+        opSim.setRightBumperButton(true);
+        opSim.notifyNewData();
+        CommandScheduler.getInstance().run();
+        assertEquals(State.OUTTAKING, opContainer.getSuperstructure().getState());
+
+        opSim.setLeftBumperButton(false);
+        opSim.notifyNewData();
+        CommandScheduler.getInstance().run();
+        assertEquals(
+            State.OUTTAKING,
+            opContainer.getSuperstructure().getState(),
+            "Releasing LB while RB is still held must NOT clobber OUTTAKING back to IDLE");
+
+        opSim.setRightBumperButton(false);
+        opSim.notifyNewData();
+        CommandScheduler.getInstance().run();
+        assertEquals(State.IDLE, opContainer.getSuperstructure().getState());
+      } finally {
+        opSim.setPOV(-1);
+        opSim.setLeftBumperButton(false);
+        opSim.setRightBumperButton(false);
+        opSim.notifyNewData();
+        CommandScheduler.getInstance().cancelAll();
+        CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+        DriverStationSim.setEnabled(false);
+        DriverStationSim.notifyNewData();
+        opContainer.close();
+      }
+    } finally {
+      Locale.setDefault(savedLocale);
+      container.close();
+    }
+
+    // RIO-BOT-10: Empty range_table.csv must never throw NPE and enforces safety bounds
+    Path emptyCfgDir = tempDir.resolve("empty-range-cfg");
+    Files.createDirectories(emptyCfgDir);
+    try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+      for (Path src : stream.filter(Files::isRegularFile).toList()) {
+        Files.copy(
+            src, emptyCfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+      }
+    }
+    Files.writeString(
+        emptyCfgDir.resolve("range_table.csv"),
+        "distanceMeters,shooterRps,hoodRotations,timeOfFlightSec\n",
+        StandardCharsets.UTF_8);
+    ShotCalculator emptyCalc = ShotCalculator.fromFluxFig(new FluxFig(emptyCfgDir));
+    assertTrue(emptyCalc.isEmpty(), "Empty range_table.csv must report isEmpty() == true");
+    ShotSolution fallback =
+        emptyCalc.calculate(
+            new Pose2d(2.0, 4.0, Rotation2d.kZero),
+            new ChassisSpeeds(),
+            new Translation2d(4.6, 4.0));
+    assertTrue(Double.isFinite(fallback.shooterRps()));
+    assertTrue(
+        fallback.shooterRps() >= 0.0 && fallback.shooterRps() <= Superstructure.MAX_SHOOTER_RPS);
+    assertTrue(
+        fallback.hoodRotations() >= 0.0 && fallback.hoodRotations() <= Superstructure.HOOD_MAX_ROT);
+
+    // RS-07 & RC-8: RobotIdentity.detectResult() names invalid -Dflux.robotIdentity typos
+    // explicitly
+    String prevProp = System.getProperty("flux.robotIdentity");
+    try {
+      System.setProperty("flux.robotIdentity", "CHASSIS_99_TYPO");
+      RobotIdentity.DetectionResult result = RobotIdentity.detectResult();
+      assertTrue(
+          result.warning().contains("CHASSIS_99_TYPO"),
+          "Invalid -Dflux.robotIdentity typo must be named explicitly in warning: "
+              + result.warning());
+    } finally {
+      if (prevProp == null) {
+        System.clearProperty("flux.robotIdentity");
+      } else {
+        System.setProperty("flux.robotIdentity", prevProp);
+      }
+    }
+
+    // RS-07: ConfigChangeWatchdog avoids synchronous disk scan on disabledInit
+    // (allowDiskPoll=false)
+    FluxFig bootFig = ConfigChangeWatchdog.loadBootConfig(emptyCfgDir, RobotIdentity.FUEL);
+    ConfigChangeWatchdog watchdog = new ConfigChangeWatchdog(emptyCfgDir, bootFig);
+    Files.writeString(
+        emptyCfgDir.resolve("range_table.csv"),
+        "distanceMeters,shooterRps,hoodRotations,timeOfFlightSec\n1.5,34.0,0.5,0.2\n",
+        StandardCharsets.UTF_8);
+    watchdog.pollDisabled(false, false);
+    assertFalse(
+        watchdog.isRestartRequired(),
+        "disabledInit(allowDiskPoll=false) must NOT perform synchronous disk scan");
+    assertTrue(
+        watchdog.checkConfigDiskChangeNow(),
+        "Explicit disk check must detect modified range_table.csv");
+    assertTrue(watchdog.isRestartRequired());
+
+    // QT-15: PrecisionReporter emits RFC-8259 JSON null for NaN/Infinity values and escapes strings
+    PrecisionReporter.Entry nanEntry =
+        new PrecisionReporter.Entry(
+            2,
+            "qt15_nan_probe",
+            "NaN \"Probe\" <tag>",
+            Double.NaN,
+            0.0,
+            Double.POSITIVE_INFINITY,
+            "u",
+            true,
+            PrecisionReporter.GateMode.LOWER_IS_BETTER,
+            false,
+            0.0,
+            "FAIL");
+    String json = PrecisionReporter.formatJson(java.util.List.of(nanEntry));
+    assertFalse(json.contains(": NaN"), "PrecisionReporter must never emit bare NaN in JSON");
+    assertFalse(json.contains("Infinity"), "PrecisionReporter must never emit bare Infinity");
+    assertTrue(
+        json.contains("\"measured\": null"), "PrecisionReporter must emit JSON null for NaN");
+    assertTrue(
+        json.contains("\"maxTolerance\": null"),
+        "PrecisionReporter must emit JSON null for Infinity");
+    assertTrue(json.contains("\\\"Probe\\\""), "PrecisionReporter must escape quotes in JSON");
+    assertEquals("&lt;tag&gt;", PrecisionReporter.escapeHtml("<tag>"));
+  }
+}

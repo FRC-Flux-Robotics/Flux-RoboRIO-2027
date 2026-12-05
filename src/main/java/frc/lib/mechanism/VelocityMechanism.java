@@ -1,5 +1,7 @@
 package frc.lib.mechanism;
 
+import edu.wpi.first.wpilibj.DriverStation;
+import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.lib.fluxfig.FluxFig.MechanismSpec;
 import frc.lib.mechanism.MechanismIO.MechanismIOInputs;
@@ -30,6 +32,19 @@ public class VelocityMechanism extends SubsystemBase {
   }
 
   public VelocityMechanism(MechanismIO io, MechanismSpec spec, double toleranceRps) {
+    if (io == null) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
+      throw new IllegalArgumentException("VelocityMechanism io must not be null");
+    }
+    if (spec == null) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
+      throw new IllegalArgumentException("VelocityMechanism spec must not be null");
+    }
+    if (!Double.isFinite(toleranceRps) || toleranceRps <= 0.0) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
+      throw new IllegalArgumentException(
+          "VelocityMechanism toleranceRps must be finite and > 0 (got " + toleranceRps + ")");
+    }
     this.io = io;
     this.spec = spec;
     this.toleranceRps = toleranceRps;
@@ -46,7 +61,19 @@ public class VelocityMechanism extends SubsystemBase {
   public void periodic() {
     LoggedTunableNumber.ifChanged(
         hashCode(),
-        vals -> io.setPID(vals[0], vals[1], vals[2], vals[3], vals[4], 0.0),
+        vals -> {
+          for (double gain : vals) {
+            if (!Double.isFinite(gain) || gain < 0.0) {
+              DriverStation.reportWarning(
+                  "VelocityMechanism["
+                      + spec.mechanism()
+                      + "]: ignoring negative or non-finite tunable PID gain.",
+                  false);
+              return;
+            }
+          }
+          io.setPID(vals[0], vals[1], vals[2], vals[3], vals[4], 0.0);
+        },
         kP,
         kI,
         kD,
@@ -61,12 +88,21 @@ public class VelocityMechanism extends SubsystemBase {
 
   /** Commands the mechanism to a target velocity in rotations per second (RPS). */
   public void setVelocity(double velocityRPS) {
+    if (!Double.isFinite(velocityRPS)) {
+      stop();
+      return;
+    }
     targetVelocityRps = velocityRPS;
     io.setVelocity(velocityRPS);
   }
 
   /** Commands open-loop voltage directly (e.g., for FaultSupervisor reverse dejam pulse). */
   public void setVoltage(double volts) {
+    targetVelocityRps = 0.0;
+    if (!Double.isFinite(volts)) {
+      io.stop();
+      return;
+    }
     io.setVoltage(volts);
   }
 

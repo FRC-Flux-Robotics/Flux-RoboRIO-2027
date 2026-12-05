@@ -37,8 +37,12 @@ public class GyroIOPigeon2 implements GyroIO, AutoCloseable {
 
   public GyroIOPigeon2(int pigeonId, String canBusName) {
     pigeon = new Pigeon2(pigeonId, new CANBus(canBusName));
-    // Preserve Tuner X flash MountPose and GyroTrim calibration (do not apply blank Pigeon2Configuration).
-    pigeon.setYaw(0.0);
+    // Preserve Tuner X flash MountPose and GyroTrim calibration (do not apply blank
+    // Pigeon2Configuration).
+    PhoenixUtil.tryUntilOk(
+        "Gyro-Pigeon2-" + pigeonId + "-SetYaw",
+        () -> pigeon.setYaw(0.0, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+        3);
 
     yaw = pigeon.getYaw();
     yawVelocity = pigeon.getAngularVelocityZWorld();
@@ -46,9 +50,13 @@ public class GyroIOPigeon2 implements GyroIO, AutoCloseable {
     pitch = pigeon.getPitch();
     supplyVoltage = pigeon.getSupplyVoltage();
 
-    BaseStatusSignal.setUpdateFrequencyForAll(50.0, roll, pitch, supplyVoltage);
+    PhoenixUtil.tryUntilOk(
+        "Gyro-Pigeon2-" + pigeonId + "-SignalFreq",
+        () -> BaseStatusSignal.setUpdateFrequencyForAll(50.0, roll, pitch, supplyVoltage),
+        3);
 
-    // Yaw and yawVelocity are owned exclusively by 250 Hz PhoenixOdometryThread under ODOMETRY_LOCK.
+    // Yaw and yawVelocity are owned exclusively by 250 Hz PhoenixOdometryThread under
+    // ODOMETRY_LOCK.
     signalGroup = PhoenixSignals.register(canBusName, roll, pitch, supplyVoltage);
     PhoenixOdometryThread odomThread = PhoenixOdometryThread.getInstance();
     yawTimestampQueue = odomThread.makeTimestampQueue();
@@ -154,6 +162,7 @@ public class GyroIOPigeon2 implements GyroIO, AutoCloseable {
 
   @Override
   public void close() {
+    PhoenixSignals.unregister(signalGroup);
     PhoenixOdometryThread.getInstance()
         .unregisterConsumer(
             List.of(yaw, yawVelocity), List.of(yawPositionQueue), yawTimestampQueue);

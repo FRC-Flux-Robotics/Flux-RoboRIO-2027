@@ -9,7 +9,8 @@ import org.littletonrobotics.junction.Logger;
 
 /**
  * Per-corner swerve module wrapper handling angle optimization, cosine velocity scaling, 250 Hz
- * odometry position array construction, and AdvantageKit logging.
+ * odometry position pool updates (zero steady-state per-loop allocations), and AdvantageKit
+ * logging.
  */
 public class Module {
   public static final double STEER_DEADBAND_SPEED_MPS = 0.05;
@@ -17,39 +18,69 @@ public class Module {
 
   private final ModuleIO io;
   private final ModuleIOInputs inputs = new ModuleIOInputs();
-  private final int index;
+  private final String logKey;
   private final double wheelRadiusMeters;
+  private SwerveModulePosition[] odometryPool = new SwerveModulePosition[0];
   private SwerveModulePosition[] odometryPositions = new SwerveModulePosition[0];
 
   public Module(ModuleIO io, int index, double wheelRadiusMeters) {
     this.io = io;
-    this.index = index;
+    this.logKey = "Drive/Module" + index;
     this.wheelRadiusMeters = wheelRadiusMeters;
+  }
+
+  /**
+   * Drains raw hardware/sim inputs into {@link ModuleIOInputs}. Invoked by {@link Drive} inside its
+   * atomic odometry snapshot lock before {@link #processLoggedInputs()}.
+   */
+  public void updateInputs() {
+    io.updateInputs(inputs);
+  }
+
+  /**
+   * Processes AdvantageKit inputs and updates the pre-allocated 250 Hz {@link SwerveModulePosition}
+   * array without allocating new position objects in steady state.
+   */
+  public void processLoggedInputs() {
+    Logger.processInputs(logKey, inputs);
+
+    int sampleCount =
+        Math.min(inputs.odometryDrivePositionsRad.length, inputs.odometryTurnPositions.length);
+    if (sampleCount > odometryPool.length) {
+      SwerveModulePosition[] grown = new SwerveModulePosition[sampleCount];
+      System.arraycopy(odometryPool, 0, grown, 0, odometryPool.length);
+      for (int i = odometryPool.length; i < sampleCount; i++) {
+        grown[i] = new SwerveModulePosition();
+      }
+      odometryPool = grown;
+    }
+    if (odometryPositions.length != sampleCount) {
+      odometryPositions = new SwerveModulePosition[sampleCount];
+      System.arraycopy(odometryPool, 0, odometryPositions, 0, sampleCount);
+    }
+    for (int i = 0; i < sampleCount; i++) {
+      odometryPositions[i].distanceMeters = inputs.odometryDrivePositionsRad[i] * wheelRadiusMeters;
+      odometryPositions[i].angle = inputs.odometryTurnPositions[i];
+    }
   }
 
   /** Updates module inputs and reconstructs the 250 Hz {@link SwerveModulePosition} array. */
   public void periodic() {
-    io.updateInputs(inputs);
-    Logger.processInputs("Drive/Module" + index, inputs);
-
-    int sampleCount =
-        Math.min(
-            inputs.odometryDrivePositionsRad.length, inputs.odometryTurnPositions.length);
-    odometryPositions = new SwerveModulePosition[sampleCount];
-    for (int i = 0; i < sampleCount; i++) {
-      double distanceMeters = inputs.odometryDrivePositionsRad[i] * wheelRadiusMeters;
-      odometryPositions[i] =
-          new SwerveModulePosition(distanceMeters, inputs.odometryTurnPositions[i]);
-    }
+    updateInputs();
+    processLoggedInputs();
   }
 
-  /** Optimizes and commands the desired state with cosine velocity scaling and 0.3 deg steer deadband. */
+  /**
+   * Optimizes and commands the desired state with cosine velocity scaling and 0.3 deg steer
+   * deadband.
+   */
   public void runSetpoint(SwerveModuleState state) {
     Rotation2d currentAngle = getAngle();
     state.optimize(currentAngle);
     state.cosineScale(currentAngle);
     io.setDriveVelocity(state.speedMetersPerSecond / wheelRadiusMeters);
-    double angleErrRad = Math.abs(MathUtil.angleModulus(state.angle.minus(currentAngle).getRadians()));
+    double angleErrRad =
+        Math.abs(MathUtil.angleModulus(state.angle.minus(currentAngle).getRadians()));
     if (Math.abs(state.speedMetersPerSecond) < STEER_DEADBAND_SPEED_MPS
         && angleErrRad <= STEER_ANGLE_DEADBAND_RAD) {
       return;

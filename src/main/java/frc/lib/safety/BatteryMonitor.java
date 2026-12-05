@@ -1,5 +1,6 @@
 package frc.lib.safety;
 
+import edu.wpi.first.wpilibj.DriverStation;
 import frc.lib.fluxfig.FluxFig;
 import frc.lib.fluxfig.FluxFig.BatterySpec;
 import frc.lib.safety.BatteryIO.BatteryIOInputs;
@@ -121,7 +122,8 @@ public class BatteryMonitor {
       if (Double.isFinite(estMohm) && estMohm >= 5.0 && estMohm <= 60.0) {
         rIntStepWindow[rIntStepCount % RINT_MEDIAN_WINDOW] = estMohm;
         rIntStepCount++;
-        // Require a full 3-sample median window so a single CAN voltage glitch never latches throttle.
+        // Require a full 3-sample median window so a single CAN voltage glitch never latches
+        // throttle.
         if (rIntStepCount >= RINT_MEDIAN_WINDOW) {
           double[] sorted = Arrays.copyOf(rIntStepWindow, RINT_MEDIAN_WINDOW);
           Arrays.sort(sorted);
@@ -148,9 +150,11 @@ public class BatteryMonitor {
             || qr.equalsIgnoreCase(prefixed)) {
           resolvedBatteryName = name;
           maxAllowedRintMilliOhms =
-              Double.parseDouble(row.getOrDefault("maxAllowedRintMilliOhms", "24.0"));
+              parsePositiveFiniteDouble(
+                  row.get("maxAllowedRintMilliOhms"), 24.0, "maxAllowedRintMilliOhms");
           double rowNominalRint =
-              Double.parseDouble(row.getOrDefault("nominalRintMilliOhms", "16.0"));
+              parsePositiveFiniteDouble(
+                  row.get("nominalRintMilliOhms"), 16.0, "nominalRintMilliOhms");
           nominalRintMilliOhms = rowNominalRint;
           if (!rIntMeasuredFromSteps) {
             filteredRintMilliOhms = rowNominalRint;
@@ -176,6 +180,36 @@ public class BatteryMonitor {
         (serialOrQrCode == null || serialOrQrCode.isBlank())
             ? "UNKNOWN_BATTERY"
             : serialOrQrCode.trim();
+  }
+
+  private static double parsePositiveFiniteDouble(String raw, double fallback, String fieldName) {
+    if (raw == null || raw.isBlank()) {
+      return fallback;
+    }
+    try {
+      double parsed = Double.parseDouble(raw.trim());
+      if (Double.isFinite(parsed) && parsed > 0.0) {
+        return parsed;
+      }
+      DriverStation.reportWarning(
+          "BatteryMonitor: non-positive/non-finite "
+              + fieldName
+              + "='"
+              + raw.trim()
+              + "'; falling back to "
+              + fallback,
+          false);
+    } catch (NumberFormatException e) {
+      DriverStation.reportWarning(
+          "BatteryMonitor: invalid "
+              + fieldName
+              + "='"
+              + raw.trim()
+              + "'; falling back to "
+              + fallback,
+          false);
+    }
+    return fallback;
   }
 
   public boolean isHealthy() {

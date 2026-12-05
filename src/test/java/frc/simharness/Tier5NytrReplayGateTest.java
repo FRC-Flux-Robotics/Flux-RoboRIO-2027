@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import edu.wpi.first.hal.HAL;
 import edu.wpi.first.math.geometry.Pose2d;
-import edu.wpi.first.math.geometry.Rotation2d;
 import frc.lib.drive.Drive;
 import frc.lib.drive.GyroIO;
 import frc.lib.drive.GyroIO.GyroIOInputs;
@@ -34,8 +33,8 @@ import org.littletonrobotics.junction.wpilog.WPILOGReader;
 
 /**
  * Tier 5 Verification Gate: Deterministic AdvantageKit {@link WPILOGReader} {@code Mode.REPLAY}
- * Verification against a real recorded {@code Flux-RoboRIO-2027} {@code .wpilog} (or real CT
- * {@code CHASSIS_3} log via {@code -Dflux.replayFixture=<path>}).
+ * Verification against a real recorded {@code Flux-RoboRIO-2027} {@code .wpilog} (or real CT {@code
+ * CHASSIS_3} log via {@code -Dflux.replayFixture=<path>}).
  *
  * <p>Replays the logged {@code Drive/Gyro}, {@code Drive/Module0..3}, and {@code Battery} inputs
  * through production {@link Drive}, {@link BatteryMonitor}, and {@link FaultSupervisor} with zero
@@ -132,7 +131,8 @@ class Tier5NytrReplayGateTest {
     BatteryMonitor replayBattery = new BatteryMonitor(replayBatteryIo, fig);
     FaultSupervisor replaySupervisor = new FaultSupervisor(Math.max(1, camConfigs.length));
     Vision replayVision =
-        new Vision(replayDrive::addVisionMeasurement, replaySupervisor, camConfigs, replayVisionIos);
+        new Vision(
+            replayDrive::addVisionMeasurement, replaySupervisor, camConfigs, replayVisionIos);
 
     WPILOGReader reader = new WPILOGReader(fixturePath.toAbsolutePath().toString());
     LogTable table = new LogTable(0);
@@ -142,7 +142,8 @@ class Tier5NytrReplayGateTest {
     double maxTranslationErrM = 0.0;
     double maxHeadingErrDeg = 0.0;
     double maxTravelMeters = 0.0;
-    double minReplayVBat = 13.0;
+    double minReplayVBat = Double.POSITIVE_INFINITY;
+    int batterySamplesObserved = 0;
     int replayDropouts = 0;
     boolean seededInitialPose = false;
 
@@ -173,7 +174,8 @@ class Tier5NytrReplayGateTest {
         replayDrive.periodic();
         if (recordedPose != null) {
           Pose2d replayedPose = replayDrive.getPose();
-          double transErr = replayedPose.getTranslation().getDistance(recordedPose.getTranslation());
+          double transErr =
+              replayedPose.getTranslation().getDistance(recordedPose.getTranslation());
           double headingErr =
               Math.abs(replayedPose.getRotation().minus(recordedPose.getRotation()).getDegrees());
           maxTranslationErrM = Math.max(maxTranslationErrM, transErr);
@@ -190,6 +192,7 @@ class Tier5NytrReplayGateTest {
         replayBattery.periodic();
         double vBat = currentBat[0].voltageVolts;
         if (Double.isFinite(vBat) && vBat > 0.0) {
+          batterySamplesObserved++;
           minReplayVBat = Math.min(minReplayVBat, vBat);
           if (vBat < 6.80) {
             replayDropouts++;
@@ -230,7 +233,8 @@ class Tier5NytrReplayGateTest {
         9.00,
         "V");
 
-    assertTrue(framesReplayed >= 50, "Expected >= 50 replayed .wpilog frames, got " + framesReplayed);
+    assertTrue(
+        framesReplayed >= 50, "Expected >= 50 replayed .wpilog frames, got " + framesReplayed);
     assertTrue(comparedPoses >= 50, "Expected >= 50 Drive/Pose comparisons, got " + comparedPoses);
     assertTrue(
         maxTravelMeters > 0.50,
@@ -251,6 +255,12 @@ class Tier5NytrReplayGateTest {
             + String.format("%.4f", maxHeadingErrDeg)
             + " deg)");
     assertEquals(0, replayDropouts, "Recorded run replay must have 0 brownout dropouts");
+    assertTrue(
+        batterySamplesObserved > 0,
+        "Replay fixture must contain > 0 observed battery voltage samples");
+    assertTrue(
+        Double.isFinite(minReplayVBat) && minReplayVBat >= 9.00,
+        "Mode.REPLAY min battery voltage must remain >= 9.00 V (actual=" + minReplayVBat + " V)");
   }
 
   private static void copyGyroInputs(GyroIOInputs src, GyroIOInputs dst) {
@@ -273,6 +283,7 @@ class Tier5NytrReplayGateTest {
     dst.driveStatorCurrentAmps = src.driveStatorCurrentAmps;
     dst.driveSupplyCurrentAmps = src.driveSupplyCurrentAmps;
     dst.turnConnected = src.turnConnected;
+    dst.turnEncoderMagnetHealthy = src.turnEncoderMagnetHealthy;
     dst.usingFusedCancoder = src.usingFusedCancoder;
     dst.turnAbsolutePosition = src.turnAbsolutePosition;
     dst.turnPosition = src.turnPosition;

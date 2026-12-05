@@ -1,17 +1,24 @@
 package frc.lib.commands;
 
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Subsystem;
+import frc.lib.fluxfig.FluxJson;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import org.littletonrobotics.junction.Logger;
 
 /**
  * Stateful, Checkpoint-Resumable 15-Minute Floor Blitz Sequence ({@code Blitz15MinCmd}).
  *
- * <p>Executes 4 independent stages in order:
+ * <p>Executes 4 independent stages in order and verifies stage pass status ({@link
+ * PitSystemCheckCmd#hasPassed()}, {@link HardStopHomingCmd#isHomed()}, {@link
+ * ZeroPriorBootstrapCmd#isCompleted()}, and zero wall breaches in {@link ShopStressSuiteCmd})
+ * before advancing or persisting the checkpoint, failing closed with {@code Blitz15Min/FailedStage}
+ * if any stage fails:
  *
  * <ol>
  *   <li>{@code STAGE_1_PIT_CHECK} ({@link PitSystemCheckCmd})
@@ -19,15 +26,14 @@ import org.littletonrobotics.junction.Logger;
  *   <li>{@code STAGE_3_BOOTSTRAP} ({@link ZeroPriorBootstrapCmd})
  *   <li>{@code STAGE_4_STRESS_SUITE} ({@link ShopStressSuiteCmd})
  * </ol>
- *
- * <p>Persists completed stage indices to {@code /tmp/blitz-progress.json} (or a custom test path)
- * so that if a battery is swapped, a breaker trips, or the {@code LT} Dead-Man trigger is released
- * mid-blitz, re-running {@code Blitz15MinCmd} resumes directly at the unfinished stage instead of
- * restarting from {@code 00:00}.
  */
 public class Blitz15MinCmd extends Command {
   public static final Path DEFAULT_CHECKPOINT_PATH = Path.of("/tmp/blitz-progress.json");
 
+  private final PitSystemCheckCmd pitCheck;
+  private final HardStopHomingCmd homing;
+  private final ZeroPriorBootstrapCmd bootstrap;
+  private final ShopStressSuiteCmd stressSuite;
   private final Command[] stages;
   private final String[] stageNames = {
     "STAGE_1_PIT_CHECK", "STAGE_2_HOMING", "STAGE_3_BOOTSTRAP", "STAGE_4_STRESS_SUITE"
@@ -36,6 +42,8 @@ public class Blitz15MinCmd extends Command {
 
   private int currentStageIndex = 0;
   private boolean activeStageInitialized = false;
+  private boolean failed = false;
+  private String failedStage = "";
 
   public Blitz15MinCmd(
       PitSystemCheckCmd pitCheck,
@@ -51,6 +59,10 @@ public class Blitz15MinCmd extends Command {
       ZeroPriorBootstrapCmd bootstrap,
       ShopStressSuiteCmd stressSuite,
       Path checkpointPath) {
+    this.pitCheck = pitCheck;
+    this.homing = homing;
+    this.bootstrap = bootstrap;
+    this.stressSuite = stressSuite;
     this.stages = new Command[] {pitCheck, homing, bootstrap, stressSuite};
     this.checkpointPath = checkpointPath;
     for (Command stage : this.stages) {
@@ -62,12 +74,15 @@ public class Blitz15MinCmd extends Command {
   public void initialize() {
     currentStageIndex = readCheckpointStageIndex();
     activeStageInitialized = false;
+    failed = false;
+    failedStage = "";
     Logger.recordOutput("Blitz15Min/ResumedAtStageIndex", currentStageIndex);
+    Logger.recordOutput("Blitz15Min/FailedStage", "");
   }
 
   @Override
   public void execute() {
-    if (currentStageIndex >= stages.length) {
+    if (failed || currentStageIndex >= stages.length) {
       return;
     }
 
@@ -81,34 +96,66 @@ public class Blitz15MinCmd extends Command {
     active.execute();
     if (active.isFinished()) {
       active.end(false);
-      currentStageIndex++;
       activeStageInitialized = false;
+      if (!didCurrentStagePass()) {
+        failed = true;
+        failedStage = stageNames[currentStageIndex];
+        Logger.recordOutput("Blitz15Min/FailedStage", failedStage);
+        DriverStation.reportError(
+            "Blitz15Min aborted: "
+                + failedStage
+                + " failed verification (checkpoint not advanced).",
+            false);
+        return;
+      }
+      currentStageIndex++;
       writeCheckpointStageIndex(currentStageIndex);
     }
   }
 
+  private boolean didCurrentStagePass() {
+    return switch (currentStageIndex) {
+      case 0 -> pitCheck.hasPassed();
+      case 1 -> homing.isHomed();
+      case 2 -> bootstrap.isCompleted() || bootstrap.wasSkipped();
+      case 3 -> stressSuite.getWallBreachCount() == 0;
+      default -> false;
+    };
+  }
+
   @Override
   public boolean isFinished() {
-    return currentStageIndex >= stages.length;
+    return failed || currentStageIndex >= stages.length;
   }
 
   @Override
   public void end(boolean interrupted) {
-    if (interrupted
-        && currentStageIndex < stages.length
-        && activeStageInitialized) {
+    if (interrupted && currentStageIndex < stages.length && activeStageInitialized) {
       stages[currentStageIndex].end(true);
+      activeStageInitialized = false;
     }
-    Logger.recordOutput("Blitz15Min/Completed", !interrupted && isFinished());
+    Logger.recordOutput("Blitz15Min/FailedStage", failedStage);
+    Logger.recordOutput(
+        "Blitz15Min/Completed", !interrupted && !failed && currentStageIndex >= stages.length);
   }
 
   public void resetCheckpoint() {
     currentStageIndex = 0;
+    failed = false;
+    failedStage = "";
     writeCheckpointStageIndex(0);
   }
 
   public int getCurrentStageIndex() {
     return currentStageIndex;
+  }
+
+  public boolean hasFailed() {
+    return failed;
+  }
+
+  public String getFailedStage() {
+    return failedStage;
   }
 
   private int readCheckpointStageIndex() {
@@ -117,19 +164,13 @@ public class Blitz15MinCmd extends Command {
     }
     try {
       String content = Files.readString(checkpointPath, StandardCharsets.UTF_8);
-      int idx = content.indexOf("\"completedStages\":");
-      if (idx >= 0) {
-        String tail = content.substring(idx + "\"completedStages\":".length()).trim();
-        int numEnd = 0;
-        while (numEnd < tail.length() && Character.isDigit(tail.charAt(numEnd))) {
-          numEnd++;
-        }
-        if (numEnd > 0) {
-          int parsed = Integer.parseInt(tail.substring(0, numEnd));
-          return Math.max(0, Math.min(stages.length, parsed));
-        }
-      }
-    } catch (IOException | NumberFormatException ignored) {
+      Map<String, String> parsed = FluxJson.parseFlatObject(content);
+      int completed = (int) FluxJson.optionalLong(parsed, "completedStages", 0L);
+      return Math.max(0, Math.min(stages.length, completed));
+    } catch (IOException | IllegalArgumentException e) {
+      DriverStation.reportWarning(
+          "Blitz15MinCmd: failed to read checkpoint " + checkpointPath + ": " + e.getMessage(),
+          false);
     }
     return 0;
   }
@@ -144,7 +185,10 @@ public class Blitz15MinCmd extends Command {
       }
       String json = "{\"completedStages\": " + completedStages + "}\n";
       Files.writeString(checkpointPath, json, StandardCharsets.UTF_8);
-    } catch (IOException ignored) {
+    } catch (IOException e) {
+      DriverStation.reportWarning(
+          "Blitz15MinCmd: failed to write checkpoint " + checkpointPath + ": " + e.getMessage(),
+          false);
     }
   }
 }

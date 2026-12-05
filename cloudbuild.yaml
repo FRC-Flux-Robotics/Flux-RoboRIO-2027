@@ -15,8 +15,6 @@ steps:
       - "-c"
       - |
         mkdir -p /workspace/.gradle-cache /workspace/libs /workspace/tools
-        PYTHON_BIN="$$(command -v python3 || gcloud info --format='value(basic.python_location)')"
-        "$${PYTHON_BIN}" ./scripts/generate_class_map.py
         if gcloud storage ls gs://infra-2008/frc-10413/libs/fluxfig-latest.jar >/dev/null 2>&1; then
           echo "Pulling latest FluxFig library from gs://infra-2008/frc-10413/libs/fluxfig-latest.jar..."
           gcloud storage cp gs://infra-2008/frc-10413/libs/fluxfig-latest.jar /workspace/libs/fluxfig-1.0.0.jar
@@ -51,7 +49,7 @@ steps:
         chmod +x ./gradlew
         mkdir -p build
         set +e
-        ./gradlew updateStudentDocs spotlessCheck test buildFluxPkg -Pchannel=STABLE --no-daemon
+        ./gradlew spotlessCheck test verifyWpilog verifyReplay buildFluxPkg -Pchannel=STABLE --no-daemon
         GRADLE_RC=$$?
         if [ "$${GRADLE_RC}" -eq 0 ]; then
           ./gradlew renderAuto -Pauto="EXAMPLE: 2026 Hub to Depot + Wing 3-Volley" --no-daemon
@@ -113,7 +111,10 @@ steps:
         GRADLE_RC="$$(cat build/gradle-exit-code.txt 2>/dev/null || echo 1)"
         if [ "$${GRADLE_RC}" -ne 0 ] || [ "$${STATUS_RC}" -ne 0 ]; then
           echo "ERROR: Verification failed (gradle_rc=$${GRADLE_RC}, status_rc=$${STATUS_RC}); skipping GCS publish." >&2
-          exit "$${GRADLE_RC:-1}"
+          if [ "$${GRADLE_RC}" -ne 0 ]; then
+            exit "$${GRADLE_RC}"
+          fi
+          exit "$${STATUS_RC}"
         fi
         source build/git-resolved.env
         if [ -f /workspace/gradle-cache.tar.gz ] && ! gcloud storage ls gs://infra-2008/frc-10413/gradle-cache/gradle-cache.tar.gz >/dev/null 2>&1; then

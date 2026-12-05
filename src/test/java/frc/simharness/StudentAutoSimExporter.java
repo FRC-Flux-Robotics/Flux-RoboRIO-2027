@@ -130,12 +130,22 @@ public final class StudentAutoSimExporter {
       int hopperBalls = PRELOAD_FUEL_BALLS;
 
       autoCommand.initialize();
+      boolean commandEnded = false;
 
       int totalLoops = 750; // 15.0 seconds @ 50 Hz (20 ms)
       for (int step = 0; step <= totalLoops; step++) {
         double t = step * 0.020;
-        if (!autoCommand.isFinished()) {
-          autoCommand.execute();
+        if (!commandEnded) {
+          if (autoCommand.isFinished()) {
+            autoCommand.end(false);
+            commandEnded = true;
+          } else {
+            autoCommand.execute();
+            if (autoCommand.isFinished()) {
+              autoCommand.end(false);
+              commandEnded = true;
+            }
+          }
         }
         drive.periodic();
         container.getIntake().periodic();
@@ -172,8 +182,7 @@ public final class StudentAutoSimExporter {
             && (t - lastShotTimeSec) >= 0.42) {
           Translation2d hub = FieldPositions.forAlliance(RobotContainer.HUB_TARGET_METERS);
           ShotSolution sol = shotCalculator.calculate(p, cs, hub);
-          double aimErrDeg =
-              Math.abs(sol.driveAimHeading().minus(p.getRotation()).getDegrees());
+          double aimErrDeg = Math.abs(sol.driveAimHeading().minus(p.getRotation()).getDegrees());
           boolean scored = aimErrDeg <= 16.0 && sol.effectiveDistanceMeters() <= 6.2;
           double tof = Math.max(0.28, Math.min(0.68, sol.timeOfFlightSeconds()));
           double landX =
@@ -224,7 +233,9 @@ public final class StudentAutoSimExporter {
                   superstructure.getState().name()));
         }
       }
-      autoCommand.end(false);
+      if (!commandEnded) {
+        autoCommand.end(true);
+      }
 
       List<FloorFuelBall> floorBalls = new ArrayList<>(INITIAL_WING_BALLS.length);
       for (int i = 0; i < INITIAL_WING_BALLS.length; i++) {

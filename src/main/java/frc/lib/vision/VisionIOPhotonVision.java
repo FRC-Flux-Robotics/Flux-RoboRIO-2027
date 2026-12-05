@@ -1,15 +1,18 @@
 package frc.lib.vision;
 
 import edu.wpi.first.apriltag.AprilTagFieldLayout;
-import edu.wpi.first.math.geometry.Pose3d;
+import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.util.Units;
+import edu.wpi.first.wpilibj.Timer;
 import frc.lib.fluxfig.FluxFig.CameraSpec;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.littletonrobotics.junction.Logger;
 import org.photonvision.EstimatedRobotPose;
 import org.photonvision.PhotonCamera;
 import org.photonvision.PhotonPoseEstimator;
@@ -18,28 +21,46 @@ import org.photonvision.targeting.PhotonPipelineResult;
 import org.photonvision.targeting.PhotonTrackedTarget;
 
 /**
- * Real PhotonVision hardware implementation of {@link VisionIO} that drains 100% of {@link
- * PhotonCamera#getAllUnreadResults()} every cycle without dropping intermediate frames.
+ * Real PhotonVision hardware adapter for {@link VisionIO} that drains 100% of {@link
+ * PhotonCamera#getAllUnreadResults()} every cycle, logs full 6-DOF {@code Camera -> Tag} {@link
+ * Transform3d}s even when no field layout matches, and feeds gyro heading into {@link
+ * PhotonPoseEstimator#addHeadingData(double, Rotation2d)}.
  */
 @SuppressWarnings({"deprecation", "removal"})
 public class VisionIOPhotonVision implements VisionIO {
+  private static final PoseObservation[] EMPTY_POSE_OBS = new PoseObservation[0];
+  private static final RawTagObservation[] EMPTY_TAG_OBS = new RawTagObservation[0];
+  private static final int[] EMPTY_TAG_IDS = new int[0];
+
   private final PhotonCamera camera;
   private final PhotonPoseEstimator poseEstimator;
-  private Transform3d robotToCamera;
+  private final List<PoseObservation> poseObsBuffer = new ArrayList<>();
+  private final List<RawTagObservation> tagObsBuffer = new ArrayList<>();
+  private final Set<Integer> seenTagIdsBuffer = new HashSet<>();
 
   public VisionIOPhotonVision(CameraSpec config, AprilTagFieldLayout fieldLayout) {
     camera = new PhotonCamera(config.cameraName());
-    robotToCamera = VisionIO.toTransform3d(config);
-    poseEstimator =
-        new PhotonPoseEstimator(
-            fieldLayout, PoseStrategy.MULTI_TAG_PNP_ON_COPROCESSOR, robotToCamera);
-    poseEstimator.setMultiTagFallbackStrategy(PoseStrategy.LOWEST_AMBIGUITY);
+    Transform3d robotToCamera = VisionIO.toTransform3d(config);
+    if (fieldLayout != null) {
+      poseEstimator =
+          new PhotonPoseEstimator(
+              fieldLayout, PoseStrategy.MULTI_TAG_PNP_ON_COPROCESSOR, robotToCamera);
+      poseEstimator.setMultiTagFallbackStrategy(PoseStrategy.LOWEST_AMBIGUITY);
+    } else {
+      poseEstimator = null;
+    }
   }
 
   @Override
-  public void setTransform(Transform3d robotToCamera) {
-    this.robotToCamera = robotToCamera;
-    poseEstimator.setRobotToCameraTransform(robotToCamera);
+  public void setRobotOrientation(Rotation2d yaw, double yawRateRadPerSec, boolean gyroSeeded) {
+    if (poseEstimator == null || yaw == null || !Double.isFinite(yaw.getRadians())) {
+      return;
+    }
+    double nowSec =
+        Logger.hasReplaySource() ? (Logger.getTimestamp() / 1_000_000.0) : Timer.getFPGATimestamp();
+    if (Double.isFinite(nowSec)) {
+      poseEstimator.addHeadingData(nowSec, yaw);
+    }
   }
 
   @Override
@@ -49,43 +70,65 @@ public class VisionIOPhotonVision implements VisionIO {
     inputs.framesDrainedThisCycle = unreadResults.size();
 
     if (unreadResults.isEmpty()) {
-      inputs.poseObservations = new PoseObservation[0];
-      inputs.tagObservations = new RawTagObservation[0];
-      inputs.tagIds = new int[0];
+      inputs.poseObservations = EMPTY_POSE_OBS;
+      inputs.tagObservations = EMPTY_TAG_OBS;
+      inputs.tagIds = EMPTY_TAG_IDS;
       return;
     }
 
-    List<PoseObservation> poseObsList = new ArrayList<>(unreadResults.size());
-    List<RawTagObservation> tagObsList = new ArrayList<>();
-    Set<Integer> seenTagIds = new HashSet<>();
+    poseObsBuffer.clear();
+    tagObsBuffer.clear();
+    seenTagIdsBuffer.clear();
 
     for (PhotonPipelineResult result : unreadResults) {
       if (!result.hasTargets()) {
         continue;
       }
+      double frameTimestampSec = result.getTimestampSeconds();
 
+      // Always record raw 6-DOF Camera -> Tag transforms before any field-layout lookup.
       for (PhotonTrackedTarget target : result.getTargets()) {
         int id = target.getFiducialId();
-        seenTagIds.add(id);
-        double dist = target.getBestCameraToTarget().getTranslation().getNorm();
-        tagObsList.add(
+        seenTagIdsBuffer.add(id);
+        Transform3d camToTag = target.getBestCameraToTarget();
+        if (camToTag == null) {
+          camToTag = new Transform3d();
+        }
+        double dist = camToTag.getTranslation().getNorm();
+        tagObsBuffer.add(
             new RawTagObservation(
                 id,
                 Units.degreesToRadians(target.getYaw()),
                 Units.degreesToRadians(target.getPitch()),
                 dist,
-                target.getPoseAmbiguity()));
+                target.getPoseAmbiguity(),
+                frameTimestampSec,
+                camToTag));
       }
 
-      Optional<EstimatedRobotPose> estOpt = poseEstimator.update(result);
-      if (estOpt.isPresent()) {
-        buildPoseObservation(estOpt.get()).ifPresent(poseObsList::add);
+      if (poseEstimator != null) {
+        Optional<EstimatedRobotPose> estOpt = poseEstimator.update(result);
+        if (estOpt.isPresent()) {
+          buildPoseObservation(estOpt.get()).ifPresent(poseObsBuffer::add);
+        }
       }
     }
 
-    inputs.poseObservations = poseObsList.toArray(new PoseObservation[0]);
-    inputs.tagObservations = tagObsList.toArray(new RawTagObservation[0]);
-    inputs.tagIds = seenTagIds.stream().mapToInt(Integer::intValue).sorted().toArray();
+    inputs.poseObservations =
+        poseObsBuffer.isEmpty() ? EMPTY_POSE_OBS : poseObsBuffer.toArray(new PoseObservation[0]);
+    inputs.tagObservations =
+        tagObsBuffer.isEmpty() ? EMPTY_TAG_OBS : tagObsBuffer.toArray(new RawTagObservation[0]);
+    if (seenTagIdsBuffer.isEmpty()) {
+      inputs.tagIds = EMPTY_TAG_IDS;
+    } else {
+      int[] sorted = new int[seenTagIdsBuffer.size()];
+      int idx = 0;
+      for (int id : seenTagIdsBuffer) {
+        sorted[idx++] = id;
+      }
+      Arrays.sort(sorted);
+      inputs.tagIds = sorted;
+    }
   }
 
   /**
@@ -94,13 +137,20 @@ public class VisionIOPhotonVision implements VisionIO {
    * ambiguity gate.
    */
   public static Optional<PoseObservation> buildPoseObservation(EstimatedRobotPose est) {
-    if (est == null || est.estimatedPose == null || est.targetsUsed == null || est.targetsUsed.isEmpty()) {
+    if (est == null
+        || est.estimatedPose == null
+        || est.targetsUsed == null
+        || est.targetsUsed.isEmpty()) {
       return Optional.empty();
     }
     int tagCount = est.targetsUsed.size();
     double totalDist = 0.0;
     for (PhotonTrackedTarget target : est.targetsUsed) {
-      double dist = target.getBestCameraToTarget().getTranslation().getNorm();
+      Transform3d c2t = target.getBestCameraToTarget();
+      if (c2t == null) {
+        return Optional.empty();
+      }
+      double dist = c2t.getTranslation().getNorm();
       if (!Double.isFinite(dist) || dist < 0.0) {
         return Optional.empty();
       }

@@ -17,12 +17,16 @@ public final class PhoenixUtil {
 
   private static final long RETRY_SLEEP_MS = 25L;
 
-  private static volatile double configBudgetSeconds = DEFAULT_CAN_CONFIG_BUDGET_SECONDS;
-  private static volatile long budgetStartNanos = System.nanoTime();
-  private static volatile int skippedCalls = 0;
-  private static volatile int failedCalls = 0;
-  private static volatile boolean budgetWarningReported = false;
-  private static volatile String lastFailureMessage = "";
+  private static final class BudgetState {
+    volatile double configBudgetSeconds = DEFAULT_CAN_CONFIG_BUDGET_SECONDS;
+    volatile long budgetStartNanos = System.nanoTime();
+    volatile int skippedCalls = 0;
+    volatile int failedCalls = 0;
+    volatile boolean budgetWarningReported = false;
+    volatile String lastFailureMessage = "";
+  }
+
+  private static final BudgetState STATE = new BudgetState();
 
   private PhoenixUtil() {}
 
@@ -35,9 +39,9 @@ public final class PhoenixUtil {
   }
 
   public static void beginCanInitBudget(double budgetSeconds) {
-    configBudgetSeconds = Math.max(0.0, budgetSeconds);
-    budgetStartNanos = System.nanoTime();
-    budgetWarningReported = false;
+    STATE.configBudgetSeconds = Math.max(0.0, budgetSeconds);
+    STATE.budgetStartNanos = System.nanoTime();
+    STATE.budgetWarningReported = false;
   }
 
   /**
@@ -60,7 +64,7 @@ public final class PhoenixUtil {
     StatusCode status = StatusCode.StatusCodeNotInitialized;
     for (int i = 0; i < attempts; i++) {
       if (i > 0 && getRemainingConfigBudgetSeconds() <= 0.0) {
-        skippedCalls++;
+        STATE.skippedCalls++;
         reportBudgetExhaustedOnce(label);
         break;
       }
@@ -70,7 +74,7 @@ public final class PhoenixUtil {
       }
       if (i + 1 < attempts) {
         if (getRemainingConfigBudgetSeconds() <= 0.0) {
-          skippedCalls++;
+          STATE.skippedCalls++;
           reportBudgetExhaustedOnce(label);
           break;
         }
@@ -83,33 +87,33 @@ public final class PhoenixUtil {
       }
     }
     if (!status.isOK()) {
-      failedCalls++;
-      lastFailureMessage =
+      STATE.failedCalls++;
+      STATE.lastFailureMessage =
           "PhoenixUtil CAN config FAILED for '"
               + label
               + "' (status="
               + status
               + "); device may retain unsafe defaults.";
-      DriverStation.reportError(lastFailureMessage, false);
+      DriverStation.reportError(STATE.lastFailureMessage, false);
     }
     return status;
   }
 
   public static double getRemainingConfigBudgetSeconds() {
-    double elapsedSec = (System.nanoTime() - budgetStartNanos) / 1e9;
-    return Math.max(0.0, configBudgetSeconds - elapsedSec);
+    double elapsedSec = (System.nanoTime() - STATE.budgetStartNanos) / 1e9;
+    return Math.max(0.0, STATE.configBudgetSeconds - elapsedSec);
   }
 
   public static int getSkippedConfigCallCount() {
-    return skippedCalls;
+    return STATE.skippedCalls;
   }
 
   public static int getFailedConfigCallCount() {
-    return failedCalls;
+    return STATE.failedCalls;
   }
 
   public static String getLastFailureMessage() {
-    return lastFailureMessage;
+    return STATE.lastFailureMessage;
   }
 
   /** Resets the shared boot config budget (intended for isolated unit/sim test suites). */
@@ -118,20 +122,20 @@ public final class PhoenixUtil {
   }
 
   public static void resetConfigBudgetForTest(double budgetSeconds) {
-    configBudgetSeconds = Math.max(0.0, budgetSeconds);
-    budgetStartNanos = System.nanoTime();
-    skippedCalls = 0;
-    failedCalls = 0;
-    budgetWarningReported = false;
-    lastFailureMessage = "";
+    STATE.configBudgetSeconds = Math.max(0.0, budgetSeconds);
+    STATE.budgetStartNanos = System.nanoTime();
+    STATE.skippedCalls = 0;
+    STATE.failedCalls = 0;
+    STATE.budgetWarningReported = false;
+    STATE.lastFailureMessage = "";
   }
 
   private static void reportBudgetExhaustedOnce(String label) {
-    if (!budgetWarningReported) {
-      budgetWarningReported = true;
+    if (!STATE.budgetWarningReported) {
+      STATE.budgetWarningReported = true;
       DriverStation.reportWarning(
           "PhoenixUtil CAN config budget ("
-              + configBudgetSeconds
+              + STATE.configBudgetSeconds
               + " s) exhausted before completing '"
               + label
               + "'; skipping remaining retries.",

@@ -7,9 +7,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Immutable swerve drivetrain configuration record (chassis geometry, gear ratios, CAN bus,
- * Pigeon 2 ID, 4 corner module definitions, and current limits) constructible from {@link FluxFig}
- * (`parameters.csv`, `mechanisms.csv`, and `swerve_modules.csv`).
+ * Immutable swerve drivetrain configuration record (chassis geometry, gear ratios, CAN bus, Pigeon
+ * 2 ID, 4 corner module definitions, current limits, and PathPlanner physical mass/MOI/COF)
+ * constructible from {@link FluxFig} ({@code parameters.csv}, {@code mechanisms.csv}, and {@code
+ * swerve_modules.csv}).
  */
 public record SwerveConfig(
     String canBus,
@@ -36,10 +37,145 @@ public record SwerveConfig(
     double turnKd,
     CornerConfig[] corners,
     double odometryFrequencyHz,
-    double couplingRatio) {
+    double couplingRatio,
+    double robotMassKg,
+    double robotMoiKgM2,
+    double wheelCof) {
 
   /** Default CTRE coaxial swerve azimuth-to-drive coupling gear ratio (4.5:1 on MK4i/MK4n). */
   public static final double DEFAULT_COUPLING_RATIO = 4.5;
+
+  public static final double DEFAULT_ROBOT_MASS_KG = 58.0;
+  public static final double DEFAULT_ROBOT_MOI_KGM2 = 5.8;
+  public static final double DEFAULT_WHEEL_COF = 1.0;
+
+  public SwerveConfig {
+    if (canBus == null || canBus.isBlank()) {
+      throw new IllegalArgumentException("SwerveConfig canBus must not be blank");
+    }
+    if (pigeonId < 0) {
+      throw new IllegalArgumentException(
+          "SwerveConfig pigeonId must be >= 0 (got " + pigeonId + ")");
+    }
+    requirePositiveFinite("trackWidthMeters", trackWidthMeters);
+    requirePositiveFinite("wheelBaseMeters", wheelBaseMeters);
+    requirePositiveFinite("wheelRadiusMeters", wheelRadiusMeters);
+    requirePositiveFinite("driveGearRatio", driveGearRatio);
+    requirePositiveFinite("turnGearRatio", turnGearRatio);
+    requirePositiveFinite("maxLinearSpeedMps", maxLinearSpeedMps);
+    requirePositiveFinite("maxAngularSpeedRadPerSec", maxAngularSpeedRadPerSec);
+    requirePositiveFinite("driveStatorLimitAmps", driveStatorLimitAmps);
+    requirePositiveFinite("driveSupplyLimitAmps", driveSupplyLimitAmps);
+    requirePositiveFinite("driveSlipCurrentAmps", driveSlipCurrentAmps);
+    requirePositiveFinite("turnStatorLimitAmps", turnStatorLimitAmps);
+    requirePositiveFinite("turnSupplyLimitAmps", turnSupplyLimitAmps);
+    if (driveStatorLimitAmps > 60.0 || driveSlipCurrentAmps > 60.0) {
+      throw new IllegalArgumentException(
+          "Swerve stator/slip current limit must be <= 60.0A to prevent brownouts (stator="
+              + driveStatorLimitAmps
+              + "A, slip="
+              + driveSlipCurrentAmps
+              + "A)");
+    }
+    if (driveSupplyLimitAmps > 40.0) {
+      throw new IllegalArgumentException(
+          "Swerve drive supply current limit must be <= 40.0A to prevent breaker trips (got "
+              + driveSupplyLimitAmps
+              + "A)");
+    }
+    requireNonNegativeFinite("driveKp", driveKp);
+    requireNonNegativeFinite("driveKi", driveKi);
+    requireNonNegativeFinite("driveKd", driveKd);
+    requireNonNegativeFinite("driveKs", driveKs);
+    requireNonNegativeFinite("driveKv", driveKv);
+    requireNonNegativeFinite("driveKa", driveKa);
+    requireNonNegativeFinite("turnKp", turnKp);
+    requireNonNegativeFinite("turnKd", turnKd);
+    if (corners == null || corners.length != 4) {
+      throw new IllegalArgumentException("SwerveConfig requires exactly 4 CornerConfig entries");
+    }
+    for (int i = 0; i < corners.length; i++) {
+      if (corners[i] == null) {
+        throw new IllegalArgumentException("SwerveConfig corner[" + i + "] must not be null");
+      }
+    }
+    requirePositiveFinite("odometryFrequencyHz", odometryFrequencyHz);
+    requireNonNegativeFinite("couplingRatio", couplingRatio);
+    requirePositiveFinite("robotMassKg", robotMassKg);
+    requirePositiveFinite("robotMoiKgM2", robotMoiKgM2);
+    requirePositiveFinite("wheelCof", wheelCof);
+  }
+
+  private static void requirePositiveFinite(String name, double value) {
+    if (!Double.isFinite(value) || value <= 0.0) {
+      throw new IllegalArgumentException(
+          "SwerveConfig " + name + " must be finite and > 0 (got " + value + ")");
+    }
+  }
+
+  private static void requireNonNegativeFinite(String name, double value) {
+    if (!Double.isFinite(value) || value < 0.0) {
+      throw new IllegalArgumentException(
+          "SwerveConfig " + name + " must be finite and >= 0 (got " + value + ")");
+    }
+  }
+
+  public SwerveConfig(
+      String canBus,
+      int pigeonId,
+      double trackWidthMeters,
+      double wheelBaseMeters,
+      double wheelRadiusMeters,
+      double driveGearRatio,
+      double turnGearRatio,
+      double maxLinearSpeedMps,
+      double maxAngularSpeedRadPerSec,
+      double driveStatorLimitAmps,
+      double driveSupplyLimitAmps,
+      double driveSlipCurrentAmps,
+      double turnStatorLimitAmps,
+      double turnSupplyLimitAmps,
+      double driveKp,
+      double driveKi,
+      double driveKd,
+      double driveKs,
+      double driveKv,
+      double driveKa,
+      double turnKp,
+      double turnKd,
+      CornerConfig[] corners,
+      double odometryFrequencyHz,
+      double couplingRatio) {
+    this(
+        canBus,
+        pigeonId,
+        trackWidthMeters,
+        wheelBaseMeters,
+        wheelRadiusMeters,
+        driveGearRatio,
+        turnGearRatio,
+        maxLinearSpeedMps,
+        maxAngularSpeedRadPerSec,
+        driveStatorLimitAmps,
+        driveSupplyLimitAmps,
+        driveSlipCurrentAmps,
+        turnStatorLimitAmps,
+        turnSupplyLimitAmps,
+        driveKp,
+        driveKi,
+        driveKd,
+        driveKs,
+        driveKv,
+        driveKa,
+        turnKp,
+        turnKd,
+        corners,
+        odometryFrequencyHz,
+        couplingRatio,
+        DEFAULT_ROBOT_MASS_KG,
+        DEFAULT_ROBOT_MOI_KGM2,
+        DEFAULT_WHEEL_COF);
+  }
 
   public SwerveConfig(
       String canBus,
@@ -147,8 +283,8 @@ public record SwerveConfig(
   }
 
   /**
-   * Per-corner swerve module hardware IDs, encoder offset, drive/steer inversion flags, and
-   * chassis translation.
+   * Per-corner swerve module hardware IDs, encoder offset, drive/steer inversion flags, and chassis
+   * translation.
    */
   public record CornerConfig(
       String name,
@@ -159,6 +295,20 @@ public record SwerveConfig(
       boolean invertDrive,
       boolean invertTurn,
       Translation2d moduleTranslation) {
+
+    public CornerConfig {
+      if (name == null || name.isBlank()) {
+        throw new IllegalArgumentException("CornerConfig name must not be blank");
+      }
+      if (!Double.isFinite(encoderOffsetRot)) {
+        throw new IllegalArgumentException("CornerConfig encoderOffsetRot must be finite");
+      }
+      if (moduleTranslation == null
+          || !Double.isFinite(moduleTranslation.getX())
+          || !Double.isFinite(moduleTranslation.getY())) {
+        throw new IllegalArgumentException("CornerConfig moduleTranslation must be finite");
+      }
+    }
 
     public CornerConfig(
         String name,
@@ -179,11 +329,26 @@ public record SwerveConfig(
     }
   }
 
-  /** Builds a complete 4-corner {@link SwerveConfig} for the given robot profile from {@link FluxFig}. */
+  /** Reads {@code controllerProfile} from {@link FluxFig} {@code parameters.csv}. */
+  public static String resolveControllerProfile(FluxFig fig) {
+    if (fig != null && fig.hasParameter("controllerProfile")) {
+      String profile = fig.getString("controllerProfile");
+      if (profile != null && !profile.isBlank()) {
+        return profile.trim();
+      }
+    }
+    return "ROBORIO_CANIVORE_2026";
+  }
+
+  /**
+   * Builds a complete 4-corner {@link SwerveConfig} for the given robot profile from {@link
+   * FluxFig}.
+   */
   public static SwerveConfig fromFluxFig(FluxFig fig, String profileRobot) {
     String prevProfile = fig.getActiveProfile();
     fig.setActiveProfile(profileRobot);
     try {
+      String controllerProfile = resolveControllerProfile(fig);
       String canBus = fig.getString("swerveCanBus");
       double maxLin = fig.getDouble("maxLinearSpeedMps");
       double maxAng = fig.getDouble("maxAngularSpeedRadPerSec");
@@ -202,12 +367,22 @@ public record SwerveConfig(
               : DEFAULT_COUPLING_RATIO;
       double configuredOdomHz =
           fig.hasParameter("odometryFrequencyHz") ? fig.getDouble("odometryFrequencyHz") : 0.0;
-      double odomFreqHz = PhoenixOdometryThread.resolveFrequencyHz(canBus, configuredOdomHz);
+      double odomFreqHz =
+          "SYSTEMCORE_2027".equalsIgnoreCase(controllerProfile) && configuredOdomHz <= 0.0
+              ? PhoenixOdometryThread.resolveFrequencyHz(canBus, 0.0)
+              : PhoenixOdometryThread.resolveFrequencyHz(canBus, configuredOdomHz);
 
       MechanismSpec flSpec = fig.getMechanismSpec(profileRobot, "SwerveDriveFL");
-      if (statorLimit > 60.0 || slipLimit > 60.0 || flSpec.statorLimitAmps() > 60.0) {
+      if (statorLimit > 60.0
+          || slipLimit > 60.0
+          || flSpec.statorLimitAmps() > 60.0
+          || flSpec.slipCurrentAmps() > 60.0) {
         throw new IllegalArgumentException(
             "Swerve stator/slip current limit must be <= 60.0A to prevent brownouts");
+      }
+      if (supplyLimit > 40.0 || flSpec.supplyLimitAmps() > 40.0) {
+        throw new IllegalArgumentException(
+            "Swerve drive supply current limit must be <= 40.0A to prevent breaker trips");
       }
 
       double halfX = wheelBaseM * 0.5;
@@ -239,7 +414,10 @@ public record SwerveConfig(
           0.9,
           corners,
           odomFreqHz,
-          couplingRatio);
+          couplingRatio,
+          DEFAULT_ROBOT_MASS_KG,
+          DEFAULT_ROBOT_MOI_KGM2,
+          DEFAULT_WHEEL_COF);
     } finally {
       fig.setActiveProfile(prevProfile);
     }

@@ -27,9 +27,12 @@ import edu.wpi.first.wpilibj.simulation.DCMotorSim;
 import edu.wpi.first.wpilibj.simulation.DriverStationSim;
 import edu.wpi.first.wpilibj.simulation.SimHooks;
 import frc.lib.commands.HardStopHomingCmd;
+import frc.lib.commands.PitSystemCheckCmd;
 import frc.lib.drive.Drive;
+import frc.lib.drive.GyroIO;
 import frc.lib.drive.GyroIO.GyroIOInputs;
 import frc.lib.drive.GyroIOPigeon2;
+import frc.lib.drive.ModuleIO;
 import frc.lib.drive.ModuleIO.ModuleIOInputs;
 import frc.lib.drive.ModuleIOTalonFX;
 import frc.lib.drive.PhoenixOdometryThread;
@@ -42,6 +45,8 @@ import frc.lib.mechanism.PositionMechanism;
 import frc.lib.util.PhoenixSignals;
 import frc.lib.util.PhoenixUtil;
 import java.nio.file.Paths;
+import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -157,7 +162,8 @@ public class Tier3CtreSimHardwareTest {
           "Non-flywheel mechanisms must default to Brake neutral mode");
     }
 
-    // Verify FUEL Shooter flywheel configures Coast neutral mode and +-11V peak on leader + follower
+    // Verify FUEL Shooter flywheel configures Coast neutral mode and +-11V peak on leader +
+    // follower
     MechanismSpec baseShooter = fig.getMechanismSpec("FUEL", "Shooter");
     MechanismSpec rioShooter =
         new MechanismSpec(
@@ -214,12 +220,90 @@ public class Tier3CtreSimHardwareTest {
     // Verify that attempting the NYTR 120A SlipCurrent overwrite is caught immediately
     MechanismSpec buggyNytrSpec =
         new MechanismSpec(
-            "FUEL", "BuggySwerve", 1, "rio", 60.0, 40.0, 120.0, "NONE",
-            0.22, 0.0, 0.0, 0.14, 0.12, 0.015, 0.0, -1000.0, 1000.0);
+            "FUEL",
+            "BuggySwerve",
+            1,
+            "rio",
+            60.0,
+            40.0,
+            120.0,
+            "NONE",
+            0.22,
+            0.0,
+            0.0,
+            0.14,
+            0.12,
+            0.015,
+            0.0,
+            -1000.0,
+            1000.0);
     assertThrows(
         IllegalArgumentException.class,
         () -> new MechanismIOTalonFX(buggyNytrSpec),
         "MechanismIOTalonFX must reject SlipCurrent > 60A");
+
+    // QT-04: Pre-flashed 80A supply limit must be overwritten to <= 40A on boot, and specs > 40A
+    // must be rejected.
+    TalonFXConfiguration unsafe80ASupply = new TalonFXConfiguration();
+    unsafe80ASupply.CurrentLimits.SupplyCurrentLimitEnable = false;
+    unsafe80ASupply.CurrentLimits.SupplyCurrentLimit = 80.0;
+    try (TalonFX preFlash = new TalonFX(37, new CANBus("rio"))) {
+      PhoenixUtil.tryUntilOk(
+          "PreFlash-80ASupply", () -> preFlash.getConfigurator().apply(unsafe80ASupply, 0.100), 5);
+    }
+    MechanismSpec safe40ASpec =
+        new MechanismSpec(
+            swerveSpec.robot(),
+            "SupplyClampedMech",
+            37,
+            "rio",
+            60.0,
+            40.0,
+            60.0,
+            "NONE",
+            0.22,
+            0.0,
+            0.0,
+            0.14,
+            0.12,
+            0.015,
+            0.0,
+            -1000.0,
+            1000.0);
+    try (MechanismIOTalonFX clampedIo = new MechanismIOTalonFX(safe40ASpec)) {
+      TalonFXConfiguration readback80 = clampedIo.readAppliedConfig();
+      assertTrue(
+          readback80.CurrentLimits.SupplyCurrentLimitEnable,
+          "Booting MechanismIOTalonFX must enable SupplyCurrentLimit over pre-flashed 80A config");
+      assertTrue(
+          readback80.CurrentLimits.SupplyCurrentLimit <= 40.0,
+          "Pre-flashed 80A SupplyCurrentLimit must be overwritten to <= 40A (measured "
+              + readback80.CurrentLimits.SupplyCurrentLimit
+              + " A)");
+    }
+    MechanismSpec unsafeSupplySpec =
+        new MechanismSpec(
+            "FUEL",
+            "UnsafeSupply",
+            38,
+            "rio",
+            60.0,
+            80.0,
+            60.0,
+            "NONE",
+            0.22,
+            0.0,
+            0.0,
+            0.14,
+            0.12,
+            0.015,
+            0.0,
+            -1000.0,
+            1000.0);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new MechanismIOTalonFX(unsafeSupplySpec),
+        "MechanismIOTalonFX must reject SupplyCurrentLimit = 80A (> 40A)");
   }
 
   @Test
@@ -565,6 +649,8 @@ public class Tier3CtreSimHardwareTest {
         MechanismIOTalonFX shooterIo = new MechanismIOTalonFX(rioShooter)) {
       double cancoderPosHz = modFl.getCancoder().getPosition().getAppliedUpdateFrequency();
       double cancoderVelHz = modFl.getCancoder().getVelocity().getAppliedUpdateFrequency();
+      double cancoderMagnetHealthHz =
+          modFl.getCancoder().getMagnetHealth().getAppliedUpdateFrequency();
       assertTrue(
           cancoderPosHz >= 100.0,
           "Swerve CANcoder position frequency must remain >= 100 Hz after optimizeBus (got "
@@ -574,6 +660,11 @@ public class Tier3CtreSimHardwareTest {
           cancoderVelHz >= 100.0,
           "Swerve CANcoder velocity frequency must remain >= 100 Hz after optimizeBus (got "
               + cancoderVelHz
+              + " Hz)");
+      assertTrue(
+          cancoderMagnetHealthHz >= 50.0,
+          "Swerve CANcoder magnet health frequency must remain >= 50 Hz after optimizeBus (got "
+              + cancoderMagnetHealthHz
               + " Hz)");
 
       double dutyHz = shooterIo.getMotor().getDutyCycle().getAppliedUpdateFrequency();
@@ -641,13 +732,15 @@ public class Tier3CtreSimHardwareTest {
       assertEquals(
           false,
           modFl.isUsingFusedCANcoder(),
-          "Non-FD / unlicensed CAN 2.0 rio fallback must select RemoteCANcoder instead of FusedCANcoder");
+          "Non-FD / unlicensed CAN 2.0 rio fallback must select RemoteCANcoder instead of"
+              + " FusedCANcoder");
 
       // Verify left vs. right drive motor inversion and non-zero CANcoder magnet offset on hardware
       CANcoderConfiguration flCancoderCfg = new CANcoderConfiguration();
       modFl.getCancoder().getConfigurator().refresh(flCancoderCfg, 0.100);
 
-      // Verify end-to-end Drive odometry integration with real ModuleIOTalonFX + PhoenixOdometryThread
+      // Verify end-to-end Drive odometry integration with real ModuleIOTalonFX +
+      // PhoenixOdometryThread
       // WITHOUT manually calling PhoenixOdometryThread.sampleNow() from the test!
       Drive hardwareDrive = new Drive(rioCfg, gyroIo, modFl, modFr, modBl, modBr);
       hardwareDrive.setPose(new Pose2d(0.0, 0.0, Rotation2d.kZero));
@@ -695,7 +788,8 @@ public class Tier3CtreSimHardwareTest {
               + ")");
       assertTrue(
           hardwareDrive.getPose().getX() > 0.20 && hardwareDrive.getPose().getX() < 2.00,
-          "Drive pose X must advance in [0.20m, 2.00m] on real ModuleIOTalonFX hardware IOs without 2*pi radian inflation (actual="
+          "Drive pose X must advance in [0.20m, 2.00m] on real ModuleIOTalonFX hardware IOs without"
+              + " 2*pi radian inflation (actual="
               + hardwareDrive.getPose().getX()
               + ")");
 
@@ -721,7 +815,8 @@ public class Tier3CtreSimHardwareTest {
           gyroInputs.odometryYawPositions.length,
           "GyroIOPigeon2 odometryYawTimestamps length must match yaw position samples");
 
-      // RC-13: Verify ModuleIOTalonFX propagates CANcoder magnet health (Green/Orange OK, Red fails).
+      // RC-13: Verify ModuleIOTalonFX propagates CANcoder magnet health (Green/Orange OK, Red
+      // fails).
       modFl.getCancoder().getSimState().setMagnetHealth(MagnetHealthValue.Magnet_Green);
       Thread.sleep(30);
       PhoenixSignals.refreshAll();
@@ -754,7 +849,8 @@ public class Tier3CtreSimHardwareTest {
       assertEquals(
           18,
           signals250Hz.size(),
-          "Expected 18 odometry signals (4 corners x 4 + Pigeon yaw/yawVel) on PhoenixOdometryThread");
+          "Expected 18 odometry signals (4 corners x 4 + Pigeon yaw/yawVel) on"
+              + " PhoenixOdometryThread");
       int overlapCount = 0;
       for (BaseStatusSignal sig50 : signals50Hz) {
         for (BaseStatusSignal sig250 : signals250Hz) {
@@ -766,7 +862,8 @@ public class Tier3CtreSimHardwareTest {
       assertEquals(
           0,
           overlapCount,
-          "Zero StatusSignal objects may be registered in both PhoenixSignals and PhoenixOdometryThread");
+          "Zero StatusSignal objects may be registered in both PhoenixSignals and"
+              + " PhoenixOdometryThread");
     }
   }
 
@@ -862,12 +959,29 @@ public class Tier3CtreSimHardwareTest {
           PhoenixOdometryThread.getInstance().getRegisteredSignals().size(),
           "Closing modFr must unregister only its 4 signals without resetting modFl");
 
-      // Azimuth coupling check: +1.0 steer rotation induces +4.5 drive rotor rotations; net wheel
-      // displacement must cancel to ~0 rad after couplingRatio compensation.
+      // QT-02: Establish baseline at turn=0, drive=0, then rotate steer by +1.0 rot and drive rotor
+      // by +4.5 rot; real ModuleIOTalonFX.updateInputs() must cancel both live and odometry
+      // drivePositionRad to ~0 rad relative to baseline (killing any zeroed-coupling mutant).
+      modFl.getCancoder().getSimState().setRawPosition(0.0);
+      modFl.getTurnTalon().getSimState().setRawRotorPosition(0.0);
+      modFl.getDriveTalon().getSimState().setRawRotorPosition(0.0);
+      Thread.sleep(30);
+      PhoenixOdometryThread.getInstance().sampleOnce(24.0);
+      PhoenixSignals.refreshAll();
+      ModuleIOInputs baseline = new ModuleIOInputs();
+      modFl.updateInputs(baseline);
+      assertTrue(
+          baseline.odometryDrivePositionsRad.length > 0,
+          "Baseline odometry sample must be populated");
+      double baselineDriveRad = baseline.drivePositionRad;
+      double baselineOdomDriveRad =
+          baseline.odometryDrivePositionsRad[baseline.odometryDrivePositionsRad.length - 1];
+      double baselineTurnRot = baseline.turnPosition.getRotations();
+
       modFl.getCancoder().getSimState().setRawPosition(1.0);
       modFl.getTurnTalon().getSimState().setRawRotorPosition(1.0 * rioCfg.turnGearRatio());
       modFl.getDriveTalon().getSimState().setRawRotorPosition(4.5);
-      Thread.sleep(25);
+      Thread.sleep(30);
       PhoenixOdometryThread.getInstance().sampleOnce(25.0);
       PhoenixSignals.refreshAll();
       ModuleIOInputs inputs = new ModuleIOInputs();
@@ -875,11 +989,349 @@ public class Tier3CtreSimHardwareTest {
       assertTrue(
           inputs.odometryTimestamps.length > 0,
           "Remaining open module must continue receiving odometry timestamps after sibling closes");
-      double compensatedRad =
-          edu.wpi.first.math.util.Units.rotationsToRadians(
-              ModuleIOTalonFX.compensateDriveRotationsForAzimuth(
-                  4.5 / rioCfg.driveGearRatio(), 1.0, 4.5, rioCfg.driveGearRatio()));
-      assertEquals(0.0, compensatedRad, 1e-6, "Exact 4.5:1 azimuth coupling must cancel to 0 rad");
+      double deltaTurnRot = inputs.turnPosition.getRotations() - baselineTurnRot;
+      assertEquals(
+          1.0,
+          deltaTurnRot,
+          0.05,
+          "CTRE sim steer rotation must advance by +1.0 rot before checking coupling cancellation");
+      double deltaDriveRad = inputs.drivePositionRad - baselineDriveRad;
+      double deltaOdomDriveRad =
+          inputs.odometryDrivePositionsRad[inputs.odometryDrivePositionsRad.length - 1]
+              - baselineOdomDriveRad;
+      assertEquals(
+          0.0,
+          deltaDriveRad,
+          0.05,
+          "Live inputs.drivePositionRad must cancel +4.5 drive rotor coupling to ~0 rad");
+      assertEquals(
+          0.0,
+          deltaOdomDriveRad,
+          0.05,
+          "Odometry inputs.odometryDrivePositionsRad must cancel +4.5 drive rotor coupling to ~0"
+              + " rad");
+    }
+  }
+
+  @Test
+  public void testLive250HzOdometryDrainsHaveZeroInterModuleSkew() throws InterruptedException {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig baseCfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+    SwerveConfig rio250Cfg =
+        new SwerveConfig(
+            "rio",
+            baseCfg.pigeonId(),
+            baseCfg.trackWidthMeters(),
+            baseCfg.wheelBaseMeters(),
+            baseCfg.wheelRadiusMeters(),
+            baseCfg.driveGearRatio(),
+            baseCfg.turnGearRatio(),
+            baseCfg.maxLinearSpeedMps(),
+            baseCfg.maxAngularSpeedRadPerSec(),
+            baseCfg.driveStatorLimitAmps(),
+            baseCfg.driveSupplyLimitAmps(),
+            baseCfg.driveSlipCurrentAmps(),
+            baseCfg.turnStatorLimitAmps(),
+            baseCfg.turnSupplyLimitAmps(),
+            baseCfg.driveKp(),
+            baseCfg.driveKi(),
+            baseCfg.driveKd(),
+            baseCfg.driveKs(),
+            baseCfg.driveKv(),
+            baseCfg.driveKa(),
+            baseCfg.turnKp(),
+            baseCfg.turnKd(),
+            baseCfg.corners(),
+            250.0,
+            baseCfg.couplingRatio());
+
+    try (ModuleIOTalonFX modFl = new ModuleIOTalonFX(rio250Cfg, rio250Cfg.corners()[0]);
+        ModuleIOTalonFX modFr = new ModuleIOTalonFX(rio250Cfg, rio250Cfg.corners()[1]);
+        ModuleIOTalonFX modBl = new ModuleIOTalonFX(rio250Cfg, rio250Cfg.corners()[2]);
+        ModuleIOTalonFX modBr = new ModuleIOTalonFX(rio250Cfg, rio250Cfg.corners()[3]);
+        GyroIOPigeon2 gyroIo = new GyroIOPigeon2(55, "rio")) {
+      double[][] lastModTs = new double[4][];
+      final double[][] lastGyroTs = new double[1][];
+
+      ModuleIO[] spies = new ModuleIO[4];
+      ModuleIOTalonFX[] rawMods = {modFl, modFr, modBl, modBr};
+      for (int i = 0; i < 4; i++) {
+        final int idx = i;
+        final ModuleIOTalonFX raw = rawMods[i];
+        spies[i] =
+            new ModuleIO() {
+              @Override
+              public void updateInputs(ModuleIOInputs inputs) {
+                raw.updateInputs(inputs);
+                lastModTs[idx] = inputs.odometryTimestamps.clone();
+              }
+
+              @Override
+              public void setDriveVelocity(double velocityRadPerSec) {
+                raw.setDriveVelocity(velocityRadPerSec);
+              }
+
+              @Override
+              public void setTurnPosition(Rotation2d angle) {
+                raw.setTurnPosition(angle);
+              }
+
+              @Override
+              public void setDriveOpenLoop(double volts) {
+                raw.setDriveOpenLoop(volts);
+              }
+
+              @Override
+              public void setTurnOpenLoop(double volts) {
+                raw.setTurnOpenLoop(volts);
+              }
+
+              @Override
+              public void setDriveKp(double kP) {
+                raw.setDriveKp(kP);
+              }
+
+              @Override
+              public void stop() {
+                raw.stop();
+              }
+            };
+      }
+      GyroIO gyroSpy =
+          new GyroIO() {
+            @Override
+            public void updateInputs(GyroIOInputs inputs) {
+              gyroIo.updateInputs(inputs);
+              lastGyroTs[0] = inputs.odometryYawTimestamps.clone();
+            }
+
+            @Override
+            public void setYaw(Rotation2d yaw) {
+              gyroIo.setYaw(yaw);
+            }
+          };
+
+      Drive drive =
+          new Drive(
+              rio250Cfg,
+              gyroSpy,
+              PhoenixOdometryThread.ODOMETRY_LOCK,
+              frc.lib.util.FieldFrame.DEFAULT,
+              spies[0],
+              spies[1],
+              spies[2],
+              spies[3]);
+      // Drain initial pre-loop queue contents atomically so all 5 queues start synchronized.
+      drive.periodic();
+
+      int totalSamples = 0;
+      for (int loop = 0; loop < 35; loop++) {
+        Thread.sleep(10);
+        PhoenixSignals.refreshAll();
+        drive.periodic();
+        double[] refTs = lastModTs[0];
+        totalSamples += refTs.length;
+        for (int m = 1; m < 4; m++) {
+          assertEquals(
+              refTs.length,
+              lastModTs[m].length,
+              "Loop " + loop + ": module " + m + " odometry queue length skewed from FL");
+          assertTrue(
+              Arrays.equals(refTs, lastModTs[m]),
+              "Loop " + loop + ": module " + m + " timestamps skewed from FL");
+        }
+        assertEquals(
+            refTs.length,
+            lastGyroTs[0].length,
+            "Loop " + loop + ": gyro odometry queue length skewed from FL");
+        assertTrue(
+            Arrays.equals(refTs, lastGyroTs[0]),
+            "Loop " + loop + ": gyro odometry timestamps skewed from FL");
+      }
+      assertTrue(
+          totalSamples >= 20,
+          "Live 250 Hz PhoenixOdometryThread must deliver >= 20 synchronized samples (got "
+              + totalSamples
+              + ")");
+    }
+  }
+
+  @Test
+  public void testPitSystemCheckCmdAndDriveSetPoseInCtreHardwareSim() throws InterruptedException {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig baseCfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+    SwerveConfig rioCfg =
+        new SwerveConfig(
+            "rio",
+            baseCfg.pigeonId(),
+            baseCfg.trackWidthMeters(),
+            baseCfg.wheelBaseMeters(),
+            baseCfg.wheelRadiusMeters(),
+            baseCfg.driveGearRatio(),
+            baseCfg.turnGearRatio(),
+            baseCfg.maxLinearSpeedMps(),
+            baseCfg.maxAngularSpeedRadPerSec(),
+            42.0,
+            baseCfg.driveSupplyLimitAmps(),
+            42.0,
+            baseCfg.turnStatorLimitAmps(),
+            baseCfg.turnSupplyLimitAmps(),
+            baseCfg.driveKp(),
+            baseCfg.driveKi(),
+            baseCfg.driveKd(),
+            baseCfg.driveKs(),
+            baseCfg.driveKv(),
+            baseCfg.driveKa(),
+            baseCfg.turnKp(),
+            baseCfg.turnKd(),
+            baseCfg.corners());
+
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+
+    try (ModuleIOTalonFX modFl = new ModuleIOTalonFX(rioCfg, rioCfg.corners()[0]);
+        ModuleIOTalonFX modFr = new ModuleIOTalonFX(rioCfg, rioCfg.corners()[1]);
+        ModuleIOTalonFX modBl = new ModuleIOTalonFX(rioCfg, rioCfg.corners()[2]);
+        ModuleIOTalonFX modBr = new ModuleIOTalonFX(rioCfg, rioCfg.corners()[3]);
+        GyroIOPigeon2 gyroIo = new GyroIOPigeon2(55, "rio")) {
+      ModuleIOTalonFX[] mods = {modFl, modFr, modBl, modBr};
+      DCMotor kraken = DCMotor.getKrakenX60Foc(1);
+      DCMotorSim[] drivePlants = new DCMotorSim[4];
+      DCMotorSim[] turnPlants = new DCMotorSim[4];
+      for (int i = 0; i < 4; i++) {
+        drivePlants[i] =
+            new DCMotorSim(
+                LinearSystemId.createDCMotorSystem(kraken, 0.025, rioCfg.driveGearRatio()), kraken);
+        turnPlants[i] =
+            new DCMotorSim(
+                LinearSystemId.createDCMotorSystem(kraken, 0.004, rioCfg.turnGearRatio()), kraken);
+        mods[i].getDriveTalon().getSimState().setSupplyVoltage(12.2);
+        mods[i].getTurnTalon().getSimState().setSupplyVoltage(12.2);
+        mods[i].getCancoder().getSimState().setSupplyVoltage(12.2);
+        mods[i].getCancoder().getSimState().setMagnetHealth(MagnetHealthValue.Magnet_Green);
+        mods[i].getCancoder().getSimState().setRawPosition(-rioCfg.corners()[i].encoderOffsetRot());
+      }
+
+      Drive hardwareDrive =
+          new Drive(
+              rioCfg,
+              gyroIo,
+              PhoenixOdometryThread.ODOMETRY_LOCK,
+              frc.lib.util.FieldFrame.DEFAULT,
+              modFl,
+              modFr,
+              modBl,
+              modBr);
+
+      // RIO-GAP-13 part 1: Verify Drive.setPose() resets pose cleanly on real CTRE hardware IOs
+      // and remains stable across subsequent odometry updates.
+      for (int i = 0; i < 6; i++) {
+        Unmanaged.feedEnable(100);
+        for (ModuleIOTalonFX m : mods) {
+          m.getDriveTalon().getSimState().setRawRotorPosition(0.5 * (i + 1));
+        }
+        Thread.sleep(6);
+        PhoenixSignals.refreshAll();
+        hardwareDrive.periodic();
+      }
+      // Drain any in-flight 100 Hz odometry tick with the settled rotor position before setPose().
+      Thread.sleep(20);
+      PhoenixSignals.refreshAll();
+      hardwareDrive.periodic();
+      Pose2d targetPose = new Pose2d(3.25, 2.75, Rotation2d.fromDegrees(90.0));
+      hardwareDrive.setPose(targetPose);
+      assertEquals(targetPose.getX(), hardwareDrive.getPose().getX(), 0.02);
+      assertEquals(targetPose.getY(), hardwareDrive.getPose().getY(), 0.02);
+      assertEquals(
+          targetPose.getRotation().getDegrees(),
+          hardwareDrive.getPose().getRotation().getDegrees(),
+          1.0);
+      Thread.sleep(15);
+      PhoenixSignals.refreshAll();
+      hardwareDrive.periodic();
+      assertEquals(
+          targetPose.getX(),
+          hardwareDrive.getPose().getX(),
+          0.03,
+          "Drive.setPose() must hold reset X across subsequent real CTRE odometry ticks");
+      assertEquals(
+          targetPose.getY(),
+          hardwareDrive.getPose().getY(),
+          0.03,
+          "Drive.setPose() must hold reset Y across subsequent real CTRE odometry ticks");
+
+      // Reset drive & turn plants to zero before PitSystemCheckCmd
+      for (int i = 0; i < 4; i++) {
+        drivePlants[i].setState(0.0, 0.0);
+        turnPlants[i].setState(0.0, 0.0);
+        mods[i].getDriveTalon().getSimState().setRawRotorPosition(0.0);
+        mods[i].getDriveTalon().getSimState().setRotorVelocity(0.0);
+        mods[i].getTurnTalon().getSimState().setRawRotorPosition(0.0);
+        mods[i].getTurnTalon().getSimState().setRotorVelocity(0.0);
+        mods[i].getCancoder().getSimState().setRawPosition(-rioCfg.corners()[i].encoderOffsetRot());
+        mods[i].getCancoder().getSimState().setVelocity(0.0);
+      }
+      Thread.sleep(25);
+      PhoenixSignals.refreshAll();
+      hardwareDrive.periodic();
+
+      // RIO-GAP-13 part 2: Run PitSystemCheckCmd end-to-end across all 4 CTRE swerve corners
+      // with real MK4i/MK4n bevel-gear coupling and real-time CTRE MotionMagicExpo settling.
+      PitSystemCheckCmd pitCheck =
+          new PitSystemCheckCmd(hardwareDrive, List.of(), List.of(), 40, 8, () -> {});
+      pitCheck.initialize();
+      for (int loop = 0; loop < 210 && !pitCheck.isFinished(); loop++) {
+        Unmanaged.feedEnable(100);
+        pitCheck.execute();
+        for (int sub = 0; sub < 5; sub++) {
+          for (int i = 0; i < 4; i++) {
+            double driveVolts = mods[i].getDriveTalon().getSimState().getMotorVoltage();
+            double turnVolts = mods[i].getTurnTalon().getSimState().getMotorVoltage();
+            drivePlants[i].setInputVoltage(driveVolts);
+            turnPlants[i].setInputVoltage(turnVolts);
+            drivePlants[i].update(0.004);
+            turnPlants[i].update(0.004);
+            double wheelRot = drivePlants[i].getAngularPositionRotations();
+            double wheelVelRps = drivePlants[i].getAngularVelocityRPM() / 60.0;
+            double turnRot = turnPlants[i].getAngularPositionRotations();
+            double turnVelRps = turnPlants[i].getAngularVelocityRPM() / 60.0;
+            double coupledDriveRotorRot =
+                wheelRot * rioCfg.driveGearRatio() + turnRot * rioCfg.couplingRatio();
+            double coupledDriveRotorVelRps =
+                wheelVelRps * rioCfg.driveGearRatio() + turnVelRps * rioCfg.couplingRatio();
+            mods[i].getDriveTalon().getSimState().setRawRotorPosition(coupledDriveRotorRot);
+            mods[i].getDriveTalon().getSimState().setRotorVelocity(coupledDriveRotorVelRps);
+            mods[i]
+                .getTurnTalon()
+                .getSimState()
+                .setRawRotorPosition(turnRot * rioCfg.turnGearRatio());
+            mods[i]
+                .getTurnTalon()
+                .getSimState()
+                .setRotorVelocity(turnVelRps * rioCfg.turnGearRatio());
+            mods[i]
+                .getCancoder()
+                .getSimState()
+                .setRawPosition(turnRot - rioCfg.corners()[i].encoderOffsetRot());
+            mods[i].getCancoder().getSimState().setVelocity(turnVelRps);
+          }
+          Thread.sleep(4);
+        }
+        PhoenixSignals.refreshAll();
+        hardwareDrive.periodic();
+      }
+      pitCheck.end(false);
+      assertTrue(pitCheck.isFinished(), "PitSystemCheckCmd must finish on real CTRE sim hardware");
+      assertTrue(
+          pitCheck.hasPassed(),
+          "PitSystemCheckCmd must PASS on healthy CTRE sim hardware (summary="
+              + pitCheck.getSummary()
+              + ", failed="
+              + pitCheck.getFailedActuators()
+              + ")");
+    } finally {
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
     }
   }
 }

@@ -15,8 +15,8 @@ import frc.robot.autos.StudentAutoRoutines;
 import frc.robot.util.ShotCalculator;
 
 /**
- * Progressive 4-Level Hands-On Student Exercise Kit for {@code Flux-RoboRIO-2027} ({@code FUEL} &amp;
- * {@code CORAL}).
+ * Progressive 4-Level Hands-On Student Exercise Kit for {@code Flux-RoboRIO-2027} ({@code FUEL}
+ * &amp; {@code CORAL}).
  *
  * <p>Run {@code ./gradlew checkExercises} in the terminal (or VS Code Test Explorer) to grade all 4
  * exercises in under 3 seconds with zero physical robot required.
@@ -97,7 +97,9 @@ public final class StudentExercises {
    * current-limit safety rules.
    */
   public static MechanismSpec exercise1_fixFuelMechanismSpec(MechanismSpec broken) {
-    // TODO(student): Exercise 1 (Level 1) — Sanitize invalid CAN ports (can_s1/can_s3 -> Mech), current limits (<=60A stator/slip, <=40A supply), and soft limits, then run `./gradlew checkExercises`
+    // TODO(student): Exercise 1 (Level 1) — Sanitize invalid CAN ports (can_s1/can_s3 -> Mech),
+    // current limits (<=60A stator/slip, <=40A supply), and soft limits, then run `./gradlew
+    // checkExercises`
     String safeBus = broken.canBus();
     if ("can_s1".equalsIgnoreCase(safeBus) || "can_s3".equalsIgnoreCase(safeBus)) {
       safeBus = "Mech";
@@ -144,7 +146,8 @@ public final class StudentExercises {
       double targetHoodRot,
       double desiredFeederRps,
       double desiredIndexerRps) {
-    // TODO(student): Exercise 2 (Level 2) — Gate Feeder & Indexer at 0.0 RPS until Shooter is within +/-2.0 RPS and Hood is within +/-0.15 rot, then run `./gradlew checkExercises`
+    // TODO(student): Exercise 2 (Level 2) — Gate Feeder & Indexer at 0.0 RPS until Shooter is
+    // within +/-2.0 RPS and Hood is within +/-0.15 rot, then run `./gradlew checkExercises`
     boolean shooterReady =
         targetShooterRps > 10.0
             && Math.abs(currentShooterRps - targetShooterRps) <= SHOOTER_READY_TOLERANCE_RPS;
@@ -152,9 +155,7 @@ public final class StudentExercises {
     boolean readyToFire = shooterReady && hoodReady;
 
     return new ShotGateDecision(
-        readyToFire,
-        readyToFire ? desiredFeederRps : 0.0,
-        readyToFire ? desiredIndexerRps : 0.0);
+        readyToFire, readyToFire ? desiredFeederRps : 0.0, readyToFire ? desiredIndexerRps : 0.0);
   }
 
   /**
@@ -169,7 +170,9 @@ public final class StudentExercises {
       double kPTheta,
       double maxLinearSpeedMps,
       double maxOmegaRadPerSec) {
-    // TODO(student): Exercise 3 (Level 3) — Compute swerve alignment ChassisSpeeds with 2.0 cm / 1.0 deg deadbands and `MathUtil.angleModulus` shortest-path heading wrap, then run `./gradlew checkExercises`
+    // TODO(student): Exercise 3 (Level 3) — Compute swerve alignment ChassisSpeeds with 2.0 cm /
+    // 1.0 deg deadbands and `MathUtil.angleModulus` shortest-path heading wrap, then run `./gradlew
+    // checkExercises`
     double dx = targetPose.getX() - currentPose.getX();
     double dy = targetPose.getY() - currentPose.getY();
     double distMeters = Math.hypot(dx, dy);
@@ -201,15 +204,18 @@ public final class StudentExercises {
    */
   public static Command exercise4_createMultiVolleyHubAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
-    // TODO(student): Exercise 4 (Level 4) — Customize this 15s 3-volley 2026 Hub + PathPlanner "Hub to Depot" + South Wing autonomous cycle, then run `./gradlew checkExercises` and `./gradlew renderAuto`
+    // TODO(student): Exercise 4 (Level 4) — Customize this 15s 3-volley 2026 Hub + PathPlanner "Hub
+    // to Depot" + South Wing autonomous cycle, then run `./gradlew checkExercises` and `./gradlew
+    // renderAuto`
     return Commands.sequence(
             Commands.runOnce(
                 () -> {
                   drive.setPose(new Pose2d(3.10, 4.05, Rotation2d.kZero));
-                  superstructure.prepShot(
-                      Superstructure.DEFAULT_SHORT_SHOOTER_RPS,
-                      Superstructure.DEFAULT_SHORT_HOOD_ROT);
-                }),
+                  var shortPreset = shotCalculator.getShortRangePreset();
+                  superstructure.prepShot(shortPreset.shooterRps(), shortPreset.hoodRotations());
+                },
+                drive,
+                superstructure),
             // Volley 1: Fire preload into Blue Hub (4.626m, 4.035m)
             StudentAutoRoutines.createAimAndShootHubCommand(
                 drive, superstructure, shotCalculator, 2.0),
@@ -219,7 +225,7 @@ public final class StudentExercises {
             StudentAutoRoutines.createAimAndShootHubCommand(
                 drive, superstructure, shotCalculator, 2.4),
             // Volley 3: Sweep South Wing & Shoot-on-the-Move orbit
-            Commands.runOnce(() -> superstructure.requestState(State.INTAKING)),
+            Commands.runOnce(() -> superstructure.requestState(State.INTAKING), superstructure),
             StudentAutoRoutines.withLoopTimeout(
                 new DriveToPose(drive, new Pose2d(2.55, 2.55, Rotation2d.fromDegrees(40.0))), 2.2),
             StudentAutoRoutines.createShootOnTheMoveCircleCommand(

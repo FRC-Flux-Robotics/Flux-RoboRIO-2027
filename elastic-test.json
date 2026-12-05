@@ -210,17 +210,16 @@
             }
           },
           {
-            "title": "Bootstrap Completed",
+            "title": "Vision Camera Count",
             "x": 512.0,
             "y": 128.0,
             "width": 256.0,
             "height": 128.0,
-            "type": "Boolean Box",
+            "type": "Text Display",
             "properties": {
-              "topic": "/AdvantageKit/RealOutputs/ZeroPriorBootstrap/Completed",
+              "topic": "/AdvantageKit/RealOutputs/Vision/CameraCount",
               "period": 0.033,
-              "color_when_true": 4278255360,
-              "color_when_false": 4294901760
+              "show_submit_button": false
             }
           }
         ]
@@ -292,53 +291,53 @@
         "layouts": [],
         "containers": [
           {
-            "title": "Elevator kP",
+            "title": "Max Linear Speed (m/s)",
             "x": 0.0,
             "y": 0.0,
             "width": 256.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/Tuning/ElevatorLeader/kP",
+              "topic": "/FluxFig/Tuning/parameters/maxLinearSpeedMps",
               "period": 0.033,
               "show_submit_button": true
             }
           },
           {
-            "title": "Elevator kG",
+            "title": "Max Angular Speed (rad/s)",
             "x": 256.0,
             "y": 0.0,
             "width": 256.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/Tuning/ElevatorLeader/kG",
+              "topic": "/FluxFig/Tuning/parameters/maxAngularSpeedRadPerSec",
               "period": 0.033,
               "show_submit_button": true
             }
           },
           {
-            "title": "ArmPivot kP",
+            "title": "Shooter kP",
             "x": 512.0,
             "y": 0.0,
             "width": 256.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/Tuning/ArmPivot/kP",
+              "topic": "/Tuning/Shooter/kP",
               "period": 0.033,
               "show_submit_button": true
             }
           },
           {
-            "title": "IntakeRoller kP",
+            "title": "Hood kP",
             "x": 768.0,
             "y": 0.0,
             "width": 256.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/Tuning/IntakeRoller/kP",
+              "topic": "/Tuning/Hood/kP",
               "period": 0.033,
               "show_submit_button": true
             }

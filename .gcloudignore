@@ -8,6 +8,7 @@ logs/
 networktables.json
 *.wpilog
 *.hoot
+!src/test/resources/replay/*.wpilog
 .git/objects/**
 .git/logs/**
 .git/hooks/**

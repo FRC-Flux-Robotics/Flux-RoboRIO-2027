@@ -1,6 +1,9 @@
 package frc.lib.util;
 
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Filesystem;
+import frc.lib.fluxfig.FluxContracts;
+import frc.lib.fluxfig.FluxJson;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -14,31 +17,36 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 /**
- * OS-agnostic AdvantageKit & CTRE log storage manager (`/U/logs` -> operating directory `logs`),
- * verifying that `/U` is a real mounted writable filesystem before writing, recursively cleaning
- * old `.wpilog` / `.hoot` files and empty directories, and atomically writing `run-meta.json` and
- * `/tmp/flux-robot-state`.
+ * OS-agnostic AdvantageKit &amp; CTRE log storage manager ({@code /U/logs} -&gt; operating
+ * directory {@code logs}), verifying that {@code /U} is a real mounted writable filesystem before
+ * writing, recursively cleaning old {@code .wpilog} / {@code .hoot} files and empty directories,
+ * and atomically writing {@link FluxContracts#RUN_META_FILENAME} and {@link
+ * FluxContracts#ROBOT_STATE_HEARTBEAT_REMOTE_PATH}.
  */
 public final class LogFileManager {
-  public static final long MAX_EXTERNAL_STORAGE_BYTES = 500L * 1024 * 1024; // 500 MB (/U/logs)
-  public static final long MAX_INTERNAL_STORAGE_BYTES = 120L * 1024 * 1024; // 120 MB (internal)
+  public static final long MAX_EXTERNAL_STORAGE_BYTES = 500L * 1024 * 1024;
+  public static final long MAX_INTERNAL_STORAGE_BYTES = 120L * 1024 * 1024;
   public static final double PERIODIC_PRUNE_INTERVAL_SEC = 60.0;
-  private static final long MIN_VALID_RTC_EPOCH_MS = 1_735_689_600_000L; // 2025-01-01T00:00:00Z
+  public static final long MIN_VALID_RTC_EPOCH_MS = 1_735_689_600_000L;
   private static final String WRITE_PROBE_PREFIX = ".flux-rw-probe";
   private static final Path DEFAULT_USB_MOUNT = Path.of("/U");
   private static final Path DEFAULT_ROOT_PATH = Path.of("/");
   private static final Path PROC_MOUNTS = Path.of("/proc/mounts");
-  private static double lastPeriodicPruneSec = Double.NEGATIVE_INFINITY;
+  private static final AtomicLong LAST_PERIODIC_PRUNE_BITS =
+      new AtomicLong(Double.doubleToRawLongBits(Double.NEGATIVE_INFINITY));
 
   private LogFileManager() {}
 
   /**
-   * Resolves `/U/logs` only if `/U` is an actually mounted, writable filesystem (never writing to
-   * an unmounted root-flash `/U` stub or read-only remounted FAT32 stick), else falls back to
-   * `<operatingDir>/logs` with the internal-flash {@code 120 MB} retention cap.
+   * Resolves {@code /U/logs} only if {@code /U} is an actually mounted, writable filesystem (never
+   * writing to an unmounted root-flash {@code /U} stub or read-only remounted FAT32 stick), else
+   * falls back to {@code <operatingDir>/logs} with the internal-flash {@code 120 MB} retention cap.
    */
   public static String getLogPath() {
     String overrideDir = System.getProperty("flux.logDir");
@@ -50,6 +58,28 @@ public final class LogFileManager {
         DEFAULT_ROOT_PATH,
         PROC_MOUNTS,
         new File(Filesystem.getOperatingDirectory(), "logs"));
+  }
+
+  /**
+   * Sanitizes a log directory string before recording it into AdvantageKit WPILOG metadata so
+   * desktop simulations never leak absolute developer workstation paths or usernames.
+   */
+  public static String sanitizeLogDirectoryForMetadata(String logDir, boolean isRealRobot) {
+    if (logDir == null || logDir.isBlank()) {
+      return isRealRobot ? "/home/lvuser/logs" : "SIM/logs";
+    }
+    String trimmed = logDir.trim();
+    if ("REPLAY".equalsIgnoreCase(trimmed)) {
+      return "REPLAY";
+    }
+    if (isRealRobot) {
+      return trimmed;
+    }
+    Path p = Path.of(trimmed);
+    Path fileName = p.getFileName();
+    String leaf =
+        (fileName != null && !fileName.toString().isBlank()) ? fileName.toString() : "logs";
+    return "SIM/" + leaf;
   }
 
   /**
@@ -97,7 +127,9 @@ public final class LogFileManager {
         isSeparateMount = !mountStore.equals(rootStore);
       }
       return isSeparateMount && probeDirectoryWritable(realMount);
-    } catch (IOException ignored) {
+    } catch (IOException e) {
+      DriverStation.reportWarning(
+          "LogFileManager: mount probe failed for " + mountPoint + ": " + e.getMessage(), false);
       return false;
     }
   }
@@ -121,7 +153,10 @@ public final class LogFileManager {
           return true;
         }
       }
-    } catch (IOException ignored) {
+    } catch (IOException e) {
+      DriverStation.reportWarning(
+          "LogFileManager: unable to read mount table " + procMountsPath + ": " + e.getMessage(),
+          false);
     }
     return false;
   }
@@ -146,12 +181,18 @@ public final class LogFileManager {
     try {
       Files.write(probe, new byte[] {0x46});
       return true;
-    } catch (IOException | SecurityException ignored) {
+    } catch (IOException | SecurityException e) {
       return false;
     } finally {
       try {
         Files.deleteIfExists(probe);
-      } catch (IOException | SecurityException ignored) {
+      } catch (IOException | SecurityException e) {
+        DriverStation.reportWarning(
+            "LogFileManager: failed to delete write probe "
+                + probe.getFileName()
+                + ": "
+                + e.getMessage(),
+            false);
       }
     }
   }
@@ -174,7 +215,10 @@ public final class LogFileManager {
     return logDir.getAbsolutePath();
   }
 
-  /** Writes per-run `run-meta.json` summary inside the active log directory for FluxTray/FluxProcessor. */
+  /**
+   * Writes per-run {@link FluxContracts#RUN_META_FILENAME} inside the active log directory for
+   * FluxTray/FluxProcessor.
+   */
   public static Path writeRunMetaJson(
       Path logDir,
       String robotId,
@@ -195,8 +239,8 @@ public final class LogFileManager {
   }
 
   /**
-   * Atomically writes per-run `run-meta.json` summary including deployed `gitSha` and stable
-   * `bootTimestampIso`.
+   * Atomically writes per-run {@code run-meta.json} summary including deployed {@code gitSha} and
+   * stable {@code bootTimestampIso}.
    */
   public static Path writeRunMetaJson(
       Path logDir,
@@ -222,8 +266,9 @@ public final class LogFileManager {
   }
 
   /**
-   * Atomically writes per-run `run-meta.json` summary including deployed `gitSha`, stable
-   * `bootTimestampIso`, and active config channel/preset (`STABLE` vs `EXPERIMENTAL`).
+   * Atomically writes per-run {@code run-meta.json} summary serialized via {@link
+   * FluxContracts.RunMeta} so schema and escaping stay 100% contract-locked with FluxTray and
+   * FluxProcessor.
    */
   public static Path writeRunMetaJson(
       Path logDir,
@@ -238,60 +283,62 @@ public final class LogFileManager {
       String configPreset)
       throws IOException {
     Files.createDirectories(logDir);
-    Path metaFile = logDir.resolve("run-meta.json");
-    String effectiveGitSha =
-        (gitSha != null && !gitSha.isBlank()) ? gitSha : "unknown";
-    String effectiveBootIso =
-        (bootTimestampIso != null && !bootTimestampIso.isBlank())
-            ? bootTimestampIso
-            : Instant.now().toString();
+    Path metaFile = logDir.resolve(FluxContracts.RUN_META_FILENAME);
+    String safeRobotId = (robotId != null && !robotId.isBlank()) ? robotId.trim() : "UNKNOWN";
+    String safeProfile = (profile != null && !profile.isBlank()) ? profile.trim() : safeRobotId;
+    String safeConfigSha =
+        (configSha256 != null && !configSha256.isBlank()) ? configSha256.trim() : "00000000";
+    String effectiveGitSha = (gitSha != null && !gitSha.isBlank()) ? gitSha.trim() : "unknown";
     String effectiveChannel =
         (configChannel != null && !configChannel.isBlank()) ? configChannel.trim() : "STABLE";
     String effectivePreset =
         (configPreset != null && !configPreset.isBlank()) ? configPreset.trim() : "STABLE";
-    String json =
-        "{\n"
-            + "  \"robotId\": \""
-            + escapeJson(robotId)
-            + "\",\n"
-            + "  \"profile\": \""
-            + escapeJson(profile)
-            + "\",\n"
-            + "  \"gitSha\": \""
-            + escapeJson(effectiveGitSha)
-            + "\",\n"
-            + "  \"configSha256\": \""
-            + escapeJson(configSha256)
-            + "\",\n"
-            + "  \"configChannel\": \""
-            + escapeJson(effectiveChannel)
-            + "\",\n"
-            + "  \"configPreset\": \""
-            + escapeJson(effectivePreset)
-            + "\",\n"
-            + "  \"batteryName\": \""
-            + escapeJson(batteryName)
-            + "\",\n"
-            + "  \"loopPeriodMs\": "
-            + loopPeriodMs
-            + ",\n"
-            + "  \"bootTimestampIso\": \""
-            + escapeJson(effectiveBootIso)
-            + "\"\n"
-            + "}\n";
-    writeStringAtomically(metaFile, json);
+    String safeBattery = (batteryName != null && !batteryName.isBlank()) ? batteryName.trim() : "";
+    int safeLoopPeriodMs = Math.max(2, loopPeriodMs);
+
+    FluxContracts.RunMeta runMeta =
+        new FluxContracts.RunMeta(
+            safeRobotId,
+            safeProfile,
+            safeConfigSha,
+            effectiveGitSha,
+            effectiveChannel,
+            effectivePreset,
+            safeLoopPeriodMs,
+            safeBattery,
+            safeBattery,
+            "",
+            FluxContracts.SOURCE_ROBOT,
+            FluxContracts.SOURCE_ROBOT);
+    writeStringAtomically(metaFile, runMeta.toJson());
     return metaFile;
   }
 
   /**
-   * Atomically writes the robot-side lockout heartbeat file ({@code /tmp/flux-robot-state}) read by
-   * {@code FluxTray} SSH pre-flight checks for defense-in-depth safety lockout.
+   * Atomically writes the robot-side lockout heartbeat file ({@link
+   * FluxContracts#ROBOT_STATE_HEARTBEAT_REMOTE_PATH}) formatted via {@link
+   * FluxContracts.RobotStateHeartbeat#formatWithPid(long)}.
    */
+  public static Path writeRobotStateFile(
+      Path stateFile, boolean enabled, boolean fmsAttached, long epochMs, String robotId, long pid)
+      throws IOException {
+    return writeRobotStateFile(
+        stateFile,
+        enabled,
+        fmsAttached,
+        epochMs,
+        Math.max(0L, System.nanoTime() / 1_000_000L),
+        robotId,
+        pid);
+  }
+
+  /** Deterministic overload allowing explicit monotonic milliseconds in tests. */
   public static Path writeRobotStateFile(
       Path stateFile,
       boolean enabled,
       boolean fmsAttached,
       long epochMs,
+      long monoMs,
       String robotId,
       long pid)
       throws IOException {
@@ -301,21 +348,10 @@ public final class LogFileManager {
     }
     String state = fmsAttached ? "FMS" : (enabled ? "ENABLED" : "DISABLED");
     String safeRobotId = (robotId != null && !robotId.isBlank()) ? robotId.trim() : "UNKNOWN";
-    String payload =
-        "STATE="
-            + state
-            + "\nENABLED="
-            + enabled
-            + "\nFMS="
-            + fmsAttached
-            + "\nEPOCH_MS="
-            + epochMs
-            + "\nROBOT_ID="
-            + safeRobotId
-            + "\nPID="
-            + pid
-            + "\n";
-    writeStringAtomically(stateFile, payload);
+    FluxContracts.RobotStateHeartbeat heartbeat =
+        new FluxContracts.RobotStateHeartbeat(
+            state, enabled, fmsAttached, epochMs, Math.max(0L, monoMs), safeRobotId);
+    writeStringAtomically(stateFile, heartbeat.formatWithPid(pid));
     return stateFile;
   }
 
@@ -334,52 +370,46 @@ public final class LogFileManager {
     }
   }
 
-  /** Reads `gitSha` from `<deployDir>/deploy-stamp.json` if present, else returns `"unknown"`. */
+  /**
+   * Reads {@code gitSha} from {@code <deployDir>/deploy-stamp.json} via {@link FluxJson} if
+   * present, else returns {@code "unknown"}.
+   */
   public static String readDeployedGitSha(Path deployDir) {
     if (deployDir == null) {
       return "unknown";
     }
-    Path stampFile = deployDir.resolve("deploy-stamp.json");
+    Path stampFile = deployDir.resolve(FluxContracts.DEPLOY_STAMP_FILENAME);
     if (!Files.isRegularFile(stampFile)) {
       return "unknown";
     }
     try {
       String raw = Files.readString(stampFile, StandardCharsets.UTF_8);
-      int idx = raw.indexOf("\"gitSha\"");
-      if (idx < 0) {
-        return "unknown";
-      }
-      int colon = raw.indexOf(':', idx);
-      int firstQuote = raw.indexOf('"', colon + 1);
-      int secondQuote = raw.indexOf('"', firstQuote + 1);
-      if (colon > 0 && firstQuote > colon && secondQuote > firstQuote) {
-        String val = raw.substring(firstQuote + 1, secondQuote).trim();
-        return val.isEmpty() ? "unknown" : val;
-      }
-    } catch (IOException ignored) {
+      Map<String, String> parsed = FluxJson.parseFlatObject(raw);
+      String val = FluxJson.optionalString(parsed, "gitSha", "unknown").trim();
+      return val.isEmpty() ? "unknown" : val;
+    } catch (IOException | IllegalArgumentException e) {
+      DriverStation.reportWarning(
+          "LogFileManager: failed to read "
+              + FluxContracts.DEPLOY_STAMP_FILENAME
+              + ": "
+              + e.getMessage(),
+          false);
     }
     return "unknown";
   }
 
-  private static String escapeJson(String s) {
-    if (s == null) {
-      return "";
-    }
-    return s.replace("\\", "\\\\").replace("\"", "\\\"");
-  }
-
   /**
-   * Recursively deletes oldest `.wpilog` and `.hoot` files until total size <= maxBytes, then
-   * prunes empty subdirectories left behind.
+   * Recursively deletes oldest {@code .wpilog} and {@code .hoot} files until total size &lt;=
+   * maxBytes, then prunes empty subdirectories left behind.
    */
   public static void cleanOldLogs(File logDir, long maxBytes) {
     cleanOldLogs(logDir, maxBytes, null);
   }
 
   /**
-   * Snapshots normalized path keys of pre-existing `.wpilog` / `.hoot` files in {@code logDir}
-   * before {@code WPILOGWriter} opens the current boot's log so live session logs stay identifiable
-   * even when the roboRIO RTC is stuck at 1970.
+   * Snapshots normalized path keys of pre-existing {@code .wpilog} / {@code .hoot} files in {@code
+   * logDir} before {@code WPILOGWriter} opens the current boot's log so live session logs stay
+   * identifiable even when the roboRIO RTC is stuck at 1970.
    */
   public static Set<String> snapshotExistingLogNames(File logDir) {
     if (logDir == null || !logDir.isDirectory()) {
@@ -398,8 +428,8 @@ public final class LogFileManager {
   }
 
   /**
-   * Recursively deletes oldest `.wpilog` and `.hoot` files until total size <= maxBytes while
-   * never deleting {@code activeLogFile}, then prunes empty subdirectories left behind.
+   * Recursively deletes oldest {@code .wpilog} and {@code .hoot} files until total size &lt;=
+   * maxBytes while never deleting {@code activeLogFile}, then prunes empty subdirectories.
    */
   public static void cleanOldLogs(File logDir, long maxBytes, File activeLogFile) {
     if (logDir == null || !logDir.exists()) {
@@ -411,40 +441,47 @@ public final class LogFileManager {
   }
 
   /**
-   * Throttled periodic retention sweep (max once per {@link #PERIODIC_PRUNE_INTERVAL_SEC}) for
-   * long disabled sessions while protecting {@code activeLogFile}.
+   * Throttled periodic retention sweep (max once per {@link #PERIODIC_PRUNE_INTERVAL_SEC}) for long
+   * disabled sessions while protecting {@code activeLogFile}.
    */
   public static boolean pruneIfNeeded(
       File logDir, long maxBytes, File activeLogFile, double nowSec) {
     if (logDir == null || !Double.isFinite(nowSec)) {
       return false;
     }
-    if (Double.isFinite(lastPeriodicPruneSec)
-        && nowSec >= lastPeriodicPruneSec
-        && (nowSec - lastPeriodicPruneSec) < PERIODIC_PRUNE_INTERVAL_SEC) {
+    if (!tryAdvancePruneTimer(nowSec)) {
       return false;
     }
-    lastPeriodicPruneSec = nowSec;
     cleanOldLogs(logDir, maxBytes, activeLogFile);
     return true;
   }
 
   /**
    * Throttled periodic retention sweep that checks the 60 s cooldown BEFORE scanning {@code
-   * logDir}, then scans once and protects any post-boot `.wpilog` outside {@code preBootLogNames}
-   * regardless of 1970 RTC timestamps.
+   * logDir}, then scans once and protects any post-boot {@code .wpilog} outside {@code
+   * preBootLogNames} regardless of 1970 RTC timestamps.
    */
   public static boolean pruneIfNeeded(
       File logDir, long maxBytes, Set<String> preBootLogNames, double nowSec) {
+    return pruneIfNeeded(logDir, maxBytes, preBootLogNames, nowSec, System::currentTimeMillis);
+  }
+
+  /**
+   * Deterministic overload accepting an injectable wall-clock epoch-ms supplier so tests can verify
+   * the 1970 RTC guard without altering the host OS clock.
+   */
+  public static boolean pruneIfNeeded(
+      File logDir,
+      long maxBytes,
+      Set<String> preBootLogNames,
+      double nowSec,
+      LongSupplier wallClockEpochMsSupplier) {
     if (logDir == null || !Double.isFinite(nowSec)) {
       return false;
     }
-    if (Double.isFinite(lastPeriodicPruneSec)
-        && nowSec >= lastPeriodicPruneSec
-        && (nowSec - lastPeriodicPruneSec) < PERIODIC_PRUNE_INTERVAL_SEC) {
+    if (!tryAdvancePruneTimer(nowSec)) {
       return false;
     }
-    lastPeriodicPruneSec = nowSec;
     if (!logDir.exists()) {
       return false;
     }
@@ -465,7 +502,9 @@ public final class LogFileManager {
       }
     }
     if (protectedKeys.isEmpty()) {
-      if (System.currentTimeMillis() < MIN_VALID_RTC_EPOCH_MS) {
+      LongSupplier clock =
+          (wallClockEpochMsSupplier != null) ? wallClockEpochMsSupplier : System::currentTimeMillis;
+      if (clock.getAsLong() < MIN_VALID_RTC_EPOCH_MS) {
         return false;
       }
       File newest = findNewestWpilogInList(logFiles);
@@ -477,12 +516,19 @@ public final class LogFileManager {
     return true;
   }
 
+  private static boolean tryAdvancePruneTimer(double nowSec) {
+    double lastSec = Double.longBitsToDouble(LAST_PERIODIC_PRUNE_BITS.get());
+    if (Double.isFinite(lastSec)
+        && nowSec >= lastSec
+        && (nowSec - lastSec) < PERIODIC_PRUNE_INTERVAL_SEC) {
+      return false;
+    }
+    LAST_PERIODIC_PRUNE_BITS.set(Double.doubleToRawLongBits(nowSec));
+    return true;
+  }
+
   private static void pruneCollectedLogs(
-      File logDir,
-      List<File> logFiles,
-      long maxBytes,
-      Path activePath,
-      Set<String> protectedKeys) {
+      File logDir, List<File> logFiles, long maxBytes, Path activePath, Set<String> protectedKeys) {
     if (logFiles.isEmpty()) {
       return;
     }
@@ -534,10 +580,10 @@ public final class LogFileManager {
 
   /** Resets the throttled periodic prune timer (intended strictly for deterministic unit tests). */
   public static void resetPruneTimerForTest() {
-    lastPeriodicPruneSec = Double.NEGATIVE_INFINITY;
+    LAST_PERIODIC_PRUNE_BITS.set(Double.doubleToRawLongBits(Double.NEGATIVE_INFINITY));
   }
 
-  /** Returns the active retention cap (500 MB on mounted USB `/U`, else 120 MB internal flash). */
+  /** Returns the active retention cap (500 MB on mounted USB {@code /U}, else 120 MB internal). */
   public static long resolveRetentionCapBytes(File logDir) {
     if (logDir == null) {
       return MAX_INTERNAL_STORAGE_BYTES;
@@ -550,26 +596,14 @@ public final class LogFileManager {
     return MAX_INTERNAL_STORAGE_BYTES;
   }
 
-  /** Returns the newest `.wpilog` file in {@code logDir}, or {@code null} if none exist. */
+  /** Returns the newest {@code .wpilog} file in {@code logDir}, or {@code null} if none exist. */
   public static File findNewestWpilog(File logDir) {
     if (logDir == null || !logDir.isDirectory()) {
       return null;
     }
     List<File> logFiles = new ArrayList<>();
     collectLogFiles(logDir, logFiles);
-    File newest = null;
-    long newestTime = Long.MIN_VALUE;
-    for (File f : logFiles) {
-      if (!f.getName().endsWith(".wpilog")) {
-        continue;
-      }
-      long mod = f.lastModified();
-      if (newest == null || mod >= newestTime) {
-        newest = f;
-        newestTime = mod;
-      }
-    }
-    return newest;
+    return findNewestWpilogInList(logFiles);
   }
 
   private static Path normalizePath(File file) {

@@ -4,7 +4,9 @@ import edu.wpi.first.math.geometry.Rotation2d;
 import org.littletonrobotics.junction.LogTable;
 import org.littletonrobotics.junction.inputs.LoggableInputs;
 
-/** Hardware abstraction for the swerve IMU / gyroscope (Pigeon 2 + SystemCore onboard IMU fallback). */
+/**
+ * Hardware abstraction for the swerve IMU / gyroscope (Pigeon 2 + SystemCore onboard IMU fallback).
+ */
 public interface GyroIO {
 
   /** AdvantageKit loggable inputs for the gyroscope including 250 Hz odometry yaw samples. */

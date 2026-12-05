@@ -1,6 +1,8 @@
 package frc.lib.mechanism;
 
 import edu.wpi.first.math.MathUtil;
+import edu.wpi.first.wpilibj.DriverStation;
+import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.lib.fluxfig.FluxFig.MechanismSpec;
 import frc.lib.mechanism.MechanismIO.MechanismIOInputs;
@@ -35,6 +37,19 @@ public class PositionMechanism extends SubsystemBase {
   }
 
   public PositionMechanism(MechanismIO io, MechanismSpec spec, double toleranceRot) {
+    if (io == null) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
+      throw new IllegalArgumentException("PositionMechanism io must not be null");
+    }
+    if (spec == null) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
+      throw new IllegalArgumentException("PositionMechanism spec must not be null");
+    }
+    if (!Double.isFinite(toleranceRot) || toleranceRot <= 0.0) {
+      CommandScheduler.getInstance().unregisterSubsystem(this);
+      throw new IllegalArgumentException(
+          "PositionMechanism toleranceRot must be finite and > 0 (got " + toleranceRot + ")");
+    }
     this.io = io;
     this.spec = spec;
     this.toleranceRot = toleranceRot;
@@ -52,7 +67,19 @@ public class PositionMechanism extends SubsystemBase {
   public void periodic() {
     LoggedTunableNumber.ifChanged(
         hashCode(),
-        vals -> io.setPID(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]),
+        vals -> {
+          for (double gain : vals) {
+            if (!Double.isFinite(gain) || gain < 0.0) {
+              DriverStation.reportWarning(
+                  "PositionMechanism["
+                      + spec.mechanism()
+                      + "]: ignoring negative or non-finite tunable PID gain.",
+                  false);
+              return;
+            }
+          }
+          io.setPID(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5]);
+        },
         kP,
         kI,
         kD,
@@ -73,7 +100,7 @@ public class PositionMechanism extends SubsystemBase {
    * hard stop on enable.
    */
   public void setPosition(double positionRotations) {
-    if (!zeroConfirmed) {
+    if (!zeroConfirmed || !Double.isFinite(positionRotations)) {
       io.stop();
       return;
     }
@@ -83,11 +110,19 @@ public class PositionMechanism extends SubsystemBase {
 
   /** Commands open-loop voltage directly (for characterization). */
   public void setVoltage(double volts) {
+    if (!Double.isFinite(volts)) {
+      io.stop();
+      return;
+    }
     io.setVoltage(volts);
   }
 
   /** Commands open-loop voltage while ignoring software limits (for hard-stop homing). */
   public void setHomingVoltage(double volts) {
+    if (!Double.isFinite(volts)) {
+      io.stop();
+      return;
+    }
     io.setHomingVoltage(volts);
   }
 
@@ -96,6 +131,10 @@ public class PositionMechanism extends SubsystemBase {
    * while still allowing operators to jog toward the physical hard stop prior to re-zeroing.
    */
   public void jogVoltage(double volts) {
+    if (!Double.isFinite(volts)) {
+      io.stop();
+      return;
+    }
     double clampedVolts = MathUtil.clamp(volts, -MAX_MANUAL_JOG_VOLTS, MAX_MANUAL_JOG_VOLTS);
     if (zeroConfirmed) {
       double pos = getPosition();

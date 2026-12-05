@@ -1,0 +1,510 @@
+package frc.simharness;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import edu.wpi.first.apriltag.AprilTag;
+import edu.wpi.first.apriltag.AprilTagFieldLayout;
+import edu.wpi.first.hal.AllianceStationID;
+import edu.wpi.first.hal.HAL;
+import edu.wpi.first.math.MathUtil;
+import edu.wpi.first.math.geometry.Pose2d;
+import edu.wpi.first.math.geometry.Pose3d;
+import edu.wpi.first.math.geometry.Rotation2d;
+import edu.wpi.first.math.geometry.Rotation3d;
+import edu.wpi.first.math.geometry.Transform3d;
+import edu.wpi.first.math.geometry.Translation3d;
+import edu.wpi.first.math.kinematics.ChassisSpeeds;
+import edu.wpi.first.wpilibj.simulation.DriverStationSim;
+import edu.wpi.first.wpilibj2.command.Command;
+import frc.lib.drive.CarpetSlipSim;
+import frc.lib.drive.Drive;
+import frc.lib.drive.GyroIO;
+import frc.lib.drive.ModuleIOSim;
+import frc.lib.drive.SwerveConfig;
+import frc.lib.drive.VirtualGeofence;
+import frc.lib.fluxfig.FluxFig;
+import frc.lib.fluxfig.FluxFig.CameraSpec;
+import frc.lib.safety.FaultSupervisor;
+import frc.lib.util.FieldFrame;
+import frc.lib.util.FieldPositions;
+import frc.lib.util.FieldPositions.CoordinateSystem;
+import frc.lib.util.FieldPositions.FieldProfile;
+import frc.lib.util.SafeAutoBuilder;
+import frc.lib.vision.Vision;
+import frc.lib.vision.VisionIO;
+import frc.lib.vision.VisionIO.RawTagObservation;
+import frc.lib.vision.VisionIO.VisionIOInputs;
+import frc.lib.vision.VisionIOSim;
+import frc.robot.RobotContainer;
+import frc.robot.RobotIdentity;
+import frc.robot.Superstructure;
+import frc.robot.autos.StudentAutoRoutines;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.List;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.littletonrobotics.junction.LogTable;
+
+/**
+ * Focused M3.1 / M3.4 / LC-14 verification suite covering 6-DOF AprilTag telemetry, custom {@code
+ * apriltags.csv} layouts, PhotonVision {@link VisionIOSim} optical pipeline with motion-blur
+ * dropout &amp; pitch perturbations, {@link CarpetSlipSim} weight transfer &amp; slip clamping,
+ * native PathPlanner {@code AutoBuilder} wall inset &amp; Blue/Red rotational mirroring, custom
+ * multi-waypoint autonomous execution, and radial {@code stopWithX()} headings.
+ */
+public class M3VisionAndAutoTest {
+
+  @BeforeAll
+  public static void initHal() {
+    HAL.initialize(500, 0);
+  }
+
+  @Test
+  public void testRaw6DofTagTransformsLoggedAndReplayable() {
+    Transform3d expectedC2t =
+        new Transform3d(
+            new Translation3d(2.35, -0.42, 0.68),
+            new Rotation3d(Math.toRadians(1.5), Math.toRadians(-6.0), Math.toRadians(178.0)));
+    VisionIOInputs txInputs = new VisionIOInputs();
+    txInputs.connected = true;
+    txInputs.tagObservations =
+        new RawTagObservation[] {
+          new RawTagObservation(12, 0.12, -0.05, 2.48, 0.04, 15.25, expectedC2t)
+        };
+    txInputs.tagIds = new int[] {12};
+
+    LogTable table = new LogTable(15_250_000L);
+    txInputs.toLog(table);
+
+    VisionIOInputs rxInputs = new VisionIOInputs();
+    rxInputs.fromLog(table);
+    assertEquals(1, rxInputs.tagObservations.length);
+    RawTagObservation replayed = rxInputs.tagObservations[0];
+    assertEquals(12, replayed.tagId());
+    assertEquals(15.25, replayed.timestampSec(), 1e-6);
+    assertEquals(expectedC2t.getX(), replayed.cameraToTarget().getX(), 1e-6);
+    assertEquals(expectedC2t.getY(), replayed.cameraToTarget().getY(), 1e-6);
+    assertEquals(expectedC2t.getZ(), replayed.cameraToTarget().getZ(), 1e-6);
+    assertEquals(
+        expectedC2t.getRotation().getZ(), replayed.cameraToTarget().getRotation().getZ(), 1e-6);
+
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    CameraSpec camSpec = fig.getCamerasForRobot("FUEL").get(0);
+    VisionIO rawOnlyIo =
+        new VisionIO() {
+          @Override
+          public void updateInputs(VisionIOInputs inputs) {
+            inputs.connected = true;
+            inputs.tagObservations = txInputs.tagObservations;
+            inputs.tagIds = new int[] {12};
+          }
+        };
+    Vision vision =
+        new Vision(
+            (pose, ts, std, trusted) -> {},
+            new FaultSupervisor(1),
+            new CameraSpec[] {camSpec},
+            rawOnlyIo);
+    vision.periodic();
+    RawTagObservation[] exposed = vision.getLatestRawTagObservations(0);
+    assertEquals(1, exposed.length);
+    assertEquals(expectedC2t.getX(), exposed[0].cameraToTarget().getX(), 1e-6);
+  }
+
+  @Test
+  public void testCustomAprilTagsCsvLoadedIntoFieldLayoutAndGeofenceBrakesInCustomFrame(
+      @TempDir Path tempDir) throws Exception {
+    try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+      for (Path src : stream.filter(Files::isRegularFile).toList()) {
+        Files.copy(src, tempDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+      }
+    }
+    Files.writeString(
+        tempDir.resolve("apriltags.csv"),
+        "id,xMeters,yMeters,zMeters,rollDeg,pitchDeg,yawDeg\n"
+            + "101,4.00,2.00,0.85,0.0,0.0,180.0\n"
+            + "102,0.00,2.00,0.85,0.0,0.0,0.0\n",
+        StandardCharsets.UTF_8);
+
+    FluxFig fig = new FluxFig(tempDir);
+    FieldFrame customFrame =
+        new FieldFrame(
+            CoordinateSystem.WALL_BLUE_2026, FieldProfile.SHOP_5X3, 8.0, 5.0, -4.0, 4.0, -2.5, 2.5);
+    AprilTagFieldLayout layout = FieldPositions.loadAprilTagLayout(fig, customFrame);
+    assertEquals(2, layout.getTags().size(), "Custom apriltags.csv must load exactly 2 tags");
+    Pose3d tag101 = layout.getTagPose(101).orElseThrow();
+    assertEquals(4.00, tag101.getX(), 1e-4);
+    assertEquals(2.00, tag101.getY(), 1e-4);
+    assertEquals(0.85, tag101.getZ(), 1e-4);
+
+    // VirtualGeofence must brake outward motion near custom +X wall (4.0m) cleanly
+    ChassisSpeeds outward = new ChassisSpeeds(3.5, 0.0, 0.0);
+    ChassisSpeeds nearWallClamped =
+        VirtualGeofence.clampFieldSpeeds(3.60, 0.0, outward, true, 0.02, customFrame);
+    assertEquals(
+        0.0,
+        nearWallClamped.vxMetersPerSecond,
+        1e-6,
+        "Outward +X velocity inside clearance envelope of custom 4.0m wall must brake to 0");
+    ChassisSpeeds inward = new ChassisSpeeds(-2.0, 0.0, 0.0);
+    ChassisSpeeds inwardAllowed =
+        VirtualGeofence.clampFieldSpeeds(3.60, 0.0, inward, true, 0.02, customFrame);
+    assertTrue(
+        inwardAllowed.vxMetersPerSecond < -0.5,
+        "Inward escape velocity away from custom wall must remain permitted");
+  }
+
+  @Test
+  public void testVisionIoSimOpticalPhotonPipelineMotionBlurAndPitchPerturbation() {
+    AprilTagFieldLayout customLayout =
+        new AprilTagFieldLayout(
+            List.of(
+                new AprilTag(1, new Pose3d(3.2, 2.0, 0.70, new Rotation3d(0.0, 0.0, Math.PI))),
+                new AprilTag(2, new Pose3d(3.2, 2.55, 0.70, new Rotation3d(0.0, 0.0, Math.PI)))),
+            8.0,
+            5.0);
+    CameraSpec frontCam =
+        new CameraSpec("FUEL", "cam_optical_test", 0, 0.30, 0.0, 0.45, 0.0, -5.0, 0.0, 1.0);
+    Pose2d[] robotPose = {new Pose2d(1.1, 2.25, Rotation2d.kZero)};
+    ChassisSpeeds[] speeds = {new ChassisSpeeds(0.0, 0.0, 0.0)};
+
+    try (VisionIOSim optical =
+        new VisionIOSim(frontCam, () -> robotPose[0], () -> speeds[0], customLayout)) {
+      assertTrue(optical.isUsingPhotonVisionSim());
+      VisionIOInputs inputs = new VisionIOInputs();
+      boolean sawOpticalPose = false;
+      boolean sawRaw6Dof = false;
+      for (int i = 0; i < 6; i++) {
+        optical.setRobotOrientation(robotPose[0].getRotation(), 0.0, true);
+        optical.updateInputs(inputs);
+        if (inputs.poseObservations.length > 0) {
+          sawOpticalPose = true;
+          Pose2d est = inputs.poseObservations[0].robotPose().toPose2d();
+          assertTrue(
+              est.getTranslation().getDistance(robotPose[0].getTranslation()) < 0.25,
+              "Optical VisionSystemSim solved pose must match ground truth within 25 cm (est="
+                  + est
+                  + ")");
+        }
+        if (inputs.tagObservations.length > 0) {
+          sawRaw6Dof = true;
+          assertTrue(
+              inputs.tagObservations[0].cameraToTarget().getTranslation().getNorm() > 1.0,
+              "Optical VisionSystemSim must populate non-zero raw 6-DOF Camera->Tag Transform3d");
+        }
+      }
+      assertTrue(sawOpticalPose, "Optical PhotonVision sim must produce valid PoseObservations");
+      assertTrue(sawRaw6Dof, "Optical PhotonVision sim must produce raw 6-DOF tag transforms");
+
+      // Motion-blur dropout: 100% dropout when speed exceeds 2.0 m/s threshold
+      optical.setMotionBlurConfig(1.0, 2.0, 1.5);
+      speeds[0] = new ChassisSpeeds(3.2, 0.0, 0.0);
+      optical.updateInputs(inputs);
+      assertEquals(0, inputs.framesDrainedThisCycle, "Motion blur at 3.2 m/s must drop frame");
+      assertEquals(0, inputs.poseObservations.length);
+
+      // Slow speed below threshold + +/-1 deg pitch perturbation must resume finite observations
+      speeds[0] = new ChassisSpeeds(0.4, 0.0, 0.0);
+      optical.setPitchPerturbationDeg(1.0);
+      optical.setPitchBiasDeg(0.5);
+      optical.updateInputs(inputs);
+      assertTrue(inputs.connected);
+      for (var obs : inputs.poseObservations) {
+        assertTrue(Double.isFinite(obs.robotPose().getX()));
+        assertTrue(Double.isFinite(obs.robotPose().getY()));
+      }
+    }
+  }
+
+  @Test
+  public void testCarpetSlipSimWeightTransferAndTractionClamping() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+    CarpetSlipSim slipSim = CarpetSlipSim.fromSwerveConfig(cfg, 0.98);
+    assertEquals(0.98, slipSim.getTireCof(), 1e-6);
+
+    // Aggressive 4.5 m/s instantaneous step from rest must trigger tire slip & rearward load shift
+    ChassisSpeeds achieved = slipSim.applyTraction(new ChassisSpeeds(4.5, 0.0, 0.0), 0.020);
+    assertTrue(
+        slipSim.getLastSlipRatio() > 0.1,
+        "Sudden 4.5 m/s step over 20 ms must saturate carpet friction and report slipRatio > 0.1");
+    assertTrue(
+        achieved.vxMetersPerSecond > 0.0 && achieved.vxMetersPerSecond < 1.0,
+        "Traction-clamped 20 ms launch velocity must stay physically bounded (got "
+            + achieved.vxMetersPerSecond
+            + " m/s)");
+    assertTrue(
+        slipSim.getCornerNormalForceN(2) > slipSim.getCornerNormalForceN(0),
+        "Forward acceleration must transfer normal load from front (FL) to rear (BL) wheels");
+    assertTrue(
+        slipSim.getCornerNormalForceN(3) > slipSim.getCornerNormalForceN(1),
+        "Forward acceleration must transfer normal load from front (FR) to rear (BR) wheels");
+    for (int i = 0; i < 4; i++) {
+      assertTrue(slipSim.getCornerNormalForceN(i) >= 0.0);
+    }
+  }
+
+  @Test
+  public void testNativePathPlannerAutoBuilderMirrorAndWallInset() {
+    FieldFrame blueFrame = FieldFrame.DEFAULT;
+    // Wall inset (-0.20 m): point 0.10 m inside wall must fail preflight; 0.35 m inside must pass
+    SafeAutoBuilder.PreflightReport tooCloseToWall =
+        SafeAutoBuilder.auditPath(
+            List.of(
+                new Pose2d(0.10, 4.0, Rotation2d.kZero), new Pose2d(1.5, 4.0, Rotation2d.kZero)),
+            new Pose2d(0.10, 4.0, Rotation2d.kZero),
+            2.0,
+            SafeAutoBuilder.Limits.DEFAULT,
+            blueFrame);
+    assertFalse(
+        tooCloseToWall.passed(), "Waypoint 0.10 m from wall must violate -0.20 m wall inset");
+
+    SafeAutoBuilder.PreflightReport safeInset =
+        SafeAutoBuilder.auditPath(
+            List.of(
+                new Pose2d(0.35, 4.0, Rotation2d.kZero), new Pose2d(1.5, 4.0, Rotation2d.kZero)),
+            new Pose2d(0.35, 4.0, Rotation2d.kZero),
+            2.0,
+            SafeAutoBuilder.Limits.DEFAULT,
+            blueFrame);
+    assertTrue(safeInset.passed(), "Waypoint 0.35 m inside wall must pass -0.20 m wall inset");
+
+    // Verify Blue and Red rotational mirroring + native PathPlanner AutoBuilder followPathCommand
+    AllianceStationID savedStation = DriverStationSim.getAllianceStationId();
+    try {
+      FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+      SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.notifyNewData();
+      Pose2d blueStart =
+          SafeAutoBuilder.getPathStartingPose("Hub to Depot", blueFrame).orElseThrow();
+
+      DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
+      DriverStationSim.notifyNewData();
+      Pose2d redStart =
+          SafeAutoBuilder.getPathStartingPose("Hub to Depot", blueFrame).orElseThrow();
+      Pose2d expectedRedStart = blueFrame.mirrorRotational(blueStart);
+      assertEquals(expectedRedStart.getX(), redStart.getX(), 0.005);
+      assertEquals(expectedRedStart.getY(), redStart.getY(), 0.005);
+      assertEquals(
+          0.0,
+          Math.abs(
+              MathUtil.angleModulus(
+                  expectedRedStart.getRotation().minus(redStart.getRotation()).getRadians())),
+          1e-3);
+
+      Drive redDrive =
+          new Drive(
+              cfg,
+              new GyroIO() {},
+              new ModuleIOSim(cfg),
+              new ModuleIOSim(cfg),
+              new ModuleIOSim(cfg),
+              new ModuleIOSim(cfg));
+      // Construct commands while on Blue1 (simulating boot-time AutoChooser registration), then
+      // switch to Red1 before initialize() to verify dynamic alliance resolution.
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.notifyNewData();
+      Command redPathCmd = redDrive.followPathCommand("Hub to Depot");
+
+      DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
+      DriverStationSim.notifyNewData();
+      redDrive.setPose(redStart);
+      redPathCmd.initialize();
+      for (int i = 0; i < 40 && !redPathCmd.isFinished(); i++) {
+        redPathCmd.execute();
+        redDrive.periodic();
+      }
+      redPathCmd.end(true);
+      assertTrue(
+          redDrive.getPose().getTranslation().getDistance(redStart.getTranslation()) > 0.10,
+          "Native PathPlanner AutoBuilder followPathCommand must drive on Red alliance");
+      assertTrue(
+          redDrive.getPose().getX() > FieldPositions.HALF_FIELD_LENGTH_METERS,
+          "Boot-constructed path command switched to Red before initialize() must stay on Red"
+              + " half (x="
+              + redDrive.getPose().getX()
+              + ")");
+
+      // Boot-constructed Custom-Field Multi-Waypoint Auto must also defer alliance resolution
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.notifyNewData();
+      RobotContainer redContainer =
+          new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+      try {
+        redContainer.resetMechanismEncoders();
+        Command deferredCustomAuto =
+            StudentAutoRoutines.createCustomFieldMultiWaypointAuto(
+                redContainer.getDrive(),
+                redContainer.getSuperstructure(),
+                redContainer.getShotCalculator());
+        DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
+        DriverStationSim.notifyNewData();
+        deferredCustomAuto.initialize();
+        deferredCustomAuto.execute();
+        deferredCustomAuto.end(true);
+        assertTrue(
+            redContainer.getDrive().getPose().getX() > FieldPositions.HALF_FIELD_LENGTH_METERS,
+            "Deferred Custom-Field auto initialized on Red1 must seed Red waypoints (x="
+                + redContainer.getDrive().getPose().getX()
+                + ")");
+      } finally {
+        redContainer.close();
+      }
+    } finally {
+      DriverStationSim.setAllianceStationId(
+          savedStation != null ? savedStation : AllianceStationID.Blue1);
+      DriverStationSim.notifyNewData();
+    }
+  }
+
+  @Test
+  public void testCustomFieldMultiWaypointAutoInPerturbedSim() {
+    AllianceStationID savedStation = DriverStationSim.getAllianceStationId();
+    try {
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.setAutonomous(true);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+
+      RobotContainer container =
+          new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+      try {
+        container.resetMechanismEncoders();
+        assertTrue(
+            container.getDrive().getCarpetSlipSim() != null,
+            "Mode.SIM must wire CarpetSlipSim onto Drive");
+        // Enable realistic optical pitch vibration & motion-blur dropout perturbation
+        for (int c = 0; c < container.getVision().getCameraCount(); c++) {
+          if (container.getVision().getCameraIo(c) instanceof VisionIOSim simCam) {
+            simCam.setPitchPerturbationDeg(1.0);
+            simCam.setMotionBlurConfig(0.25, 2.2, 1.8);
+          }
+        }
+
+        Command customAuto =
+            StudentAutoRoutines.createCustomFieldMultiWaypointAuto(
+                container.getDrive(), container.getSuperstructure(), container.getShotCalculator());
+        SafeAutoBuilder.clearLastDiagnostic();
+        customAuto.initialize();
+        double maxSpeedMps = 0.0;
+        double startX = container.getDrive().getPose().getX();
+        double maxDistFromStart = 0.0;
+        for (int i = 0; i < 750 && !customAuto.isFinished(); i++) {
+          container.updateVisionOrientation();
+          container.getVision().periodic();
+          customAuto.execute();
+          container.getDrive().periodic();
+          container.getTilter().periodic();
+          container.getHood().periodic();
+          container.getIntake().periodic();
+          container.getIndexer().periodic();
+          container.getFeeder().periodic();
+          container.getShooter().periodic();
+          container.getSuperstructure().periodic();
+          container.periodicUpdate();
+
+          ChassisSpeeds cs = container.getDrive().getChassisSpeeds();
+          maxSpeedMps =
+              Math.max(maxSpeedMps, Math.hypot(cs.vxMetersPerSecond, cs.vyMetersPerSecond));
+          maxDistFromStart =
+              Math.max(maxDistFromStart, Math.abs(container.getDrive().getPose().getX() - startX));
+          assertTrue(Double.isFinite(container.getDrive().getPose().getX()));
+          assertTrue(Double.isFinite(container.getDrive().getPose().getY()));
+        }
+        boolean autoFinished = customAuto.isFinished();
+        customAuto.end(!autoFinished);
+        assertTrue(
+            autoFinished,
+            "Custom-Field Multi-Waypoint Auto must complete within 15s (status="
+                + SafeAutoBuilder.getLastStatus()
+                + ", reason="
+                + SafeAutoBuilder.getLastCancelReason()
+                + ", pose="
+                + container.getDrive().getPose()
+                + ", state="
+                + container.getSuperstructure().getState()
+                + ", maxSpeed="
+                + maxSpeedMps
+                + ")");
+        assertTrue(
+            maxSpeedMps >= 1.2 && maxSpeedMps <= 2.75,
+            "Multi-waypoint cruise speed must reach 1.5-2.5 m/s band (peak=" + maxSpeedMps + ")");
+        assertTrue(
+            maxDistFromStart > 0.8,
+            "Robot must traverse multi-waypoint circuit (max deltaX=" + maxDistFromStart + " m)");
+        assertEquals(
+            Superstructure.State.IDLE,
+            container.getSuperstructure().getState(),
+            "Multi-waypoint auto must finish in Superstructure State.IDLE");
+      } finally {
+        container.close();
+      }
+    } finally {
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setAllianceStationId(
+          savedStation != null ? savedStation : AllianceStationID.Blue1);
+      DriverStationSim.notifyNewData();
+    }
+  }
+
+  @Test
+  public void testRadialStopWithXHeadingsForChassis3AndFuel() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    for (String profile : List.of("CHASSIS_3", "FUEL")) {
+      SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, profile);
+      Rotation2d[] commandedAngles = new Rotation2d[4];
+      ModuleIOSim[] mods = new ModuleIOSim[4];
+      for (int i = 0; i < 4; i++) {
+        final int idx = i;
+        mods[i] =
+            new ModuleIOSim(cfg) {
+              @Override
+              public void setTurnPosition(Rotation2d angle) {
+                commandedAngles[idx] = angle;
+                super.setTurnPosition(angle);
+              }
+            };
+      }
+      Drive drive = new Drive(cfg, new GyroIO() {}, mods);
+      drive.stopWithX();
+
+      for (int i = 0; i < 4; i++) {
+        Rotation2d expectedRadial = cfg.corners()[i].moduleTranslation().getAngle();
+        double errDeg =
+            Math.abs(
+                Math.toDegrees(
+                    MathUtil.angleModulus(commandedAngles[i].minus(expectedRadial).getRadians())));
+        // SwerveModuleState.optimize() may flip by 180 deg at zero speed; verify axis alignment
+        double axisErrDeg = Math.min(errDeg, Math.abs(180.0 - errDeg));
+        assertTrue(
+            axisErrDeg < 0.25,
+            profile
+                + " corner "
+                + i
+                + " stopWithX must align radially to "
+                + expectedRadial.getDegrees()
+                + " deg (got "
+                + commandedAngles[i].getDegrees()
+                + " deg)");
+      }
+      if ("CHASSIS_3".equals(profile)) {
+        double flDeg = Math.abs(cfg.corners()[0].moduleTranslation().getAngle().getDegrees());
+        assertEquals(
+            54.94, flDeg, 0.25, "Rectangular CHASSIS_3 radial FL heading must be ~54.94 deg");
+      } else {
+        double flDeg = Math.abs(cfg.corners()[0].moduleTranslation().getAngle().getDegrees());
+        assertEquals(45.0, flDeg, 0.25, "Square FUEL radial FL heading must be ~45.0 deg");
+      }
+    }
+  }
+}

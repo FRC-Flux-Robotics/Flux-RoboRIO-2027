@@ -1,10 +1,14 @@
 # Gradle & build outputs
 build/
 .gradle/
+.gradle-cache/
+.gradle-cache-restored
+tools/
 output/
 ctre_sim/
 logs/
 networktables.json
+.env*
 
 # Compiled & temporary files
 *.class

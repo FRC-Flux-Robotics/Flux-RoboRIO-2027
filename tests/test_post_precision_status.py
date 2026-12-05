@@ -1,0 +1,100 @@
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import post_precision_status as pps  # noqa: E402
+
+
+class TestPostPrecisionStatus(unittest.TestCase):
+    def test_fail_desc_handles_null_measured(self):
+        entries = [
+            {"id": "tier2_null_metric", "tier": 2, "measured": None, "passed": False},
+            {"id": "tier2_num_metric", "tier": 2, "measured": 1.25, "passed": False},
+        ]
+        msg = pps.fail_desc(2, entries, 0)
+        self.assertIn("tier2_null_metric=N/A", msg)
+        self.assertIn("tier2_num_metric=1.25", msg)
+
+    def test_select_preferred_package_prefers_stable_over_experimental(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg_dir = pathlib.Path(tmp)
+            (pkg_dir / "EXPERIMENTAL_v2027.1.0_roborio-2026_fluxpkg.zip").write_bytes(b"e")
+            (pkg_dir / "STABLE_v2027.1.0_roborio-2026_fluxpkg.zip").write_bytes(b"s")
+            self.assertEqual(
+                pps.select_preferred_package(pkg_dir),
+                "STABLE_v2027.1.0_roborio-2026_fluxpkg.zip",
+            )
+
+    def test_write_svg_badge_escapes_xml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "b.svg"
+            pps.write_svg_badge(out, "A & <B>", '1 "ok"', True, update_docs=False)
+            text = out.read_text(encoding="utf-8")
+            self.assertIn("A &amp; &lt;B&gt;", text)
+            self.assertIn("1 &quot;ok&quot;", text)
+
+    def test_main_does_not_overwrite_docs_badges_when_any_tier_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                pathlib.Path("build").mkdir()
+                pathlib.Path("docs/badges").mkdir(parents=True)
+                sentinel = "<svg>PRIOR_GREEN</svg>"
+                pathlib.Path("docs/badges/tier1-hygiene.svg").write_text(sentinel, encoding="utf-8")
+                pathlib.Path("build/gradle-exit-code.txt").write_text("0\n", encoding="utf-8")
+                scorecard = {
+                    "entries": [
+                        {"id": "t1", "tier": 1, "measured": 1.0, "passed": False},
+                        {"id": "t2", "tier": 2, "measured": 1.0, "passed": True},
+                        {"id": "t3", "tier": 3, "measured": 1.0, "passed": True},
+                        {"id": "t4", "tier": 4, "measured": 1.0, "passed": True},
+                        {"id": "t5", "tier": 5, "measured": 1.0, "passed": True},
+                    ]
+                }
+                pathlib.Path("build/precision-scorecard.json").write_text(
+                    json.dumps(scorecard), encoding="utf-8"
+                )
+                with self.assertRaises(SystemExit) as ctx:
+                    pps.main()
+                self.assertEqual(ctx.exception.code, 1)
+                self.assertEqual(
+                    pathlib.Path("docs/badges/tier1-hygiene.svg").read_text(encoding="utf-8"),
+                    sentinel,
+                )
+            finally:
+                os.chdir(cwd)
+
+    def test_main_fails_closed_when_exit_code_file_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                pathlib.Path("build").mkdir()
+                scorecard = {
+                    "entries": [
+                        {"id": "t1", "tier": 1, "measured": 1.0, "passed": True},
+                        {"id": "t2", "tier": 2, "measured": 1.0, "passed": True},
+                        {"id": "t3", "tier": 3, "measured": 1.0, "passed": True},
+                        {"id": "t4", "tier": 4, "measured": 1.0, "passed": True},
+                        {"id": "t5", "tier": 5, "measured": 1.0, "passed": True},
+                    ]
+                }
+                pathlib.Path("build/precision-scorecard.json").write_text(
+                    json.dumps(scorecard), encoding="utf-8"
+                )
+                with self.assertRaises(SystemExit) as ctx:
+                    pps.main()
+                self.assertEqual(ctx.exception.code, 1)
+            finally:
+                os.chdir(cwd)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,6 +5,7 @@ import com.ctre.phoenix6.StatusSignal;
 import edu.wpi.first.units.Units;
 import edu.wpi.first.units.measure.Angle;
 import edu.wpi.first.units.measure.AngularVelocity;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.RobotController;
 import frc.lib.util.PhoenixUtil;
 import java.util.ArrayList;
@@ -12,15 +13,18 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.DoubleSupplier;
 
 /**
- * Configurable high-frequency swerve odometry thread (100 Hz on 1 Mbps CAN 2.0 buses such as
- * {@code "rio"} / {@code can_s*}; 250 Hz on CTRE CANivore FD buses) using latency-compensated
- * {@code refreshAll} + {@code getLatencyCompensatedValue}, plus deterministic {@link
- * #sampleOnce(double)} stepping for tests.
+ * Configurable high-frequency swerve odometry thread (100 Hz on 1 Mbps CAN 2.0 buses such as {@code
+ * "rio"} / {@code can_s*}; 250 Hz on CTRE CANivore FD buses) using latency-compensated {@code
+ * refreshAll} + {@code getLatencyCompensatedValue}, lazy start after first signal registration,
+ * resilient {@link Throwable} error isolation, and deterministic {@link #sampleOnce(double)}
+ * stepping for tests.
  */
 public final class PhoenixOdometryThread {
   public static final double ODOMETRY_FREQUENCY_HZ = 250.0;
@@ -29,7 +33,7 @@ public final class PhoenixOdometryThread {
   public static final double MIN_ODOMETRY_FREQUENCY_HZ = 20.0;
   public static final Lock ODOMETRY_LOCK = new ReentrantLock();
 
-  private static PhoenixOdometryThread instance = null;
+  private static final AtomicReference<PhoenixOdometryThread> INSTANCE = new AtomicReference<>();
 
   /**
    * Serializes blocking CAN {@code refreshAll} calls without holding {@link #ODOMETRY_LOCK}, so the
@@ -44,6 +48,7 @@ public final class PhoenixOdometryThread {
   private volatile BaseStatusSignal[] cachedSignals = new BaseStatusSignal[0];
   private double[] sampleScratch = new double[0];
   private volatile double odometryFrequencyHz = ODOMETRY_FREQUENCY_HZ;
+  private final AtomicBoolean threadStarted = new AtomicBoolean(false);
   private final Thread thread;
 
   private PhoenixOdometryThread() {
@@ -60,12 +65,21 @@ public final class PhoenixOdometryThread {
                 } catch (InterruptedException e) {
                   Thread.currentThread().interrupt();
                   break;
+                } catch (Throwable t) {
+                  DriverStation.reportError(
+                      "PhoenixOdometryThread caught unexpected error: " + t.getMessage(),
+                      t.getStackTrace());
                 }
               }
             },
             "PhoenixOdometryThread");
     thread.setDaemon(true);
-    thread.start();
+  }
+
+  private void ensureThreadStarted() {
+    if (threadStarted.compareAndSet(false, true)) {
+      thread.start();
+    }
   }
 
   /** Returns true when {@code canBus} is a 1 Mbps CAN 2.0 bus ({@code "rio"} or {@code can_s*}). */
@@ -85,7 +99,8 @@ public final class PhoenixOdometryThread {
    */
   public static double resolveFrequencyHz(String canBus, double configuredHz) {
     if (Double.isFinite(configuredHz) && configuredHz > 0.0) {
-      return Math.max(MIN_ODOMETRY_FREQUENCY_HZ, Math.min(CAN_FD_ODOMETRY_FREQUENCY_HZ, configuredHz));
+      return Math.max(
+          MIN_ODOMETRY_FREQUENCY_HZ, Math.min(CAN_FD_ODOMETRY_FREQUENCY_HZ, configuredHz));
     }
     return isCan20Bus(canBus) ? CAN_20_ODOMETRY_FREQUENCY_HZ : CAN_FD_ODOMETRY_FREQUENCY_HZ;
   }
@@ -103,15 +118,17 @@ public final class PhoenixOdometryThread {
   }
 
   public static synchronized PhoenixOdometryThread getInstance() {
-    if (instance == null) {
-      instance = new PhoenixOdometryThread();
+    PhoenixOdometryThread existing = INSTANCE.get();
+    if (existing == null) {
+      existing = new PhoenixOdometryThread();
+      INSTANCE.set(existing);
     }
-    return instance;
+    return existing;
   }
 
   /**
-   * Registers a CTRE position + velocity signal pair and returns a 250 Hz queue of latency-
-   * compensated position values (in rotations).
+   * Registers a CTRE position + velocity signal pair and returns a high-rate queue of
+   * latency-compensated position values (in rotations), starting the thread on first registration.
    */
   public Queue<Double> registerLatencyCompensatedSignal(
       StatusSignal<Angle> position, StatusSignal<AngularVelocity> velocity) {
@@ -134,13 +151,13 @@ public final class PhoenixOdometryThread {
       allSignals.add(position);
       allSignals.add(velocity);
       cachedSignals = allSignals.toArray(new BaseStatusSignal[0]);
-      signalSuppliers.add(
-          () ->
-              BaseStatusSignal.getLatencyCompensatedValue(position, velocity).in(Units.Rotations));
+      signalSuppliers.add(() ->
+          BaseStatusSignal.getLatencyCompensatedValue(position, velocity).in(Units.Rotations));
       signalQueues.add(queue);
     } finally {
       ODOMETRY_LOCK.unlock();
     }
+    ensureThreadStarted();
     return queue;
   }
 
@@ -154,6 +171,7 @@ public final class PhoenixOdometryThread {
     } finally {
       ODOMETRY_LOCK.unlock();
     }
+    ensureThreadStarted();
     return queue;
   }
 
@@ -185,7 +203,6 @@ public final class PhoenixOdometryThread {
         ODOMETRY_LOCK.unlock();
       }
 
-      // Blocking CAN refresh runs strictly outside ODOMETRY_LOCK so main-loop queue drains stay wait-free.
       if (signals.length > 0) {
         BaseStatusSignal.refreshAll(signals);
       }

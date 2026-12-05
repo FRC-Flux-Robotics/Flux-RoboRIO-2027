@@ -52,7 +52,8 @@ public class StudentExercisesTest {
     assertTrue(
         StudentExercises.isMechanismSpecSafe(fixed),
         "Exercise 1 fixed MechanismSpec must pass hardware safety rules");
-    assertEquals("Mech", fixed.canBus(), "Invalid odd port can_s1 must be remapped to Mech CANivore");
+    assertEquals(
+        "Mech", fixed.canBus(), "Invalid odd port can_s1 must be remapped to Mech CANivore");
     assertEquals(60.0, fixed.statorLimitAmps(), 1e-6, "Stator current clamped <= 60.0 A");
     assertEquals(40.0, fixed.supplyLimitAmps(), 1e-6, "Supply current clamped <= 40.0 A");
     assertEquals(60.0, fixed.slipCurrentAmps(), 1e-6, "Slip current clamped <= 60.0 A");
@@ -65,15 +66,16 @@ public class StudentExercisesTest {
   public void testExercise2_computeShotReadinessAndFeederCommand() {
     ShotGateDecision spinningUp =
         StudentExercises.exercise2_computeShotReadinessAndFeederCommand(
-            35.0, 69.0, 5.10, 5.10, -40.0, 45.0);
+            22.0, 36.67, 3.90, 3.90, -40.0, 45.0);
     assertFalse(spinningUp.readyToFire(), "Must block firing while Shooter is still spinning up");
     assertEquals(0.0, spinningUp.feederCommandRps(), 1e-6);
     assertEquals(0.0, spinningUp.indexerCommandRps(), 1e-6);
 
     ShotGateDecision ready =
         StudentExercises.exercise2_computeShotReadinessAndFeederCommand(
-            68.2, 69.0, 5.05, 5.10, -40.0, 45.0);
-    assertTrue(ready.readyToFire(), "Must unlock firing gate when Shooter and Hood are within tolerance");
+            36.0, 36.67, 3.85, 3.90, -40.0, 45.0);
+    assertTrue(
+        ready.readyToFire(), "Must unlock firing gate when Shooter and Hood are within tolerance");
     assertEquals(-40.0, ready.feederCommandRps(), 1e-6);
     assertEquals(45.0, ready.indexerCommandRps(), 1e-6);
     passedCount++;
