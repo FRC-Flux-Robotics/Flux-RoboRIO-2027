@@ -52,6 +52,7 @@ import frc.robot.commands.ShotCalibrationCmd;
 import frc.robot.util.ShotCalculator;
 import frc.robot.util.ShotCalculator.ShotSolution;
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -178,38 +179,89 @@ public class M4SafetyAndGuardsTest {
   }
 
   @Test
-  public void testChassis3CancoderOffsetsVisionZGateHoodReadyHomingStallAndBatterySocBoundary() {
+  public void testChassis3CancoderOffsetsVisionZGateHoodReadyHomingStallAndBatterySocBoundary()
+      throws IOException {
     FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
     SwerveConfig c3 = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
 
-    // QT-03: Pin all 4 CHASSIS_3 swerve corner CAN IDs, CANcoder offsets, and inversions
-    assertEquals(7, c3.corners()[0].driveMotorId());
-    assertEquals(8, c3.corners()[0].turnMotorId());
-    assertEquals(23, c3.corners()[0].cancoderId());
-    assertEquals(0.121337890625, c3.corners()[0].encoderOffsetRot(), 1e-9);
-    assertFalse(c3.corners()[0].invertDrive());
-    assertFalse(c3.corners()[0].invertTurn());
+    // QT-03: Enforce structural CHASSIS_3 swerve invariants without hardcoding pre-bring-up
+    // placeholder CAN IDs/offsets that change during Phase 2.2 Blink-mapping and wheel zeroing.
+    assertTrue(
+        fig.validateStrict().isEmpty(),
+        "Committed configs must pass validateStrict(): " + fig.validateStrict());
+    assertEquals(4, c3.corners().length);
+    java.util.Set<Integer> chassis3CanIds = new java.util.HashSet<>();
+    assertTrue(
+        c3.pigeonId() >= 0 && c3.pigeonId() <= 62,
+        "CHASSIS_3 pigeonId must be in [0, 62]: " + c3.pigeonId());
+    chassis3CanIds.add(c3.pigeonId());
+    String[] expectedCorners = {"FL", "FR", "BL", "BR"};
+    for (int i = 0; i < 4; i++) {
+      SwerveConfig.CornerConfig corner = c3.corners()[i];
+      assertEquals(expectedCorners[i], corner.name());
+      assertTrue(corner.driveMotorId() >= 0 && corner.driveMotorId() <= 62);
+      assertTrue(corner.turnMotorId() >= 0 && corner.turnMotorId() <= 62);
+      assertTrue(corner.cancoderId() >= 0 && corner.cancoderId() <= 62);
+      assertTrue(
+          chassis3CanIds.add(corner.driveMotorId()),
+          "Duplicate CHASSIS_3 CAN ID: " + corner.driveMotorId());
+      assertTrue(
+          chassis3CanIds.add(corner.turnMotorId()),
+          "Duplicate CHASSIS_3 CAN ID: " + corner.turnMotorId());
+      assertTrue(
+          chassis3CanIds.add(corner.cancoderId()),
+          "Duplicate CHASSIS_3 CAN ID: " + corner.cancoderId());
+      assertTrue(
+          Double.isFinite(corner.encoderOffsetRot())
+              && corner.encoderOffsetRot() >= -1.0
+              && corner.encoderOffsetRot() <= 1.0,
+          "CHASSIS_3 " + corner.name() + " offset out of [-1, 1]: " + corner.encoderOffsetRot());
+    }
+    assertEquals(13, chassis3CanIds.size(), "CHASSIS_3 must have 13 distinct CAN IDs");
 
-    assertEquals(1, c3.corners()[1].driveMotorId());
-    assertEquals(2, c3.corners()[1].turnMotorId());
-    assertEquals(20, c3.corners()[1].cancoderId());
-    assertEquals(-0.294921875, c3.corners()[1].encoderOffsetRot(), 1e-9);
-    assertTrue(c3.corners()[1].invertDrive());
-    assertFalse(c3.corners()[1].invertTurn());
+    // Verify CHASSIS_3 CSV offset edits propagate faithfully and out-of-range offsets fail closed.
+    Path tmpCfgDir = Files.createTempDirectory("chassis3-offset-check");
+    try {
+      try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+        for (Path src : stream.filter(Files::isRegularFile).toList()) {
+          Files.copy(src, tmpCfgDir.resolve(src.getFileName()));
+        }
+      }
+      Path swerveCsv = tmpCfgDir.resolve("swerve_modules.csv");
+      String rawSwerve = Files.readString(swerveCsv, StandardCharsets.UTF_8);
+      String updatedSwerve =
+          rawSwerve.replaceFirst(
+              "(?m)^CHASSIS_3,BL,[^\\r\\n]+$", "CHASSIS_3,BL,15,16,32,0.375,false,false");
+      Files.writeString(swerveCsv, updatedSwerve, StandardCharsets.UTF_8);
+      FluxFig editedFig = FluxFig.load(tmpCfgDir, "CHASSIS_3");
+      assertTrue(
+          editedFig.validateStrict().isEmpty(),
+          "Valid CHASSIS_3 re-zeroed IDs/offset must pass validateStrict(): "
+              + editedFig.validateStrict());
+      SwerveConfig editedC3 = SwerveConfig.fromFluxFig(editedFig, "CHASSIS_3");
+      assertEquals(15, editedC3.corners()[2].driveMotorId());
+      assertEquals(16, editedC3.corners()[2].turnMotorId());
+      assertEquals(32, editedC3.corners()[2].cancoderId());
+      assertEquals(0.375, editedC3.corners()[2].encoderOffsetRot(), 1e-9);
 
-    assertEquals(5, c3.corners()[2].driveMotorId());
-    assertEquals(6, c3.corners()[2].turnMotorId());
-    assertEquals(22, c3.corners()[2].cancoderId());
-    assertEquals(0.0234375, c3.corners()[2].encoderOffsetRot(), 1e-9);
-    assertFalse(c3.corners()[2].invertDrive());
-    assertFalse(c3.corners()[2].invertTurn());
-
-    assertEquals(3, c3.corners()[3].driveMotorId());
-    assertEquals(4, c3.corners()[3].turnMotorId());
-    assertEquals(21, c3.corners()[3].cancoderId());
-    assertEquals(0.4716796875, c3.corners()[3].encoderOffsetRot(), 1e-9);
-    assertTrue(c3.corners()[3].invertDrive());
-    assertFalse(c3.corners()[3].invertTurn());
+      String badOffsetSwerve =
+          rawSwerve.replaceFirst(
+              "(?m)^CHASSIS_3,BL,[^\\r\\n]+$", "CHASSIS_3,BL,15,16,32,1.500,false,false");
+      Files.writeString(swerveCsv, badOffsetSwerve, StandardCharsets.UTF_8);
+      assertFalse(
+          FluxFig.load(tmpCfgDir, "CHASSIS_3").validateStrict().isEmpty(),
+          "Out-of-range CHASSIS_3 CANcoder offset must fail validateStrict()");
+    } finally {
+      try (var walk = Files.walk(tmpCfgDir)) {
+        walk.sorted(java.util.Comparator.reverseOrder())
+            .forEach(p -> {
+              try {
+                Files.deleteIfExists(p);
+              } catch (IOException ignored) {
+              }
+            });
+      }
+    }
 
     // QT-03: Vision Z gate accepts 0.70m and rejects 0.80m (MAX_Z_ERROR_METERS = 0.75m)
     double[] zHeight = {0.70};
@@ -814,5 +866,144 @@ public class M4SafetyAndGuardsTest {
         "PrecisionReporter must emit JSON null for Infinity");
     assertTrue(json.contains("\\\"Probe\\\""), "PrecisionReporter must escape quotes in JSON");
     assertEquals("&lt;tag&gt;", PrecisionReporter.escapeHtml("<tag>"));
+  }
+
+  @Test
+  public void testPitSystemCheckRampsBeforeNeutralBrakeAndStillFailsActiveOvercurrent() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+    int[] zeroVelCommands = {0};
+    int[] neutralStopCommands = {0};
+    boolean[] passiveBrakeSpikeActive = {false};
+
+    ModuleIO[] ios = new ModuleIO[4];
+    for (int i = 0; i < 4; i++) {
+      final int idx = i;
+      ios[i] =
+          new ModuleIO() {
+            private double cmdVelRadPerSec = 0.0;
+            private Rotation2d cmdAngle = Rotation2d.kZero;
+            private boolean neutral = true;
+
+            @Override
+            public void setDriveVelocity(double velocityRadPerSec) {
+              cmdVelRadPerSec = velocityRadPerSec;
+              neutral = false;
+              if (idx == 0 && Math.abs(velocityRadPerSec) < 1e-6) {
+                zeroVelCommands[0]++;
+              }
+            }
+
+            @Override
+            public void setTurnPosition(Rotation2d angle) {
+              cmdAngle = angle;
+            }
+
+            @Override
+            public void stop() {
+              if (idx == 0 && !neutral) {
+                neutralStopCommands[0]++;
+              }
+              cmdVelRadPerSec = 0.0;
+              neutral = true;
+            }
+
+            @Override
+            public void updateInputs(ModuleIOInputs inputs) {
+              inputs.driveConnected = true;
+              inputs.turnConnected = true;
+              inputs.turnEncoderMagnetHealthy = true;
+              inputs.driveVelocityRadPerSec = cmdVelRadPerSec;
+              inputs.turnPosition = cmdAngle;
+              // Simulate a 75 A unregulated passive NeutralOut Brake spike during settle only.
+              inputs.driveStatorCurrentAmps =
+                  (neutral && passiveBrakeSpikeActive[0]) ? 75.0 : (neutral ? 0.0 : 28.0);
+              inputs.turnStatorCurrentAmps = neutral ? 0.0 : 12.0;
+              inputs.odometryTimestamps = new double[0];
+              inputs.odometryDrivePositionsRad = new double[0];
+              inputs.odometryTurnPositions = new Rotation2d[0];
+            }
+          };
+    }
+
+    passiveBrakeSpikeActive[0] = true;
+    Drive drive = new Drive(cfg, new GyroIO() {}, ios);
+    PitSystemCheckCmd passCheck =
+        new PitSystemCheckCmd(drive, List.of(), List.of(), 10, 6, () -> {});
+    passCheck.initialize();
+    while (!passCheck.isFinished()) {
+      passCheck.execute();
+      drive.periodic();
+    }
+    passCheck.end(false);
+    assertTrue(
+        passCheck.hasPassed(),
+        "Passive NeutralOut Brake spike during settle must not false-fail PitSystemCheckCmd: "
+            + passCheck.getSummary());
+    assertTrue(
+        zeroVelCommands[0] >= 3,
+        "PitSystemCheckCmd must ramp swerve drive to 0.0 m/s closed-loop before NeutralOut (got "
+            + zeroVelCommands[0]
+            + ")");
+    assertTrue(
+        neutralStopCommands[0] >= 1,
+        "PitSystemCheckCmd must still transition cleanly to NeutralOut during settle");
+
+    // Active-phase overcurrent (63 A > 60 A) on a swerve drive corner must still FAIL.
+    ModuleIO[] faultIos = new ModuleIO[4];
+    for (int i = 0; i < 4; i++) {
+      final int idx = i;
+      faultIos[i] =
+          new ModuleIO() {
+            private double cmdVelRadPerSec = 0.0;
+            private Rotation2d cmdAngle = Rotation2d.kZero;
+
+            @Override
+            public void setDriveVelocity(double velocityRadPerSec) {
+              cmdVelRadPerSec = velocityRadPerSec;
+            }
+
+            @Override
+            public void setTurnPosition(Rotation2d angle) {
+              cmdAngle = angle;
+            }
+
+            @Override
+            public void stop() {
+              cmdVelRadPerSec = 0.0;
+            }
+
+            @Override
+            public void updateInputs(ModuleIOInputs inputs) {
+              inputs.driveConnected = true;
+              inputs.turnConnected = true;
+              inputs.turnEncoderMagnetHealthy = true;
+              inputs.driveVelocityRadPerSec = cmdVelRadPerSec;
+              inputs.turnPosition = cmdAngle;
+              inputs.driveStatorCurrentAmps =
+                  (idx == 0 && Math.abs(cmdVelRadPerSec) > 0.1) ? 63.0 : 25.0;
+              inputs.turnStatorCurrentAmps = 10.0;
+              inputs.odometryTimestamps = new double[0];
+              inputs.odometryDrivePositionsRad = new double[0];
+              inputs.odometryTurnPositions = new Rotation2d[0];
+            }
+          };
+    }
+    Drive faultDrive = new Drive(cfg, new GyroIO() {}, faultIos);
+    PitSystemCheckCmd failCheck =
+        new PitSystemCheckCmd(faultDrive, List.of(), List.of(), 10, 6, () -> {});
+    failCheck.initialize();
+    while (!failCheck.isFinished()) {
+      failCheck.execute();
+      faultDrive.periodic();
+    }
+    failCheck.end(false);
+    assertFalse(
+        failCheck.hasPassed(),
+        "Active-phase 63 A drive stator overcurrent must still FAIL PitSystemCheckCmd");
+    assertTrue(
+        failCheck.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("DriveFL") && s.contains("overcurrent")),
+        "Failure report must cite DriveFL overcurrent: " + failCheck.getFailedActuators());
   }
 }

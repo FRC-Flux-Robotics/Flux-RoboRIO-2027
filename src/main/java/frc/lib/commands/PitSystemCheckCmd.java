@@ -245,6 +245,7 @@ public class PitSystemCheckCmd extends Command {
           stepTarget2FinalOk = err2Deg <= MAX_STEER_ERROR_DEG;
         }
       }
+      int brakeRampLoops = Math.max(0, settleLoops / 2);
       if (activePhase) {
         Rotation2d steerTarget = (localLoop <= target1Loops) ? STEER_TARGET_1 : STEER_TARGET_2;
         SwerveModuleState cmd = new SwerveModuleState(1.2, steerTarget);
@@ -255,6 +256,10 @@ public class PitSystemCheckCmd extends Command {
           stepPeakSpeed = Math.max(stepPeakSpeed, signedSpeed);
           stepReverseSpeed = Math.max(stepReverseSpeed, -signedSpeed);
         }
+      } else if (localLoop <= activeStepLoops + brakeRampLoops) {
+        // Decelerate under stator-limited closed-loop velocity before passive NeutralOut Brake so
+        // spinning wheels do not trigger unregulated phase-short braking spikes.
+        drive.runModuleTest(stepIdx, new SwerveModuleState(0.0, STEER_TARGET_2));
       } else {
         drive.stopOutputs();
       }
@@ -268,11 +273,13 @@ public class PitSystemCheckCmd extends Command {
           stepMagnetUnhealthy = true;
         }
       }
-      double cornerStator =
-          Math.max(
-              Math.abs(drive.getModuleDriveStatorCurrentAmps(stepIdx)),
-              Math.abs(drive.getModuleTurnStatorCurrentAmps(stepIdx)));
-      stepPeakStatorAmps = Math.max(stepPeakStatorAmps, cornerStator);
+      if (activePhase && localLoop >= 2) {
+        double cornerStator =
+            Math.max(
+                Math.abs(drive.getModuleDriveStatorCurrentAmps(stepIdx)),
+                Math.abs(drive.getModuleTurnStatorCurrentAmps(stepIdx)));
+        stepPeakStatorAmps = Math.max(stepPeakStatorAmps, cornerStator);
+      }
 
       if (localLoop == loopsPerStep) {
         drive.stopOutputs();
@@ -377,7 +384,9 @@ public class PitSystemCheckCmd extends Command {
           stepEverDisconnected = true;
         }
       }
-      stepPeakStatorAmps = Math.max(stepPeakStatorAmps, vm.getMaxMotorStatorCurrentAmps());
+      if (activePhase && localLoop >= 2) {
+        stepPeakStatorAmps = Math.max(stepPeakStatorAmps, vm.getMaxMotorStatorCurrentAmps());
+      }
 
       if (localLoop == loopsPerStep) {
         vm.stop();

@@ -913,7 +913,27 @@ public class Tier2DeterministicSolversTest {
     }
     if (Math.abs(coralCfg.corners()[0].encoderOffsetRot() - 0.121338) > 1e-3) mismatches++;
     if (compCfg.corners()[0].invertDrive() || !compCfg.corners()[1].invertDrive()) mismatches++;
-    if (chassis3Cfg.pigeonId() != 24 || chassis3Cfg.corners()[0].driveMotorId() != 7) mismatches++;
+    java.util.Set<Integer> chassis3Ids = new java.util.HashSet<>();
+    if (chassis3Cfg.pigeonId() < 0 || chassis3Cfg.pigeonId() > 62) {
+      mismatches++;
+    } else {
+      chassis3Ids.add(chassis3Cfg.pigeonId());
+    }
+    for (SwerveConfig.CornerConfig corner : chassis3Cfg.corners()) {
+      if (corner.driveMotorId() < 0
+          || corner.driveMotorId() > 62
+          || corner.turnMotorId() < 0
+          || corner.turnMotorId() > 62
+          || corner.cancoderId() < 0
+          || corner.cancoderId() > 62
+          || !chassis3Ids.add(corner.driveMotorId())
+          || !chassis3Ids.add(corner.turnMotorId())
+          || !chassis3Ids.add(corner.cancoderId())
+          || !Double.isFinite(corner.encoderOffsetRot())
+          || Math.abs(corner.encoderOffsetRot()) > 1.0) {
+        mismatches++;
+      }
+    }
 
     PrecisionReporter.recordLowerIsBetter(
         2,
@@ -5706,6 +5726,47 @@ public class Tier2DeterministicSolversTest {
     assertTrue(
         drive.getLastCommandedSpeeds().vxMetersPerSecond >= expectedBrownoutCap * 0.65,
         "Steady-state velocity must ramp past slew cap under sustained command");
+
+    // RS-19 / LC-23: Deceleration and zero stop must never lag behind brownout accel slew, and
+    // setMaxAccelerationScale(0.0) must clamp to MIN_ACCEL_SCALE so commands cannot freeze.
+    drive.setMaxAccelerationScale(0.58);
+    drive.runVelocity(new ChassisSpeeds(0.0, 0.0, 0.0));
+    assertEquals(
+        0.0,
+        drive.getLastCommandedSpeeds().vxMetersPerSecond,
+        1e-9,
+        "Zero stop command must bypass brownout accel slew immediately (RS-19)");
+    for (int step = 0; step < 40; step++) {
+      drive.runVelocity(new ChassisSpeeds(3.0, 0.0, 2.0));
+    }
+    double cruisingVx = drive.getLastCommandedSpeeds().vxMetersPerSecond;
+    double cruisingOmega = drive.getLastCommandedSpeeds().omegaRadiansPerSecond;
+    assertTrue(cruisingVx > 1.0 && cruisingOmega > 0.5);
+    drive.runVelocity(new ChassisSpeeds(0.5, 0.0, 0.2));
+    assertEquals(
+        0.5 * brownoutScale,
+        drive.getLastCommandedSpeeds().vxMetersPerSecond,
+        1e-6,
+        "Same-direction deceleration must apply immediately without brownout lag (RS-19)");
+    assertEquals(
+        0.2 * brownoutScale,
+        drive.getLastCommandedSpeeds().omegaRadiansPerSecond,
+        1e-6,
+        "Angular deceleration must apply immediately without brownout lag (RS-19)");
+    // Sharp 90-deg lateral snap at equal speed must remain accel-slew-limited.
+    drive.runVelocity(new ChassisSpeeds(0.0, 0.5, 0.0));
+    assertTrue(
+        Math.abs(drive.getLastCommandedSpeeds().vyMetersPerSecond) < 0.5 * brownoutScale - 1e-3,
+        "Sharp 90-deg direction snap must stay slew-limited under brownout");
+    drive.setMaxAccelerationScale(0.0);
+    assertEquals(
+        Drive.MIN_ACCEL_SCALE,
+        drive.getMaxAccelerationScale(),
+        1e-9,
+        "setMaxAccelerationScale(0.0) must clamp to MIN_ACCEL_SCALE (LC-23)");
+    drive.runVelocity(new ChassisSpeeds(0.0, 0.0, 0.0));
+    assertEquals(0.0, drive.getLastCommandedSpeeds().vxMetersPerSecond, 1e-9);
+    assertEquals(0.0, drive.getLastCommandedSpeeds().vyMetersPerSecond, 1e-9);
 
     // Non-finite ChassisSpeeds (NaN / +/-Infinity) must zero safely and never poison odometry.
     drive.setMaxAccelerationScale(1.0);

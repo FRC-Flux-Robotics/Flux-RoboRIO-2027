@@ -55,6 +55,7 @@ public class Drive extends SubsystemBase {
   public static final double MAX_ANGULAR_SPEED_RAD_PER_SEC = 12.0;
   public static final double NOMINAL_MAX_LINEAR_ACCEL_MPS2 = 9.0;
   public static final double NOMINAL_MAX_ANGULAR_ACCEL_RAD_PER_SEC_SQ = 20.0;
+  public static final double MIN_ACCEL_SCALE = 0.25;
 
   /**
    * Wait-free no-op {@link Lock} used in deterministic {@code Mode.REPLAY} and {@code Mode.SIM}.
@@ -330,14 +331,15 @@ public class Drive extends SubsystemBase {
   }
 
   /**
-   * Sets the anti-tipping acceleration slew-rate scale in {@code [0.0, 1.0]} (limiting {@code
-   * dv/dt} in {@link #runVelocity(ChassisSpeeds)} without reducing steady-state speed).
+   * Sets the anti-tipping / brownout acceleration slew-rate scale in {@code [MIN_ACCEL_SCALE, 1.0]}
+   * (limiting speed increases and sharp direction reversals in {@link #runVelocity(ChassisSpeeds)}
+   * while allowing immediate deceleration and stopping toward zero).
    */
   public void setMaxAccelerationScale(double scale) {
     if (!Double.isFinite(scale)) {
       return;
     }
-    maxAccelScale = MathUtil.clamp(scale, 0.0, 1.0);
+    maxAccelScale = MathUtil.clamp(scale, MIN_ACCEL_SCALE, 1.0);
   }
 
   public double getMaxAccelerationScale() {
@@ -471,21 +473,39 @@ public class Drive extends SubsystemBase {
     double cmdVy = targetVy;
     double cmdOmega = targetOmega;
     if (maxAccelScale < 1.0 - 1e-9) {
-      double maxLinearDv = NOMINAL_MAX_LINEAR_ACCEL_MPS2 * maxAccelScale * loopPeriodSec;
-      double dvx = targetVx - lastCommandedSpeeds.vxMetersPerSecond;
-      double dvy = targetVy - lastCommandedSpeeds.vyMetersPerSecond;
-      double dvMag = Math.hypot(dvx, dvy);
-      if (dvMag > maxLinearDv) {
-        double ratio = (dvMag > 1e-9) ? (maxLinearDv / dvMag) : 0.0;
-        cmdVx = lastCommandedSpeeds.vxMetersPerSecond + dvx * ratio;
-        cmdVy = lastCommandedSpeeds.vyMetersPerSecond + dvy * ratio;
+      double lastVx = lastCommandedSpeeds.vxMetersPerSecond;
+      double lastVy = lastCommandedSpeeds.vyMetersPerSecond;
+      double lastLinearSpeed = Math.hypot(lastVx, lastVy);
+      double targetLinearSpeed = Math.hypot(targetVx, targetVy);
+      double linearDot = targetVx * lastVx + targetVy * lastVy;
+      // Never delay stopping or same-direction braking under brownout sag; slew-limit only speed
+      // increases and sharp lateral/reverse snaps.
+      boolean linearDecelerating =
+          targetLinearSpeed <= 1e-6
+              || (targetLinearSpeed <= lastLinearSpeed + 1e-9
+                  && linearDot >= 0.9 * targetLinearSpeed * lastLinearSpeed);
+      if (!linearDecelerating) {
+        double maxLinearDv = NOMINAL_MAX_LINEAR_ACCEL_MPS2 * maxAccelScale * loopPeriodSec;
+        double dvx = targetVx - lastVx;
+        double dvy = targetVy - lastVy;
+        double dvMag = Math.hypot(dvx, dvy);
+        if (dvMag > maxLinearDv) {
+          double ratio = (dvMag > 1e-9) ? (maxLinearDv / dvMag) : 0.0;
+          cmdVx = lastVx + dvx * ratio;
+          cmdVy = lastVy + dvy * ratio;
+        }
       }
-      double maxAngularDv =
-          NOMINAL_MAX_ANGULAR_ACCEL_RAD_PER_SEC_SQ * maxAccelScale * loopPeriodSec;
-      double dOmega =
-          MathUtil.clamp(
-              targetOmega - lastCommandedSpeeds.omegaRadiansPerSecond, -maxAngularDv, maxAngularDv);
-      cmdOmega = lastCommandedSpeeds.omegaRadiansPerSecond + dOmega;
+      double lastOmega = lastCommandedSpeeds.omegaRadiansPerSecond;
+      boolean angularDecelerating =
+          Math.abs(targetOmega) <= 1e-6
+              || (Math.abs(targetOmega) <= Math.abs(lastOmega) + 1e-9
+                  && targetOmega * lastOmega >= 0.0);
+      if (!angularDecelerating) {
+        double maxAngularDv =
+            NOMINAL_MAX_ANGULAR_ACCEL_RAD_PER_SEC_SQ * maxAccelScale * loopPeriodSec;
+        double dOmega = MathUtil.clamp(targetOmega - lastOmega, -maxAngularDv, maxAngularDv);
+        cmdOmega = lastOmega + dOmega;
+      }
     }
 
     scratchTargetSpeeds.vxMetersPerSecond = cmdVx;
