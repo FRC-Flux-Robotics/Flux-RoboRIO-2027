@@ -89,7 +89,8 @@ public final class StudentAutoRoutines {
     return Commands.sequence(
             Commands.runOnce(
                 () -> {
-                  drive.setPose(new Pose2d(3.10, 4.05, Rotation2d.kZero));
+                  drive.setPose(
+                      drive.getFieldFrame().forAlliance(new Pose2d(3.10, 4.05, Rotation2d.kZero)));
                   prepShortRangeFromTable(superstructure, shotCalculator);
                 },
                 drive,
@@ -118,7 +119,8 @@ public final class StudentAutoRoutines {
     return Commands.sequence(
             Commands.runOnce(
                 () -> {
-                  drive.setPose(new Pose2d(3.10, 4.05, Rotation2d.kZero));
+                  drive.setPose(
+                      drive.getFieldFrame().forAlliance(new Pose2d(3.10, 4.05, Rotation2d.kZero)));
                   prepShortRangeFromTable(superstructure, shotCalculator);
                 },
                 drive,
@@ -170,7 +172,13 @@ public final class StudentAutoRoutines {
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.4),
             Commands.runOnce(() -> superstructure.requestState(State.INTAKING), superstructure),
             SafeAutoBuilder.withLoopTimeout(
-                new DriveToPose(drive, new Pose2d(2.55, 2.55, Rotation2d.fromDegrees(40.0))),
+                new DriveToPose(
+                    drive,
+                    () ->
+                        drive
+                            .getFieldFrame()
+                            .forAlliance(new Pose2d(2.55, 2.55, Rotation2d.fromDegrees(40.0))),
+                    () -> true),
                 2.2,
                 dtSec),
             createShootOnTheMoveCircleCommand(drive, superstructure, shotCalculator, 0.80, 3.0),
@@ -230,23 +238,47 @@ public final class StudentAutoRoutines {
     return Commands.sequence(
             Commands.runOnce(
                 () -> {
-                  drive.setPose(new Pose2d(2.0, 2.6, Rotation2d.kZero));
+                  drive.setPose(
+                      drive.getFieldFrame().forAlliance(new Pose2d(2.0, 2.6, Rotation2d.kZero)));
                   superstructure.requestState(State.INTAKING);
                 },
                 drive,
                 superstructure),
             SafeAutoBuilder.withLoopTimeout(
-                new DriveToPose(drive, new Pose2d(3.3, 2.6, Rotation2d.kZero)), 2.0, dtSec),
-            SafeAutoBuilder.withLoopTimeout(
-                new DriveToPose(drive, new Pose2d(3.3, 5.3, Rotation2d.fromDegrees(90.0))),
-                2.2,
-                dtSec),
-            SafeAutoBuilder.withLoopTimeout(
-                new DriveToPose(drive, new Pose2d(1.8, 5.3, Rotation2d.fromDegrees(180.0))),
+                new DriveToPose(
+                    drive,
+                    () -> drive.getFieldFrame().forAlliance(new Pose2d(3.3, 2.6, Rotation2d.kZero)),
+                    () -> true),
                 2.0,
                 dtSec),
             SafeAutoBuilder.withLoopTimeout(
-                new DriveToPose(drive, new Pose2d(2.1, 4.21, Rotation2d.kZero)), 2.0, dtSec),
+                new DriveToPose(
+                    drive,
+                    () ->
+                        drive
+                            .getFieldFrame()
+                            .forAlliance(new Pose2d(3.3, 5.3, Rotation2d.fromDegrees(90.0))),
+                    () -> true),
+                2.2,
+                dtSec),
+            SafeAutoBuilder.withLoopTimeout(
+                new DriveToPose(
+                    drive,
+                    () ->
+                        drive
+                            .getFieldFrame()
+                            .forAlliance(new Pose2d(1.8, 5.3, Rotation2d.fromDegrees(180.0))),
+                    () -> true),
+                2.0,
+                dtSec),
+            SafeAutoBuilder.withLoopTimeout(
+                new DriveToPose(
+                    drive,
+                    () ->
+                        drive.getFieldFrame().forAlliance(new Pose2d(2.1, 4.21, Rotation2d.kZero)),
+                    () -> true),
+                2.0,
+                dtSec),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.4),
             createShootOnTheMoveCircleCommand(drive, superstructure, shotCalculator, 0.85, 4.4),
             Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
@@ -302,7 +334,9 @@ public final class StudentAutoRoutines {
             drive::stopOutputs,
             SafeAutoBuilder.Limits.DEFAULT,
             drive::getLoopPeriodSeconds,
-            drive::getFieldFrame);
+            drive::getFieldFrame,
+            drive::wasGeofenceBlockedLastCommand,
+            drive::getLastGeofenceBlockReason);
 
     return Commands.sequence(
             Commands.runOnce(

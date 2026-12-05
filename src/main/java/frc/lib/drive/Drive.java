@@ -22,7 +22,6 @@ import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.math.system.plant.DCMotor;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.RobotBase;
-import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
@@ -32,6 +31,7 @@ import frc.lib.util.FieldFrame;
 import frc.lib.util.FieldPositions;
 import frc.lib.util.FieldPositions.FieldProfile;
 import frc.lib.util.SafeAutoBuilder;
+import frc.lib.vision.Vision;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
@@ -137,6 +137,8 @@ public class Drive extends SubsystemBase {
   private int totalOdometrySamplesIntegrated = 0;
   private double lastVisionTimestampSec = -1.0;
   private BooleanSupplier geofenceDeadManSupplier = () -> false;
+  private boolean geofenceBlockedLastCommand = false;
+  private String lastGeofenceBlockReason = "";
   private CarpetSlipSim carpetSlipSim = null;
 
   public Drive(SwerveConfig config, GyroIO gyroIo, ModuleIO... moduleIos) {
@@ -281,6 +283,14 @@ public class Drive extends SubsystemBase {
     return carpetSlipSim;
   }
 
+  public boolean wasGeofenceBlockedLastCommand() {
+    return geofenceBlockedLastCommand;
+  }
+
+  public String getLastGeofenceBlockReason() {
+    return lastGeofenceBlockReason;
+  }
+
   /**
    * Builds a PathPlanner path-following command wrapped in {@link SafeAutoBuilder} pre-flight and
    * runtime collision/overshoot guards.
@@ -295,7 +305,9 @@ public class Drive extends SubsystemBase {
         this::runVelocity,
         this::stopOutputs,
         runtimeMaxAngularSpeedRadPerSec,
-        fieldFrameSupplier);
+        fieldFrameSupplier,
+        this::wasGeofenceBlockedLastCommand,
+        this::getLastGeofenceBlockReason);
   }
 
   public Optional<Pose2d> getPathStartingPose(String pathName) {
@@ -433,15 +445,15 @@ public class Drive extends SubsystemBase {
         Pose2d pose = getPose();
         ChassisSpeeds fieldSpeeds =
             ChassisSpeeds.fromRobotRelativeSpeeds(workingSpeeds, pose.getRotation());
+        boolean deadManHeld = geofenceDeadManSupplier.getAsBoolean();
+        double tagAgeSec = getLastVisionSightAgeSec();
         ChassisSpeeds clampedField =
             VirtualGeofence.clampProfileSpeeds(
-                pose.getX(),
-                pose.getY(),
-                fieldSpeeds,
-                geofenceDeadManSupplier.getAsBoolean(),
-                getLastVisionSightAgeSec(),
-                frame);
+                pose.getX(), pose.getY(), fieldSpeeds, deadManHeld, tagAgeSec, frame);
+        updateGeofenceBlockState(fieldSpeeds, clampedField, deadManHeld, tagAgeSec, frame);
         workingSpeeds = ChassisSpeeds.fromFieldRelativeSpeeds(clampedField, pose.getRotation());
+      } else {
+        clearGeofenceBlockState();
       }
     }
 
@@ -535,14 +547,64 @@ public class Drive extends SubsystemBase {
       safeFieldSpeeds =
           VirtualGeofence.clampProfileSpeeds(
               pose.getX(), pose.getY(), desiredFieldSpeeds, deadManHeld, lastTagSightAgeSec, frame);
+      updateGeofenceBlockState(
+          desiredFieldSpeeds, safeFieldSpeeds, deadManHeld, lastTagSightAgeSec, frame);
+    } else {
+      clearGeofenceBlockState();
     }
     ChassisSpeeds robotRel =
         ChassisSpeeds.fromFieldRelativeSpeeds(safeFieldSpeeds, getPose().getRotation());
     runVelocityInternal(robotRel, false);
   }
 
+  private void updateGeofenceBlockState(
+      ChassisSpeeds desiredField,
+      ChassisSpeeds clampedField,
+      boolean deadManHeld,
+      double tagAgeSec,
+      FieldFrame frame) {
+    double desiredLinear =
+        Math.hypot(desiredField.vxMetersPerSecond, desiredField.vyMetersPerSecond);
+    double clampedLinear =
+        Math.hypot(clampedField.vxMetersPerSecond, clampedField.vyMetersPerSecond);
+    boolean stopped =
+        (desiredLinear > 1e-4 || Math.abs(desiredField.omegaRadiansPerSecond) > 1e-4)
+            && clampedLinear <= 1e-6
+            && Math.abs(clampedField.omegaRadiansPerSecond) <= 1e-6;
+    if (!stopped) {
+      clearGeofenceBlockState();
+      return;
+    }
+    geofenceBlockedLastCommand = true;
+    if (frame.effectiveFieldProfile() == FieldProfile.SHOP_5X3) {
+      if (!deadManHeld) {
+        lastGeofenceBlockReason = "VirtualGeofence blocked: Dead-Man trigger not held";
+      } else if (!Double.isFinite(tagAgeSec)
+          || tagAgeSec < 0.0
+          || tagAgeSec > VirtualGeofence.MAX_TAG_AGE_SEC) {
+        lastGeofenceBlockReason =
+            String.format(
+                java.util.Locale.ROOT,
+                "VirtualGeofence blocked: stale/missing AprilTag sight (age=%.3fs > %.3fs)",
+                tagAgeSec,
+                VirtualGeofence.MAX_TAG_AGE_SEC);
+      } else {
+        lastGeofenceBlockReason = "VirtualGeofence blocked: outside SHOP_5X3 bounds";
+      }
+    } else {
+      lastGeofenceBlockReason =
+          "VirtualGeofence blocked: outside " + frame.effectiveFieldProfile().name();
+    }
+  }
+
+  private void clearGeofenceBlockState() {
+    geofenceBlockedLastCommand = false;
+    lastGeofenceBlockReason = "";
+  }
+
   public void stop() {
     zeroLastCommandedSpeeds();
+    clearGeofenceBlockState();
     if (carpetSlipSim != null) {
       carpetSlipSim.reset();
     }
@@ -552,6 +614,7 @@ public class Drive extends SubsystemBase {
   /** Cuts drive and steer motor outputs cleanly via {@link Module#stop()} without steer snap. */
   public void stopOutputs() {
     zeroLastCommandedSpeeds();
+    clearGeofenceBlockState();
     if (carpetSlipSim != null) {
       carpetSlipSim.reset();
     }
@@ -637,9 +700,7 @@ public class Drive extends SubsystemBase {
     if (lastVisionTimestampSec < 0.0) {
       return 999.0;
     }
-    double nowSec =
-        Logger.hasReplaySource() ? (Logger.getTimestamp() / 1_000_000.0) : Timer.getFPGATimestamp();
-    return Math.max(0.0, nowSec - lastVisionTimestampSec);
+    return Math.max(0.0, Vision.currentTimestampSec() - lastVisionTimestampSec);
   }
 
   public double getLastVisionSightTimestampSec() {

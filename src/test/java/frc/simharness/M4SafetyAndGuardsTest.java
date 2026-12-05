@@ -60,6 +60,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -78,6 +79,11 @@ public class M4SafetyAndGuardsTest {
   @BeforeAll
   public static void initHal() {
     HAL.initialize(500, 0);
+  }
+
+  @AfterEach
+  public void cleanupSchedulerAfterEach() {
+    SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
   }
 
   @Test

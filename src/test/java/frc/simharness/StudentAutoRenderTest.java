@@ -12,7 +12,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
 import java.util.Locale;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +30,11 @@ public class StudentAutoRenderTest {
   @BeforeAll
   public static void initHal() {
     HAL.initialize(500, 0);
+  }
+
+  @AfterEach
+  public void cleanupSchedulerAfterEach() {
+    SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
   }
 
   @Test
@@ -53,9 +60,16 @@ public class StudentAutoRenderTest {
             ? container.resolveAutonomousCommand("")
             : container.resolveAutonomousCommand(selector);
     Path outDir = Paths.get("build/auto-sim");
-    var frames =
-        StudentAutoSimExporter.simulateAndExportJson(
-            container, selectedAuto, selectedAuto.getName(), outDir);
+    boolean prevDeterministic = Boolean.getBoolean("flux.deterministicPathFollower");
+    SafeAutoBuilder.setDeterministicPathFollowerForTest(true);
+    List<StudentAutoSimExporter.AutoFrame> frames;
+    try {
+      frames =
+          StudentAutoSimExporter.simulateAndExportJson(
+              container, selectedAuto, selectedAuto.getName(), outDir);
+    } finally {
+      SafeAutoBuilder.setDeterministicPathFollowerForTest(prevDeterministic ? Boolean.TRUE : null);
+    }
 
     String jsonText =
         Files.readString(outDir.resolve("student-auto-frames.json"), StandardCharsets.UTF_8);
@@ -94,9 +108,11 @@ public class StudentAutoRenderTest {
         last.xMeters(),
         last.yMeters());
     String warn = SafeAutoBuilder.getLastCancelReason();
-    if (!warn.isBlank()) {
-      System.out.println("[renderAuto] SafeAuto Warning: " + warn);
-    } else if (pathLengthM < 0.02
+    String status = SafeAutoBuilder.getLastStatus();
+    assertTrue(
+        warn.isBlank() && !status.startsWith("BLOCKED") && !status.startsWith("CANCELLED"),
+        "renderAuto aborted with SafeAuto failure (" + status + "): " + warn);
+    if (pathLengthM < 0.02
         && shotsTotal == 0
         && selectedAuto.getName().toUpperCase(Locale.US).startsWith("STUDENT")) {
       System.out.println(

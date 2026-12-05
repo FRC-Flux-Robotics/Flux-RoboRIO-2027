@@ -56,6 +56,7 @@ public class LiveTuningController implements AutoCloseable {
     registerLiveDrivetrainTunables();
     if (this.robotMode != Robot.Mode.REPLAY
         && this.fluxFig.getMode() == FluxFig.Mode.TUNING
+        && !this.fluxFig.isDirectiveIgnored()
         && !DriverStation.isFMSAttached()) {
       enableLiveTuningBackend();
       this.wasTrainingMode = true;
@@ -65,6 +66,7 @@ public class LiveTuningController implements AutoCloseable {
   public RobotContainer.OperatingMode getOperatingMode() {
     if (robotMode == Robot.Mode.REPLAY
         || DriverStation.isFMSAttached()
+        || fluxFig.isDirectiveIgnored()
         || fluxFig.getMode() != FluxFig.Mode.TUNING) {
       return RobotContainer.OperatingMode.COMPETITION;
     }

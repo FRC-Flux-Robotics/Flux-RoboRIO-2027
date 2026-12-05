@@ -4,7 +4,6 @@ import edu.wpi.first.apriltag.AprilTagFieldLayout;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.util.Units;
-import edu.wpi.first.wpilibj.Timer;
 import frc.lib.fluxfig.FluxFig.CameraSpec;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -12,7 +11,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import org.littletonrobotics.junction.Logger;
 import org.photonvision.EstimatedRobotPose;
 import org.photonvision.PhotonCamera;
 import org.photonvision.PhotonPoseEstimator;
@@ -56,8 +54,7 @@ public class VisionIOPhotonVision implements VisionIO {
     if (poseEstimator == null || yaw == null || !Double.isFinite(yaw.getRadians())) {
       return;
     }
-    double nowSec =
-        Logger.hasReplaySource() ? (Logger.getTimestamp() / 1_000_000.0) : Timer.getFPGATimestamp();
+    double nowSec = Vision.currentTimestampSec();
     if (Double.isFinite(nowSec)) {
       poseEstimator.addHeadingData(nowSec, yaw);
     }

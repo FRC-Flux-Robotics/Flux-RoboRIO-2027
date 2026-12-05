@@ -32,12 +32,21 @@ deploy {
                     directory = '/home/lvuser/deploy'
                     deleteOldFiles = false
                 }
+
+                clearActiveProfileDirective(getArtifactTypeClass('CommandArtifact')) {
+                    command = 'rm -f /home/lvuser/deploy/configs/active-profile.txt'
+                }
             }
         }
     }
 }
 
 def deployArtifact = deploy.targets.roborio.artifacts.frcJava
+deploy.targets.roborio.setDeployStage(
+    deploy.targets.roborio.artifacts.clearActiveProfileDirective,
+    edu.wpi.first.gradlerio.deploy.DeployStage.BeforeProgramStart)
+deploy.targets.roborio.artifacts.clearActiveProfileDirective.dependsOn(
+    deploy.targets.roborio.artifacts.frcStaticFileDeploy.deployTask)
 
 wpi.java.debugJni = false
 def includeDesktopSupport = true
@@ -76,6 +85,10 @@ dependencies {
 test {
     useJUnitPlatform()
     systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
+    def cliUserName = System.getProperty('user.name')
+    if (cliUserName != null && !cliUserName.isBlank()) {
+        systemProperty 'user.name', cliUserName
+    }
     filter {
         excludeTestsMatching "frc.simharness.StudentAutoRenderTest.*"
         excludeTestsMatching "frc.simharness.DesktopWpilogTelemetryTest.*"
@@ -325,29 +338,43 @@ tasks.register('generateFluxPkgManifest') {
         def authorLaptop = requestedAuthor ?: (isCloudBuild ? "cloudbuild" : "local")
 
         def activeUser = (System.getProperty("user.name") ?: "").trim()
+        def activeUserAllowlist = ["lvuser", "root", "runner", "cloudbuild", "local"]
+        def activeUserQuoted = java.util.regex.Pattern.quote(activeUser)
+        def winUsersPattern = java.util.regex.Pattern.compile("(?i)[a-z]:\\\\users\\\\")
         def forbiddenPatterns = [
             "/usr/" + "local/google",
             "." + "c.googlers" + ".com",
             "." + "corp.googlers" + ".com",
             "//" + "depot/google3",
-            "/google/" + "src/",
-            "c:\\users\\"
+            "/google/" + "src/"
         ]
         def checkAdr005Clean = { String fieldName, String val ->
-            def lower = (val ?: "").toLowerCase(java.util.Locale.ROOT)
+            def raw = val ?: ""
+            def lower = raw.toLowerCase(java.util.Locale.ROOT)
             for (String pat : forbiddenPatterns) {
                 if (lower.contains(pat)) {
                     throw new GradleException("generateFluxPkgManifest: ADR-005 violation in ${fieldName}")
                 }
             }
-            if ((val ?: "") =~ /(?i)\/home\/(?!lvuser(?:\/|$|\s))[a-z0-9._-]+/
-                    || (val ?: "") =~ /(?i)\/Users\/[a-z0-9._-]+/) {
+            if (winUsersPattern.matcher(raw).find()
+                    || raw =~ /(?i)\/home\/(?!lvuser(?:\/|$|\s))[a-z0-9._-]+/
+                    || raw =~ /(?i)\/Users\/[a-z0-9._-]+/) {
                 throw new GradleException("generateFluxPkgManifest: ADR-005 home-path violation in ${fieldName}")
             }
             if (!activeUser.isEmpty()
-                    && !["lvuser", "root", "runner", "cloudbuild", "local"].contains(activeUser.toLowerCase(java.util.Locale.ROOT))
-                    && lower.contains(activeUser.toLowerCase(java.util.Locale.ROOT))) {
-                throw new GradleException("generateFluxPkgManifest: ADR-005 active username violation in ${fieldName}")
+                    && !activeUserAllowlist.contains(activeUser.toLowerCase(java.util.Locale.ROOT))) {
+                def corpHomePrefix = "/usr/" + "local/google/home/"
+                def userHomeRegex = java.util.regex.Pattern.compile(
+                    "(?i)(?:/home/|/Users/|" + corpHomePrefix + "|[a-z]:\\\\users\\\\)" + activeUserQuoted + "(?=[/\\\\\\s:\"'\$]|\\z)"
+                )
+                def userEmailRegex = java.util.regex.Pattern.compile(
+                    "(?i)(?<![a-z0-9._-])" + activeUserQuoted + "@"
+                )
+                if (userHomeRegex.matcher(raw).find()
+                        || userEmailRegex.matcher(raw).find()
+                        || ("authorLaptop" == fieldName && raw.trim().equalsIgnoreCase(activeUser))) {
+                    throw new GradleException("generateFluxPkgManifest: ADR-005 active username violation in ${fieldName}")
+                }
             }
         }
         checkAdr005Clean("packageName", liveMeta.packageName)
@@ -476,6 +503,7 @@ tasks.register('renderAuto', Test) {
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
     systemProperty 'flux.auto', (project.findProperty('auto') ?: '')
+    systemProperty 'flux.deterministicPathFollower', 'true'
     filter {
         includeTestsMatching "frc.simharness.StudentAutoRenderTest.renderSelectedStudentAuto"
     }
@@ -500,6 +528,10 @@ tasks.register('verifyWpilog', Test) {
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
     systemProperty 'flux.wpilogDurationSec', (System.getProperty('flux.wpilogDurationSec') ?: project.findProperty('durationSec') ?: '30')
+    def requestedWpilogDir = System.getProperty('flux.wpilogDir') ?: project.findProperty('wpilogDir')
+    if (requestedWpilogDir != null && !requestedWpilogDir.toString().isBlank()) {
+        systemProperty 'flux.wpilogDir', requestedWpilogDir.toString().trim()
+    }
     def requestedIdentity = System.getProperty('flux.robotIdentity') ?: project.findProperty('robotIdentity')
     if (requestedIdentity != null && !requestedIdentity.toString().isBlank()) {
         systemProperty 'flux.robotIdentity', requestedIdentity.toString().trim()

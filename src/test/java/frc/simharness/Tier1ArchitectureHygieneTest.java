@@ -2,6 +2,7 @@ package frc.simharness;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import frc.lib.fluxfig.FluxFig;
@@ -15,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -25,6 +28,7 @@ import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Tier 1 Verification Gate: Zero SmartDashboard/Preferences, Zero Per-Loop ControlRequest
@@ -256,6 +260,11 @@ public class Tier1ArchitectureHygieneTest {
     if (!bindingsJava.contains(".b())") || !bindingsJava.contains("isPitTestAllowed")) {
       missingHooks++;
     }
+    String photonVisionJava =
+        Files.readString(
+            Paths.get("src/main/java/frc/lib/vision/VisionIOPhotonVision.java"),
+            StandardCharsets.UTF_8);
+    if (photonVisionJava.contains("hasReplaySource(")) missingHooks++;
     if (!containerJava.contains("setRobotOrientation(")) missingHooks++;
     if (!powerJava.contains("getBatteryVoltage()")) missingHooks++;
     if (containerLineCount >= 450) missingHooks++;
@@ -713,9 +722,8 @@ public class Tier1ArchitectureHygieneTest {
         && !"cloudbuild".equalsIgnoreCase(activeUser)
         && !"local".equalsIgnoreCase(activeUser)) {
       assertFalse(
-          json.toLowerCase(java.util.Locale.ROOT)
-              .contains(activeUser.toLowerCase(java.util.Locale.ROOT)),
-          source.getFileName() + " manifest.json leaks active workstation username");
+          author.trim().equalsIgnoreCase(activeUser),
+          source.getFileName() + " manifest.json authorLaptop leaks active workstation username");
     }
   }
 
@@ -877,6 +885,21 @@ public class Tier1ArchitectureHygieneTest {
       pos += sz;
     }
 
+    String rawUtf8 = new String(data, StandardCharsets.UTF_8);
+    assertAdr005CleanText(
+        file,
+        "raw-utf8",
+        rawUtf8,
+        usrLocalGoogle,
+        corpHost,
+        corpAltHost,
+        depotGoogle3,
+        googleSrc,
+        activeUser,
+        nonRobotHome,
+        macUsersHome,
+        false);
+
     String rawIso = new String(data, StandardCharsets.ISO_8859_1);
     assertAdr005CleanText(
         file,
@@ -906,6 +929,51 @@ public class Tier1ArchitectureHygieneTest {
         nonRobotHome,
         macUsersHome,
         false);
+
+    String rawUtf16Be = new String(data, StandardCharsets.UTF_16BE);
+    assertAdr005CleanText(
+        file,
+        "raw-utf16be",
+        rawUtf16Be,
+        usrLocalGoogle,
+        corpHost,
+        corpAltHost,
+        depotGoogle3,
+        googleSrc,
+        activeUser,
+        nonRobotHome,
+        macUsersHome,
+        false);
+
+    if (data.length >= 3) {
+      byte[] oddBytes = Arrays.copyOfRange(data, 1, data.length);
+      assertAdr005CleanText(
+          file,
+          "raw-utf16le-odd",
+          new String(oddBytes, StandardCharsets.UTF_16LE),
+          usrLocalGoogle,
+          corpHost,
+          corpAltHost,
+          depotGoogle3,
+          googleSrc,
+          activeUser,
+          nonRobotHome,
+          macUsersHome,
+          false);
+      assertAdr005CleanText(
+          file,
+          "raw-utf16be-odd",
+          new String(oddBytes, StandardCharsets.UTF_16BE),
+          usrLocalGoogle,
+          corpHost,
+          corpAltHost,
+          depotGoogle3,
+          googleSrc,
+          activeUser,
+          nonRobotHome,
+          macUsersHome,
+          false);
+    }
   }
 
   @Test
@@ -963,16 +1031,26 @@ public class Tier1ArchitectureHygieneTest {
     Pattern macUsersHome = Pattern.compile("/Users/[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
 
     List<Path> scanRoots =
-        List.of(
-            Paths.get("src"),
-            Paths.get("scripts"),
-            Paths.get("docs"),
-            Paths.get("README.md"),
-            Paths.get("AGENTS.md"),
-            Paths.get("STUDENTS.md"),
-            Paths.get("STUDENT-CHANGELOG.md"),
-            Paths.get("build.gradle"),
-            Paths.get("cloudbuild.yaml"));
+        new ArrayList<>(
+            List.of(
+                Paths.get("src"),
+                Paths.get("scripts"),
+                Paths.get("tests"),
+                Paths.get("docs"),
+                Paths.get("README.md"),
+                Paths.get("AGENTS.md"),
+                Paths.get("STUDENTS.md"),
+                Paths.get("STUDENT-CHANGELOG.md"),
+                Paths.get("build.gradle"),
+                Paths.get("cloudbuild.yaml")));
+    try (Stream<Path> rootList = Files.list(Paths.get("."))) {
+      rootList
+          .filter(p ->
+              Files.isRegularFile(p)
+                  && p.getFileName().toString().startsWith("elastic-")
+                  && p.getFileName().toString().endsWith(".json"))
+          .forEach(scanRoots::add);
+    }
     for (Path root : scanRoots) {
       if (!Files.exists(root)) {
         continue;
@@ -993,7 +1071,13 @@ public class Tier1ArchitectureHygieneTest {
                         || n.endsWith(".py")
                         || n.endsWith(".gradle")
                         || n.endsWith(".yaml")
-                        || n.endsWith(".svg");
+                        || n.endsWith(".svg")
+                        || n.endsWith(".html")
+                        || n.endsWith(".path")
+                        || n.endsWith(".auto")
+                        || n.endsWith(".sh")
+                        || n.endsWith(".txt")
+                        || n.endsWith(".properties");
                   })
                   .toList();
         }
@@ -1043,6 +1127,117 @@ public class Tier1ArchitectureHygieneTest {
         true);
   }
 
+  private static final Pattern WIN_USERS_PATH_PATTERN =
+      Pattern.compile("[a-z]:\\\\users\\\\", Pattern.CASE_INSENSITIVE);
+
+  @Test
+  public void testWpilogAuditDetectsOddOffsetUtf16LeUtf16BeAndNonCDriveWindowsUsers(
+      @TempDir Path tempDir) throws IOException {
+    byte[] validHeader = createMinimalWpilogHeaderBytes();
+    byte[] oddLeBytes =
+        concatBytes(
+            validHeader,
+            new byte[] {0x20},
+            ("/" + "home/" + "alice/odd_le").getBytes(StandardCharsets.UTF_16LE));
+    Path oddLeFile = tempDir.resolve("odd_le.wpilog");
+    Files.write(oddLeFile, oddLeBytes);
+    assertThrows(AssertionError.class, () -> auditWpilogAdr005Clean(oddLeFile));
+
+    byte[] utf16BeBytes =
+        concatBytes(validHeader, ("/" + "Users/" + "alice/be").getBytes(StandardCharsets.UTF_16BE));
+    Path beFile = tempDir.resolve("utf16be.wpilog");
+    Files.write(beFile, utf16BeBytes);
+    assertThrows(AssertionError.class, () -> auditWpilogAdr005Clean(beFile));
+
+    byte[] oddBeBytes =
+        concatBytes(
+            validHeader,
+            new byte[] {0x20},
+            ("/" + "home/" + "alice/odd_be").getBytes(StandardCharsets.UTF_16BE));
+    Path oddBeFile = tempDir.resolve("odd_be.wpilog");
+    Files.write(oddBeFile, oddBeBytes);
+    assertThrows(AssertionError.class, () -> auditWpilogAdr005Clean(oddBeFile));
+
+    byte[] dDriveBytes =
+        concatBytes(
+            validHeader, ("D:" + "\\users\\" + "alice\\repo").getBytes(StandardCharsets.UTF_8));
+    Path dDriveFile = tempDir.resolve("d_users.wpilog");
+    Files.write(dDriveFile, dDriveBytes);
+    assertThrows(AssertionError.class, () -> auditWpilogAdr005Clean(dDriveFile));
+  }
+
+  @Test
+  public void testActiveUserScopeAllowsBenignSubstringsAndBlocksUserHomePaths() {
+    Pattern nonRobotHome =
+        Pattern.compile(
+            "/home/(?!(?:lvuser|systemcore)(?:/|$|\\s))[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+    Pattern macUsersHome = Pattern.compile("/Users/[a-z0-9._-]+", Pattern.CASE_INSENSITIVE);
+    assertAdr005CleanText(
+        Paths.get("ManifestProbe.json"),
+        "benign-substring",
+        "Flux-RoboRIO-2027 roborio probe frc.robot /home/lvuser/deploy",
+        "/usr/" + "local/google",
+        "." + "c.googlers" + ".com",
+        "." + "corp.googlers" + ".com",
+        "//" + "depot/google3",
+        "/google/" + "src/",
+        "rob",
+        nonRobotHome,
+        macUsersHome);
+    assertThrows(
+        AssertionError.class,
+        () ->
+            assertAdr005CleanText(
+                Paths.get("LeakProbe.txt"),
+                "active-user-home",
+                "Workstation path /" + "Users/" + "rob/workspace",
+                "/usr/" + "local/google",
+                "." + "c.googlers" + ".com",
+                "." + "corp.googlers" + ".com",
+                "//" + "depot/google3",
+                "/google/" + "src/",
+                "rob",
+                nonRobotHome,
+                macUsersHome));
+    assertThrows(
+        AssertionError.class,
+        () ->
+            assertAdr005CleanText(
+                Paths.get("LeakEmail.txt"),
+                "active-user-email",
+                "Owner rob" + "@example.org",
+                "/usr/" + "local/google",
+                "." + "c.googlers" + ".com",
+                "." + "corp.googlers" + ".com",
+                "//" + "depot/google3",
+                "/google/" + "src/",
+                "rob",
+                nonRobotHome,
+                macUsersHome));
+  }
+
+  private static byte[] createMinimalWpilogHeaderBytes() {
+    byte[] header = new byte[12];
+    byte[] magic = "WPILOG".getBytes(StandardCharsets.US_ASCII);
+    System.arraycopy(magic, 0, header, 0, magic.length);
+    ByteBuffer.wrap(header, 6, 6).order(ByteOrder.LITTLE_ENDIAN).putShort((short) 0x0100).putInt(0);
+    return header;
+  }
+
+  private static byte[] concatBytes(byte[]... parts) {
+    int total = 0;
+    for (byte[] p : parts) {
+      total += p.length;
+    }
+    byte[] out = new byte[total];
+    int pos = 0;
+    for (byte[] p : parts) {
+      System.arraycopy(p, 0, out, pos, p.length);
+      pos += p.length;
+    }
+    return out;
+  }
+
   private static void assertAdr005CleanText(
       Path file,
       String location,
@@ -1057,7 +1252,6 @@ public class Tier1ArchitectureHygieneTest {
       Pattern macUsersHome,
       boolean checkTildeHome) {
     String lower = text.toLowerCase(Locale.ROOT);
-    String winUsers = "c:" + "\\users\\";
     String fileUri = "file:" + "///";
     String tildeHome = "~" + "/";
     String violation = null;
@@ -1067,7 +1261,7 @@ public class Tier1ArchitectureHygieneTest {
       violation = "corp-hostname";
     } else if (lower.contains(depotGoogle3) || lower.contains(googleSrc)) {
       violation = "internal-repo-path";
-    } else if (lower.contains(winUsers)) {
+    } else if (WIN_USERS_PATH_PATTERN.matcher(text).find()) {
       violation = "windows-user-path";
     } else if (lower.contains(fileUri)) {
       violation = "file-uri-path";
@@ -1082,9 +1276,21 @@ public class Tier1ArchitectureHygieneTest {
         && !"root".equalsIgnoreCase(activeUser)
         && !"runner".equalsIgnoreCase(activeUser)
         && !"cloudbuild".equalsIgnoreCase(activeUser)
-        && !"local".equalsIgnoreCase(activeUser)
-        && lower.contains(activeUser.toLowerCase(Locale.ROOT))) {
-      violation = "active-user-token";
+        && !"local".equalsIgnoreCase(activeUser)) {
+      Pattern scopedActiveUserHome =
+          Pattern.compile(
+              "(?:/home/|/Users/|"
+                  + usrLocalGoogle
+                  + "/home/|[a-z]:\\\\users\\\\)"
+                  + Pattern.quote(activeUser)
+                  + "(?=[/\\\\\\s:\"'$]|$)",
+              Pattern.CASE_INSENSITIVE);
+      Pattern scopedActiveUserEmail =
+          Pattern.compile(
+              "(?<![a-z0-9._-])" + Pattern.quote(activeUser) + "@", Pattern.CASE_INSENSITIVE);
+      if (scopedActiveUserHome.matcher(text).find() || scopedActiveUserEmail.matcher(text).find()) {
+        violation = "active-user-token";
+      }
     }
     assertTrue(
         violation == null,

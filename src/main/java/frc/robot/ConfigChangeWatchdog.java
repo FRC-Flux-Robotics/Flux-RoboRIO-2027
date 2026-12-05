@@ -22,6 +22,9 @@ public class ConfigChangeWatchdog {
 
   public static final int CONFIG_DISK_POLL_INTERVAL_LOOPS = 25;
 
+  private static final java.util.concurrent.atomic.AtomicInteger bootFallbackErrorCount =
+      new java.util.concurrent.atomic.AtomicInteger();
+
   private final Path configDir;
   private final String bootConfigSha256;
   private final String bootEffectiveVersion;
@@ -60,7 +63,8 @@ public class ConfigChangeWatchdog {
         try {
           return FluxFig.load(configDir);
         } catch (RuntimeException ex) {
-          DriverStation.reportWarning(
+          bootFallbackErrorCount.incrementAndGet();
+          DriverStation.reportError(
               "ConfigChangeWatchdog: failed to apply active-profile.txt directive '"
                   + rawProfile
                   + "' ("
@@ -69,20 +73,40 @@ public class ConfigChangeWatchdog {
                   + safeId.name()
                   + "'.",
               false);
+          return FluxFig.loadBaseProfileIgnoringDirective(configDir, safeId.name());
         }
       } else {
-        DriverStation.reportWarning(
+        bootFallbackErrorCount.incrementAndGet();
+        DriverStation.reportError(
             "ConfigChangeWatchdog: rejecting active-profile.txt directive '"
                 + rawProfile
                 + "' because base profile '"
                 + baseProfile
                 + "' does not match detected RobotIdentity '"
                 + safeId.name()
-                + "'.",
+                + "'; falling back to base identity.",
             false);
+        return FluxFig.loadBaseProfileIgnoringDirective(configDir, safeId.name());
       }
     }
-    return FluxFig.load(configDir, safeId.name());
+    try {
+      return FluxFig.load(configDir, safeId.name());
+    } catch (RuntimeException ex) {
+      bootFallbackErrorCount.incrementAndGet();
+      DriverStation.reportError(
+          "ConfigChangeWatchdog: failed to load config with active-profile.txt ("
+              + ex.getMessage()
+              + "); falling back to base identity '"
+              + safeId.name()
+              + "'.",
+          false);
+      return FluxFig.loadBaseProfileIgnoringDirective(configDir, safeId.name());
+    }
+  }
+
+  /** Returns the cumulative count of boot-time directive fallback errors reported since launch. */
+  public static int getBootFallbackErrorCount() {
+    return bootFallbackErrorCount.get();
   }
 
   public static String extractBaseProfile(String profile) {
@@ -180,6 +204,9 @@ public class ConfigChangeWatchdog {
   }
 
   public static String resolveBootConfigChannel(ActiveProfileDirective directive, FluxFig config) {
+    if (config != null && config.isDirectiveIgnored()) {
+      return "STABLE";
+    }
     if (directive != null && directive.channel() != null && !directive.channel().isBlank()) {
       return directive.channel().trim();
     }
@@ -187,6 +214,9 @@ public class ConfigChangeWatchdog {
   }
 
   public static String resolveBootConfigPreset(ActiveProfileDirective directive, FluxFig config) {
+    if (config != null && config.isDirectiveIgnored()) {
+      return "STABLE";
+    }
     if (directive != null && directive.preset() != null && !directive.preset().isBlank()) {
       return directive.preset().trim();
     }

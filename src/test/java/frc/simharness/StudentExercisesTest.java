@@ -10,6 +10,7 @@ import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import frc.lib.drive.Drive;
 import frc.lib.fluxfig.FluxFig.MechanismSpec;
+import frc.lib.util.SafeAutoBuilder;
 import frc.robot.RobotContainer;
 import frc.robot.RobotIdentity;
 import frc.robot.Superstructure;
@@ -17,6 +18,7 @@ import frc.robot.exercises.StudentExercises;
 import frc.robot.exercises.StudentExercises.ShotGateDecision;
 import java.nio.file.Paths;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -38,6 +40,11 @@ public class StudentExercisesTest {
   public static void initHal() {
     HAL.initialize(500, 0);
     passedCount = 0;
+  }
+
+  @AfterEach
+  public void cleanupSchedulerAfterEach() {
+    SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
   }
 
   @Test
@@ -115,32 +122,37 @@ public class StudentExercisesTest {
     container.resetMechanismEncoders();
     Drive drive = container.getDrive();
     Superstructure ss = container.getSuperstructure();
-    var multiVolleyAuto =
-        StudentExercises.exercise4_createMultiVolleyHubAuto(
-            drive, ss, container.getShotCalculator());
-
-    multiVolleyAuto.initialize();
+    SafeAutoBuilder.setDeterministicPathFollowerForTest(true);
+    int shootingLoops = 0;
     double minX = 99.0;
     double maxY = 0.0;
-    int shootingLoops = 0;
-    for (int loop = 0; loop < 750 && !multiVolleyAuto.isFinished(); loop++) {
-      multiVolleyAuto.execute();
-      drive.periodic();
-      container.getIntake().periodic();
-      container.getTilter().periodic();
-      container.getIndexer().periodic();
-      container.getFeeder().periodic();
-      container.getShooter().periodic();
-      container.getHood().periodic();
-      ss.periodic();
-      Pose2d p = drive.getPose();
-      minX = Math.min(minX, p.getX());
-      maxY = Math.max(maxY, p.getY());
-      if (ss.getState() == Superstructure.State.SHOOTING) {
-        shootingLoops++;
+    try {
+      var multiVolleyAuto =
+          StudentExercises.exercise4_createMultiVolleyHubAuto(
+              drive, ss, container.getShotCalculator());
+      multiVolleyAuto.initialize();
+      for (int loop = 0; loop < 750 && !multiVolleyAuto.isFinished(); loop++) {
+        multiVolleyAuto.execute();
+        drive.periodic();
+        container.getIntake().periodic();
+        container.getTilter().periodic();
+        container.getIndexer().periodic();
+        container.getFeeder().periodic();
+        container.getShooter().periodic();
+        container.getHood().periodic();
+        ss.periodic();
+        Pose2d p = drive.getPose();
+        minX = Math.min(minX, p.getX());
+        maxY = Math.max(maxY, p.getY());
+        if (ss.getState() == Superstructure.State.SHOOTING) {
+          shootingLoops++;
+        }
       }
+      multiVolleyAuto.end(false);
+    } finally {
+      SafeAutoBuilder.setDeterministicPathFollowerForTest(null);
+      container.close();
     }
-    multiVolleyAuto.end(false);
     assertTrue(
         minX < 1.35 && maxY > 5.8,
         "Exercise 4 2026 auto must follow PathPlanner 'Hub to Depot' path into Blue Depot");

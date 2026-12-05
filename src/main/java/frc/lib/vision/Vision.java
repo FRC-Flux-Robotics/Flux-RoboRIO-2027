@@ -50,7 +50,7 @@ public class Vision extends SubsystemBase {
   /** Spectrum 3847 + 6328-2026 vision motion and timing rejection gates. */
   public static final double MAX_YAW_RATE_RAD_PER_SEC = 1.6;
 
-  public static final double YAW_RATE_LOOKBACK_SEC = 0.30;
+  public static final double YAW_RATE_LOOKBACK_SEC = 0.31;
   public static final double MAX_VISION_TILT_RAD = Math.toRadians(5.0);
   public static final double MAX_ODOMETRY_TILT_RAD = Math.toRadians(25.0);
   public static final double MAX_OBS_AGE_SEC = 1.0;
@@ -166,10 +166,10 @@ public class Vision extends SubsystemBase {
     return visionEnabledInput.get();
   }
 
-  private static double currentTimestampSec() {
-    return Logger.hasReplaySource()
-        ? (Logger.getTimestamp() / 1_000_000.0)
-        : Timer.getFPGATimestamp();
+  /** Returns AdvantageKit Logger timestamp in seconds when active, else WPILib FPGA time. */
+  public static double currentTimestampSec() {
+    long loggerTimestampUs = Logger.getTimestamp();
+    return (loggerTimestampUs > 0L) ? (loggerTimestampUs / 1_000_000.0) : Timer.getFPGATimestamp();
   }
 
   @Override
@@ -499,10 +499,7 @@ public class Vision extends SubsystemBase {
     }
   }
 
-  /**
-   * Records a motion sample at an explicit timestamp for deterministic 0.30 s yaw-rate lookback
-   * tests.
-   */
+  /** Records a motion sample at an explicit timestamp for deterministic yaw-rate lookback tests. */
   public void recordMotionSample(double yawRateRadPerSec, double maxTiltRad, double timestampSec) {
     if (Double.isFinite(maxTiltRad)) {
       latestTiltRad = Math.abs(maxTiltRad);

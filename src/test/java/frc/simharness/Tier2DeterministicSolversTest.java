@@ -114,6 +114,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -136,6 +137,11 @@ public class Tier2DeterministicSolversTest {
   @BeforeAll
   public static void initHal() {
     HAL.initialize(500, 0);
+  }
+
+  @AfterEach
+  public void cleanupSchedulerAfterEach() {
+    SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
   }
 
   @Test
@@ -999,71 +1005,78 @@ public class Tier2DeterministicSolversTest {
     assertTrue(minDefaultVBat >= 7.50, "Student default auto must not brown out battery (< 7.50V)");
 
     // Verify deterministic PathPlanner 'Hub to Depot' + Hub Shooting physics on the reference auto
-    var hubToDepotAuto =
-        StudentAutoRoutines.createHubToDepotAuto(
-            fuelContainer.getDrive(),
-            fuelContainer.getSuperstructure(),
-            fuelContainer.getShotCalculator());
-    Path depotDir = Paths.get("build/auto-sim-hub-to-depot");
-    var depotFrames =
-        StudentAutoSimExporter.simulateAndExportJson(
-            fuelContainer, hubToDepotAuto, hubToDepotAuto.getName(), depotDir);
-    String depotJson = Files.readString(depotDir.resolve("student-auto-frames.json"));
-    assertTrue(
-        depotJson.contains("\"scored\":true"),
-        "Reference 'Hub to Depot' auto must fire and score FUEL shots into the Blue Hub");
-    double maxX = depotFrames.stream().mapToDouble(f -> f.xMeters()).max().orElse(0.0);
-    double minX = depotFrames.stream().mapToDouble(f -> f.xMeters()).min().orElse(99.0);
-    double maxY = depotFrames.stream().mapToDouble(f -> f.yMeters()).max().orElse(0.0);
-    assertTrue(maxX > 2.8, "Hub to Depot auto must start/return past X = 2.8m at Blue Hub");
-    assertTrue(
-        minX < 1.30 && maxY > 5.8,
-        "Hub to Depot auto must follow PathPlanner 'Hub to Depot.path' into Blue Depot (X < 1.30m,"
-            + " Y > 5.8m)");
+    SafeAutoBuilder.setDeterministicPathFollowerForTest(true);
+    try {
+      var hubToDepotAuto =
+          StudentAutoRoutines.createHubToDepotAuto(
+              fuelContainer.getDrive(),
+              fuelContainer.getSuperstructure(),
+              fuelContainer.getShotCalculator());
+      Path depotDir = Paths.get("build/auto-sim-hub-to-depot");
+      var depotFrames =
+          StudentAutoSimExporter.simulateAndExportJson(
+              fuelContainer, hubToDepotAuto, hubToDepotAuto.getName(), depotDir);
+      String depotJson = Files.readString(depotDir.resolve("student-auto-frames.json"));
+      assertTrue(
+          depotJson.contains("\"scored\":true"),
+          "Reference 'Hub to Depot' auto must fire and score FUEL shots into the Blue Hub");
+      double maxX = depotFrames.stream().mapToDouble(f -> f.xMeters()).max().orElse(0.0);
+      double minX = depotFrames.stream().mapToDouble(f -> f.xMeters()).min().orElse(99.0);
+      double maxY = depotFrames.stream().mapToDouble(f -> f.yMeters()).max().orElse(0.0);
+      assertTrue(maxX > 2.8, "Hub to Depot auto must start/return past X = 2.8m at Blue Hub");
+      assertTrue(
+          minX < 1.30 && maxY > 5.8,
+          "Hub to Depot auto must follow PathPlanner 'Hub to Depot.path' into Blue Depot (X <"
+              + " 1.30m, Y > 5.8m)");
 
-    var exampleAuto = fuelContainer.createExampleAutonomousCommand();
-    assertEquals(StudentAutoRoutines.EXAMPLE_AUTO_NAME, exampleAuto.getName());
-    Path exDir = Paths.get("build/auto-sim-example");
-    var exFrames =
-        StudentAutoSimExporter.simulateAndExportJson(
-            fuelContainer, exampleAuto, exampleAuto.getName(), exDir);
-    assertTrue(exFrames.size() >= 375);
-    assertTrue(Files.exists(exDir.resolve("student-auto-frames.json")));
+      var exampleAuto = fuelContainer.createExampleAutonomousCommand();
+      assertEquals(StudentAutoRoutines.EXAMPLE_AUTO_NAME, exampleAuto.getName());
+      Path exDir = Paths.get("build/auto-sim-example");
+      var exFrames =
+          StudentAutoSimExporter.simulateAndExportJson(
+              fuelContainer, exampleAuto, exampleAuto.getName(), exDir);
+      assertTrue(exFrames.size() >= 375);
+      assertTrue(Files.exists(exDir.resolve("student-auto-frames.json")));
 
-    // Track A: Fixed code moves (driveRelative + waitLoopSeconds + driveTimedVelocity + Hub shoot)
-    var fixedMovesAuto =
-        StudentAutoRoutines.createFixedMovesExampleAuto(
-            fuelContainer.getDrive(),
-            fuelContainer.getSuperstructure(),
-            fuelContainer.getShotCalculator());
-    Path fixedDir = Paths.get("build/auto-sim-fixed-moves");
-    var fixedFrames =
-        StudentAutoSimExporter.simulateAndExportJson(
-            fuelContainer, fixedMovesAuto, fixedMovesAuto.getName(), fixedDir);
-    String fixedJson = Files.readString(fixedDir.resolve("student-auto-frames.json"));
-    double minFixedY = fixedFrames.stream().mapToDouble(f -> f.yMeters()).min().orElse(99.0);
-    assertTrue(minFixedY < 3.0, "Fixed-moves example must reach South Wing FUEL balls (Y < 3.0m)");
-    assertTrue(
-        fixedJson.contains("\"scored\":true"),
-        "Fixed-moves example must fire and score FUEL shots into the Blue Hub");
+      // Track A: Fixed code moves (driveRelative + waitLoopSeconds + driveTimedVelocity + Hub
+      // shoot)
+      var fixedMovesAuto =
+          StudentAutoRoutines.createFixedMovesExampleAuto(
+              fuelContainer.getDrive(),
+              fuelContainer.getSuperstructure(),
+              fuelContainer.getShotCalculator());
+      Path fixedDir = Paths.get("build/auto-sim-fixed-moves");
+      var fixedFrames =
+          StudentAutoSimExporter.simulateAndExportJson(
+              fuelContainer, fixedMovesAuto, fixedMovesAuto.getName(), fixedDir);
+      String fixedJson = Files.readString(fixedDir.resolve("student-auto-frames.json"));
+      double minFixedY = fixedFrames.stream().mapToDouble(f -> f.yMeters()).min().orElse(99.0);
+      assertTrue(
+          minFixedY < 3.0, "Fixed-moves example must reach South Wing FUEL balls (Y < 3.0m)");
+      assertTrue(
+          fixedJson.contains("\"scored\":true"),
+          "Fixed-moves example must fire and score FUEL shots into the Blue Hub");
 
-    // Track B: Chained 2-path PathPlanner routine ("Hub to Depot" -> shoot -> "Collect")
-    var fullCycleAuto =
-        StudentAutoRoutines.createFullCyclePathPlannerAuto(
-            fuelContainer.getDrive(),
-            fuelContainer.getSuperstructure(),
-            fuelContainer.getShotCalculator());
-    Path fullCycleDir = Paths.get("build/auto-sim-full-cycle");
-    var fullCycleFrames =
-        StudentAutoSimExporter.simulateAndExportJson(
-            fuelContainer, fullCycleAuto, fullCycleAuto.getName(), fullCycleDir);
-    double maxCycleX = fullCycleFrames.stream().mapToDouble(f -> f.xMeters()).max().orElse(0.0);
-    assertTrue(
-        SafeAutoBuilder.getLastCancelReason().isBlank(),
-        "2-path 'Hub to Depot' + 'Collect' chain must pass SafeAutoBuilder preflight checks");
-    assertTrue(
-        maxCycleX > 6.5,
-        "2-path PathPlanner auto must chain 'Collect.path' out toward centerline (X > 6.5m)");
+      // Track B: Chained 2-path PathPlanner routine ("Hub to Depot" -> shoot -> "Collect")
+      var fullCycleAuto =
+          StudentAutoRoutines.createFullCyclePathPlannerAuto(
+              fuelContainer.getDrive(),
+              fuelContainer.getSuperstructure(),
+              fuelContainer.getShotCalculator());
+      Path fullCycleDir = Paths.get("build/auto-sim-full-cycle");
+      var fullCycleFrames =
+          StudentAutoSimExporter.simulateAndExportJson(
+              fuelContainer, fullCycleAuto, fullCycleAuto.getName(), fullCycleDir);
+      double maxCycleX = fullCycleFrames.stream().mapToDouble(f -> f.xMeters()).max().orElse(0.0);
+      assertTrue(
+          SafeAutoBuilder.getLastCancelReason().isBlank(),
+          "2-path 'Hub to Depot' + 'Collect' chain must pass SafeAutoBuilder preflight checks");
+      assertTrue(
+          maxCycleX > 6.5,
+          "2-path PathPlanner auto must chain 'Collect.path' out toward centerline (X > 6.5m)");
+    } finally {
+      SafeAutoBuilder.setDeterministicPathFollowerForTest(null);
+    }
   }
 
   @Test
@@ -3745,10 +3758,11 @@ public class Tier2DeterministicSolversTest {
       }
       String originalParamsCsv = Files.readString(cfgDir.resolve("parameters.csv"));
       String originalMechsCsv = Files.readString(cfgDir.resolve("mechanisms.csv"));
+      String cfgSha = new FluxFig(cfgDir).getConfigSha256();
       Files.writeString(
           cfgDir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
           FluxFig.formatActiveProfileDirective(
-              "CHASSIS_3", FluxFig.Mode.TUNING, "42f83510", "EXPERIMENTAL", "live-tuning"));
+              "CHASSIS_3", FluxFig.Mode.TUNING, cfgSha, "EXPERIMENTAL", "live-tuning"));
 
       Path tmpSnapshot = tmpDir.resolve("fluxfig-tuned-snapshot.txt");
       DriverStationSim.setFmsAttached(false);
@@ -4877,10 +4891,11 @@ public class Tier2DeterministicSolversTest {
           Files.copy(src, cfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
         }
       }
+      String cfgSha = new FluxFig(cfgDir).getConfigSha256();
       Files.writeString(
           cfgDir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
           FluxFig.formatActiveProfileDirective(
-              "CHASSIS_3", FluxFig.Mode.TUNING, "42f83510", "EXPERIMENTAL", "live-tuning"));
+              "CHASSIS_3", FluxFig.Mode.TUNING, cfgSha, "EXPERIMENTAL", "live-tuning"));
 
       Path tmpSnapshot = tmpDir.resolve("fluxfig-tuned-snapshot.txt");
       DriverStationSim.setFmsAttached(false);
@@ -5291,26 +5306,16 @@ public class Tier2DeterministicSolversTest {
       Path replayOut = tempRoot.resolve("out.wpilog");
       Path stateFile = tempRoot.resolve("replay-state");
 
-      List<String> cmd = new ArrayList<>();
-      cmd.add(
-          Paths.get(System.getProperty("java.home"), "bin", "java").toAbsolutePath().toString());
-      String libPath = System.getProperty("java.library.path");
-      if (libPath != null && !libPath.isBlank()) {
-        cmd.add("-Djava.library.path=" + libPath);
-      }
-      cmd.add("-Dflux.robotIdentity=FUEL");
-      cmd.add("-Dflux.logDir=" + populatedLogDir.toAbsolutePath());
-      cmd.add("-Dflux.replayLog=" + replayInput.toAbsolutePath());
-      cmd.add("-Dflux.replayOutLog=" + replayOut.toAbsolutePath());
-      cmd.add("-cp");
-      cmd.add(System.getProperty("java.class.path"));
-      cmd.add(ReplayNoPruneProbe.class.getName());
-      cmd.add(stateFile.toAbsolutePath().toString());
-
-      Process process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-      String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-      int exitCode = process.waitFor();
-      assertEquals(0, exitCode, "ReplayNoPruneProbe failed:\n" + output);
+      String output =
+          runChildJvmProbe(
+              ReplayNoPruneProbe.class,
+              java.util.Map.of(
+                  "flux.robotIdentity", "FUEL",
+                  "flux.logDir", populatedLogDir.toAbsolutePath().toString(),
+                  "flux.replayLog", replayInput.toAbsolutePath().toString(),
+                  "flux.replayOutLog", replayOut.toAbsolutePath().toString()),
+              stateFile.toAbsolutePath().toString());
+      assertNotNull(output);
 
       assertTrue(
           Files.isRegularFile(existingBigLog) && Files.size(existingBigLog) == expectedSize,
@@ -5571,17 +5576,22 @@ public class Tier2DeterministicSolversTest {
         stopCalls[i] = 0;
         turnCmdsAfterStop[i] = 0;
       }
-      Command pathCmd = spyDrive.followPathCommand("Hub to Depot");
-      CommandScheduler.getInstance().schedule(pathCmd);
-      for (int s = 0; s < 6; s++) {
+      SafeAutoBuilder.setDeterministicPathFollowerForTest(true);
+      try {
+        Command pathCmd = spyDrive.followPathCommand("Hub to Depot");
+        CommandScheduler.getInstance().schedule(pathCmd);
+        for (int s = 0; s < 6; s++) {
+          CommandScheduler.getInstance().run();
+          spyDrive.periodic();
+        }
+        for (int i = 0; i < 4; i++) {
+          armedStopCheck[i] = true;
+        }
+        pathCmd.cancel();
         CommandScheduler.getInstance().run();
-        spyDrive.periodic();
+      } finally {
+        SafeAutoBuilder.setDeterministicPathFollowerForTest(null);
       }
-      for (int i = 0; i < 4; i++) {
-        armedStopCheck[i] = true;
-      }
-      pathCmd.cancel();
-      CommandScheduler.getInstance().run();
       for (int i = 0; i < 4; i++) {
         assertTrue(
             stopCalls[i] >= 1, "followPathCommand cancel must call ModuleIO.stop() on corner " + i);
@@ -6664,10 +6674,11 @@ public class Tier2DeterministicSolversTest {
     }
 
     // Valid overlay matching detected identity must survive boot load (RC-2)
+    String cfgSha = new FluxFig(tempDir).getConfigSha256();
     Files.writeString(
         tempDir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
         FluxFig.formatActiveProfileDirective(
-            "FUEL:snappy", FluxFig.Mode.PRODUCTION, "42f83510", "PRODUCTION", "snappy"));
+            "FUEL:snappy", FluxFig.Mode.PRODUCTION, cfgSha, "PRODUCTION", "snappy"));
     FluxFig loadedOverlay = ConfigChangeWatchdog.loadBootConfig(tempDir, RobotIdentity.FUEL);
     assertEquals("FUEL:snappy", loadedOverlay.getActiveProfile());
     assertEquals(4.8, loadedOverlay.getDouble("maxLinearSpeedMps"), 1e-6);
@@ -6684,7 +6695,7 @@ public class Tier2DeterministicSolversTest {
     Files.writeString(
         tempDir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
         FluxFig.formatActiveProfileDirective(
-            "CORAL", FluxFig.Mode.PRODUCTION, "42f83510", "PRODUCTION", "default"));
+            "CORAL", FluxFig.Mode.PRODUCTION, cfgSha, "PRODUCTION", "default"));
     FluxFig rejectedMismatch = ConfigChangeWatchdog.loadBootConfig(tempDir, RobotIdentity.FUEL);
     assertEquals("FUEL", rejectedMismatch.getActiveProfile());
     assertEquals(4.5, rejectedMismatch.getDouble("maxLinearSpeedMps"), 1e-6);
@@ -6883,10 +6894,11 @@ public class Tier2DeterministicSolversTest {
         Files.copy(src, cfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
       }
     }
+    String cfgSha = new FluxFig(cfgDir).getConfigSha256();
     Files.writeString(
         cfgDir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
         FluxFig.formatActiveProfileDirective(
-            "CHASSIS_3", FluxFig.Mode.TUNING, "42f83510", "EXPERIMENTAL", "live-tuning"));
+            "CHASSIS_3", FluxFig.Mode.TUNING, cfgSha, "EXPERIMENTAL", "live-tuning"));
 
     Path tmpSnapshot = tempDir.resolve("tuned-snapshot.txt");
     NetworkTableInstance ntInst = NetworkTableInstance.create();
@@ -7446,10 +7458,11 @@ public class Tier2DeterministicSolversTest {
         Files.copy(src, cfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
       }
     }
+    String cfgSha = new FluxFig(cfgDir).getConfigSha256();
     Files.writeString(
         cfgDir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
         FluxFig.formatActiveProfileDirective(
-            "CHASSIS_3", FluxFig.Mode.TUNING, "42f83510", "EXPERIMENTAL", "live-tuning"));
+            "CHASSIS_3", FluxFig.Mode.TUNING, cfgSha, "EXPERIMENTAL", "live-tuning"));
 
     Path tmpSnapshot = tempDir.resolve("replay-must-not-write.txt");
     NetworkTableInstance ntInst = NetworkTableInstance.create();
@@ -7565,6 +7578,513 @@ public class Tier2DeterministicSolversTest {
     assertEquals(0.42, replayed.swerveBusUtilization, 1e-4);
     assertEquals(2, replayed.rioBusOffCount);
     assertEquals(5, replayed.rioTxFullCount);
+  }
+
+  @Test
+  public void testBootSurvivesStaleActiveProfileHash(@TempDir Path tempDir) throws Exception {
+    Path deployDir = tempDir.resolve("deploy");
+    Path cfgDir = deployDir.resolve("configs");
+    Files.createDirectories(cfgDir);
+    try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+      for (Path src : stream.filter(Files::isRegularFile).toList()) {
+        Files.copy(src, cfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+      }
+    }
+    Files.writeString(
+        cfgDir.resolve(FluxFig.ACTIVE_PROFILE_FILE),
+        FluxFig.formatActiveProfileDirective(
+            "FUEL:live-tuning", FluxFig.Mode.TUNING, "deadbeef", "EXPERIMENTAL", "live-tuning"));
+
+    String prevIdentity = System.getProperty("flux.robotIdentity");
+    System.setProperty("flux.robotIdentity", "FUEL");
+    DriverStationSim.setFmsAttached(false);
+    DriverStationSim.notifyNewData();
+
+    int errorsBeforeWatchdog = ConfigChangeWatchdog.getBootFallbackErrorCount();
+    FluxFig bootConfig = ConfigChangeWatchdog.loadBootConfig(cfgDir, RobotIdentity.FUEL);
+    assertEquals(
+        1,
+        ConfigChangeWatchdog.getBootFallbackErrorCount() - errorsBeforeWatchdog,
+        "Stale active-profile.txt boot fallback must report once via DriverStation.reportError");
+    assertEquals("FUEL", bootConfig.getActiveProfile());
+    assertEquals(FluxFig.Mode.PRODUCTION, bootConfig.getMode());
+    assertTrue(bootConfig.isDirectiveIgnored());
+
+    var bootDirective = ConfigChangeWatchdog.readActiveProfileDirective(cfgDir);
+    assertEquals(
+        "STABLE", ConfigChangeWatchdog.resolveBootConfigChannel(bootDirective, bootConfig));
+    assertEquals("STABLE", ConfigChangeWatchdog.resolveBootConfigPreset(bootDirective, bootConfig));
+
+    NetworkTableInstance ntInst = NetworkTableInstance.create();
+    Nt4FluxFigTuningBackend ntBackend = new Nt4FluxFigTuningBackend(ntInst);
+    RobotContainer container = null;
+    int errorsBeforeRobotBoot = ConfigChangeWatchdog.getBootFallbackErrorCount();
+    try (Robot robot = new Robot(deployDir, tempDir.resolve("flux-robot-state"), null, null)) {
+      assertEquals(
+          1,
+          ConfigChangeWatchdog.getBootFallbackErrorCount() - errorsBeforeRobotBoot,
+          "Robot boot with stale active-profile.txt must report a single fallback error");
+      container =
+          new RobotContainer(
+              RobotIdentity.FUEL,
+              cfgDir,
+              null,
+              Robot.Mode.SIM,
+              ntBackend,
+              tempDir.resolve("tuned-snapshot.txt"));
+      assertTrue(robot.getPeriod() > 0.0);
+      assertEquals(RobotContainer.OperatingMode.COMPETITION, container.getOperatingMode());
+      assertFalse(container.isLiveTuningBackendEnabled());
+      assertEquals("STABLE", container.getBootConfigChannel());
+      assertEquals("STABLE", container.getBootConfigPreset());
+    } finally {
+      if (container != null) {
+        container.close();
+      }
+      ntInst.close();
+      if (prevIdentity == null) {
+        System.clearProperty("flux.robotIdentity");
+      } else {
+        System.setProperty("flux.robotIdentity", prevIdentity);
+      }
+    }
+  }
+
+  @Test
+  public void testResetGatePerDriverStationState() {
+    CommandScheduler.getInstance().cancelAll();
+    CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+    XboxControllerSim driverSim = new XboxControllerSim(0);
+    XboxControllerSim opSim = new XboxControllerSim(1);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.setFmsAttached(false);
+    DriverStationSim.notifyNewData();
+
+    try {
+      // Blocked in Enabled Autonomous and Enabled Test, allowed in Disabled Auto/Test/Teleop &
+      // Enabled Teleop.
+      RobotContainer blockedContainer =
+          new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+      try {
+        Drive drive = blockedContainer.getDrive();
+
+        // Enabled + Autonomous -> blocked
+        DriverStationSim.setAutonomous(true);
+        DriverStationSim.setTest(false);
+        DriverStationSim.setEnabled(true);
+        DriverStationSim.notifyNewData();
+        drive.setPose(new Pose2d(1.0, 2.0, Rotation2d.fromDegrees(90.0)));
+        driverSim.setYButton(true);
+        opSim.setBackButton(true);
+        driverSim.notifyNewData();
+        opSim.notifyNewData();
+        CommandScheduler.getInstance().run();
+        assertEquals(
+            90.0,
+            MathUtil.inputModulus(drive.getRotation().getDegrees(), -180.0, 180.0),
+            2.0,
+            "Enabled Autonomous must block Y gyro reset");
+        assertFalse(
+            blockedContainer.getHood().isZeroConfirmed(),
+            "Enabled Autonomous must block Back encoder reset");
+        driverSim.setYButton(false);
+        opSim.setBackButton(false);
+        driverSim.notifyNewData();
+        opSim.notifyNewData();
+        CommandScheduler.getInstance().run();
+
+        // Enabled + Test -> blocked
+        DriverStationSim.setAutonomous(false);
+        DriverStationSim.setTest(true);
+        DriverStationSim.setEnabled(true);
+        DriverStationSim.notifyNewData();
+        drive.setPose(new Pose2d(1.0, 2.0, Rotation2d.fromDegrees(90.0)));
+        driverSim.setYButton(true);
+        opSim.setBackButton(true);
+        driverSim.notifyNewData();
+        opSim.notifyNewData();
+        CommandScheduler.getInstance().run();
+        assertEquals(
+            90.0,
+            MathUtil.inputModulus(drive.getRotation().getDegrees(), -180.0, 180.0),
+            2.0,
+            "Enabled Test must block Y gyro reset");
+        assertFalse(
+            blockedContainer.getHood().isZeroConfirmed(),
+            "Enabled Test must block Back encoder reset");
+        driverSim.setYButton(false);
+        opSim.setBackButton(false);
+        driverSim.notifyNewData();
+        opSim.notifyNewData();
+        CommandScheduler.getInstance().run();
+      } finally {
+        blockedContainer.close();
+      }
+
+      boolean[][] allowedCases = {
+        // {isAutonomous, isTest, isEnabled}
+        {false, false, false}, // Disabled + Teleop
+        {true, false, false}, // Disabled + Autonomous
+        {false, true, false}, // Disabled + Test
+        {false, false, true} // Enabled + Teleop
+      };
+      for (boolean[] state : allowedCases) {
+        CommandScheduler.getInstance().cancelAll();
+        CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+        DriverStationSim.setAutonomous(false);
+        DriverStationSim.setTest(false);
+        DriverStationSim.setEnabled(false);
+        DriverStationSim.notifyNewData();
+        RobotContainer allowedContainer =
+            new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+        try {
+          Drive drive = allowedContainer.getDrive();
+          DriverStationSim.setAutonomous(state[0]);
+          DriverStationSim.setTest(state[1]);
+          DriverStationSim.setEnabled(state[2]);
+          DriverStationSim.notifyNewData();
+          drive.setPose(new Pose2d(1.0, 2.0, Rotation2d.fromDegrees(90.0)));
+          driverSim.setYButton(true);
+          opSim.setBackButton(true);
+          driverSim.notifyNewData();
+          opSim.notifyNewData();
+          CommandScheduler.getInstance().run();
+          assertEquals(
+              0.0,
+              MathUtil.inputModulus(drive.getRotation().getDegrees(), -180.0, 180.0),
+              2.0,
+              "Expected Y gyro reset allowed for auto="
+                  + state[0]
+                  + ", test="
+                  + state[1]
+                  + ", enabled="
+                  + state[2]);
+          assertTrue(
+              allowedContainer.getHood().isZeroConfirmed(),
+              "Expected Back encoder reset allowed for auto="
+                  + state[0]
+                  + ", test="
+                  + state[1]
+                  + ", enabled="
+                  + state[2]);
+          driverSim.setYButton(false);
+          opSim.setBackButton(false);
+          driverSim.notifyNewData();
+          opSim.notifyNewData();
+          CommandScheduler.getInstance().run();
+        } finally {
+          allowedContainer.close();
+        }
+      }
+    } finally {
+      driverSim.setYButton(false);
+      opSim.setBackButton(false);
+      driverSim.notifyNewData();
+      opSim.notifyNewData();
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+    }
+  }
+
+  @Test
+  public void testVisionMotionGateSameOnBothClocks() throws Exception {
+    assertTrue(
+        Vision.YAW_RATE_LOOKBACK_SEC > 0.30,
+        "YAW_RATE_LOOKBACK_SEC must stay off the exact 0.30 s (15-loop) boundary");
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    CameraSpec camSpec = fig.getCamerasForRobot("FUEL").get(0);
+    final double[] replayObsTs = {10.300};
+    VisionIO replayIo =
+        new VisionIO() {
+          @Override
+          public void updateInputs(VisionIOInputs inputs) {
+            inputs.connected = true;
+            inputs.framesDrainedThisCycle = 1;
+            inputs.tagIds = new int[] {7};
+            inputs.poseObservations =
+                new PoseObservation[] {
+                  new PoseObservation(
+                      replayObsTs[0],
+                      new Pose3d(3.0, 4.0, 0.0, new Rotation3d()),
+                      0.05,
+                      2,
+                      2.0,
+                      ObservationType.PHOTONVISION)
+                };
+          }
+        };
+    FieldProfile savedProfile = FieldPositions.getFieldProfile();
+    CoordinateSystem savedCoord = FieldPositions.getCoordinateSystem();
+    FieldPositions.setFieldProfile(FieldProfile.FULL_FIELD);
+    FieldPositions.setCoordinateSystem(CoordinateSystem.WALL_BLUE_2026);
+    try {
+      Vision replayVision =
+          new Vision((pose, ts, std, trusted) -> {}, null, new CameraSpec[] {camSpec}, replayIo);
+      replayVision.setVisionEnabled(true);
+      replayVision.recordMotionSample(3.0, 0.0, 10.000);
+
+      // At 10.300s (exact 15-loop mark) AND 10.308s (+8ms intra-loop jitter), motion gate rejects.
+      replayVision.periodicAtTimestamp(10.300);
+      assertEquals(1, replayVision.getRejectedByMotionGateCount());
+      replayObsTs[0] = 10.308;
+      replayVision.periodicAtTimestamp(10.308);
+      assertEquals(2, replayVision.getRejectedByMotionGateCount());
+      replayObsTs[0] = 10.320;
+      replayVision.periodicAtTimestamp(10.320);
+      assertEquals(2, replayVision.getRejectedByMotionGateCount());
+      assertEquals(1, replayVision.getAcceptedObservationCount());
+
+      // Verify real Vision.periodic() + Drive.getLastVisionSightAgeSec() both track unified
+      // Logger.getTimestamp() / FPGA time identically without branching on
+      // Logger.hasReplaySource().
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      edu.wpi.first.wpilibj.simulation.SimHooks.pauseTiming();
+      try {
+        edu.wpi.first.wpilibj.simulation.SimHooks.stepTiming(20.0);
+        double baseSec = Timer.getFPGATimestamp();
+        final double[] obsTsHolder = {baseSec};
+        VisionIO liveIo =
+            new VisionIO() {
+              @Override
+              public void updateInputs(VisionIOInputs inputs) {
+                inputs.connected = true;
+                inputs.framesDrainedThisCycle = 1;
+                inputs.tagIds = new int[] {7};
+                inputs.poseObservations =
+                    new PoseObservation[] {
+                      new PoseObservation(
+                          obsTsHolder[0],
+                          new Pose3d(3.0, 4.0, 0.0, new Rotation3d()),
+                          0.05,
+                          2,
+                          2.0,
+                          ObservationType.PHOTONVISION)
+                    };
+              }
+            };
+        SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+        Drive drive =
+            new Drive(
+                cfg,
+                new GyroIO() {},
+                new ModuleIOSim(cfg),
+                new ModuleIOSim(cfg),
+                new ModuleIOSim(cfg),
+                new ModuleIOSim(cfg));
+        Vision liveVision =
+            new Vision(drive::addVisionMeasurement, null, new CameraSpec[] {camSpec}, liveIo);
+        liveVision.setVisionEnabled(true);
+        liveVision.setRobotOrientation(Rotation2d.kZero, 3.0, true, 0.0);
+
+        edu.wpi.first.wpilibj.simulation.SimHooks.stepTiming(0.300);
+        obsTsHolder[0] = Timer.getFPGATimestamp();
+        liveVision.periodic();
+        assertEquals(
+            1,
+            liveVision.getRejectedByMotionGateCount(),
+            "0.300s after high yaw rate must still be rejected under YAW_RATE_LOOKBACK_SEC=0.31");
+
+        edu.wpi.first.wpilibj.simulation.SimHooks.stepTiming(0.008);
+        obsTsHolder[0] = Timer.getFPGATimestamp();
+        liveVision.periodic();
+        assertEquals(
+            2,
+            liveVision.getRejectedByMotionGateCount(),
+            "0.308s (+8ms jitter inside 0.31s lookback) must reject identically");
+
+        edu.wpi.first.wpilibj.simulation.SimHooks.stepTiming(0.020);
+        obsTsHolder[0] = Timer.getFPGATimestamp();
+        liveVision.periodic();
+        assertEquals(1, liveVision.getAcceptedObservationCount());
+        assertEquals(0.0, drive.getLastVisionSightAgeSec(), 0.025);
+      } finally {
+        edu.wpi.first.wpilibj.simulation.SimHooks.resumeTiming();
+        DriverStationSim.setEnabled(false);
+        DriverStationSim.notifyNewData();
+      }
+    } finally {
+      FieldPositions.setFieldProfile(savedProfile);
+      FieldPositions.setCoordinateSystem(savedCoord);
+    }
+
+    // Also verify with live AdvantageKit Logger.start() active in SIM (hasReplaySource() == false
+    // and Logger.getTimestamp() > 0L) inside an isolated child JVM so Logger's once-per-JVM
+    // ReceiverThread cannot conflict with earlier Robot.robotInit() tests.
+    runChildJvmProbe(LiveSimLoggerClockProbe.class, java.util.Map.of());
+  }
+
+  @Test
+  public void testRobotContainerCloseUnregistersAllSubsystems() {
+    SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
+    RobotContainer container =
+        new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    try {
+      assertTrue(
+          SimSchedulerTestHygiene.registeredSubsystemCount() > 0,
+          "Constructed RobotContainer must register subsystems with CommandScheduler");
+    } finally {
+      container.close();
+    }
+    assertEquals(
+        0,
+        SimSchedulerTestHygiene.registeredSubsystemCount(),
+        "RobotContainer.close() must unregister all subsystems before @AfterEach cleanup");
+  }
+
+  private static String runChildJvmProbe(
+      Class<?> probeClass, java.util.Map<String, String> sysProps, String... args)
+      throws Exception {
+    List<String> cmd = new ArrayList<>();
+    cmd.add(Paths.get(System.getProperty("java.home"), "bin", "java").toAbsolutePath().toString());
+    String libPath = System.getProperty("java.library.path");
+    if (libPath != null && !libPath.isBlank()) {
+      cmd.add("-Djava.library.path=" + libPath);
+    }
+    for (var entry : sysProps.entrySet()) {
+      cmd.add("-D" + entry.getKey() + "=" + entry.getValue());
+    }
+    cmd.add("-cp");
+    cmd.add(System.getProperty("java.class.path"));
+    cmd.add(probeClass.getName());
+    for (String arg : args) {
+      cmd.add(arg);
+    }
+
+    Path outLog = Files.createTempFile("flux-probe-", ".log");
+    try {
+      Process process =
+          new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(outLog.toFile()).start();
+      boolean exited = process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS);
+      if (!exited) {
+        process.destroyForcibly();
+      }
+      String output = Files.readString(outLog, StandardCharsets.UTF_8);
+      if (!exited) {
+        throw new AssertionError(probeClass.getSimpleName() + " timed out:\n" + output);
+      }
+      int exitCode = process.exitValue();
+      assertEquals(0, exitCode, probeClass.getSimpleName() + " failed:\n" + output);
+      return output;
+    } finally {
+      Files.deleteIfExists(outLog);
+    }
+  }
+
+  /**
+   * Isolated child JVM probe verifying {@link Vision#currentTimestampSec()}, {@link Vision}, {@link
+   * VisionIOPhotonVision}, and {@link Drive#getLastVisionSightAgeSec()} use active {@code
+   * Logger.getTimestamp()} in live {@code Mode.SIM} ({@code Logger.hasReplaySource() == false}).
+   */
+  public static final class LiveSimLoggerClockProbe
+      extends org.littletonrobotics.junction.LoggedRobot {
+
+    public static void main(String[] args) {
+      assertTrue(HAL.initialize(500, 0), "WPILib HAL failed to initialize");
+      runClockProbe();
+      System.exit(0);
+    }
+
+    private static void runClockProbe() {
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      edu.wpi.first.wpilibj.simulation.SimHooks.pauseTiming();
+      try {
+        edu.wpi.first.wpilibj.simulation.SimHooks.stepTiming(10.0);
+        org.littletonrobotics.junction.Logger.disableConsoleCapture();
+        org.littletonrobotics.junction.Logger.start();
+        assertFalse(
+            org.littletonrobotics.junction.Logger.hasReplaySource(),
+            "LiveSimLoggerClockProbe must run in live SIM without a replay source");
+        long startTsUs = org.littletonrobotics.junction.Logger.getTimestamp();
+        assertTrue(startTsUs > 0L, "Live Logger.start() must record positive timestamp");
+        double loggerNowSec = startTsUs / 1_000_000.0;
+
+        FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+        CameraSpec camSpec = fig.getCamerasForRobot("FUEL").get(0);
+        final double[] obsTsHolder = {loggerNowSec};
+        VisionIO liveIo =
+            new VisionIO() {
+              @Override
+              public void updateInputs(VisionIOInputs inputs) {
+                inputs.connected = true;
+                inputs.framesDrainedThisCycle = 1;
+                inputs.tagIds = new int[] {7};
+                inputs.poseObservations =
+                    new PoseObservation[] {
+                      new PoseObservation(
+                          obsTsHolder[0],
+                          new Pose3d(3.0, 4.0, 0.0, new Rotation3d()),
+                          0.05,
+                          2,
+                          2.0,
+                          ObservationType.PHOTONVISION)
+                    };
+              }
+            };
+        SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+        Drive drive =
+            new Drive(
+                cfg,
+                new GyroIO() {},
+                new ModuleIOSim(cfg),
+                new ModuleIOSim(cfg),
+                new ModuleIOSim(cfg),
+                new ModuleIOSim(cfg));
+        Vision liveVision =
+            new Vision(drive::addVisionMeasurement, null, new CameraSpec[] {camSpec}, liveIo);
+        liveVision.setVisionEnabled(true);
+
+        // Record high yaw rate at Logger timestamp, then advance FPGA Timer +0.50 s (> 0.31 s
+        // lookback) without calling Logger.periodicBeforeUser(). Unified Logger clock keeps
+        // nowSec == loggerNowSec and trips the motion gate; Timer fallback misses it.
+        liveVision.setRobotOrientation(Rotation2d.kZero, 3.0, true, 0.0);
+        edu.wpi.first.wpilibj.simulation.SimHooks.stepTiming(0.500);
+        assertTrue(
+            Timer.getFPGATimestamp()
+                    - (org.littletonrobotics.junction.Logger.getTimestamp() / 1_000_000.0)
+                >= 0.45,
+            "FPGA Timer must step ahead of active Logger cycle timestamp");
+        obsTsHolder[0] = loggerNowSec;
+        liveVision.periodic();
+        assertEquals(
+            1,
+            liveVision.getRejectedByMotionGateCount(),
+            "Vision.periodic() must use active Logger.getTimestamp() even when hasReplaySource()"
+                + " is false");
+
+        // Exercise VisionIOPhotonVision.setRobotOrientation() under unified Logger timestamp and
+        // verify Drive.getLastVisionSightAgeSec() tracks Logger time rather than stepped FPGA time.
+        var photonIo =
+            new frc.lib.vision.VisionIOPhotonVision(
+                camSpec,
+                new edu.wpi.first.apriltag.AprilTagFieldLayout(java.util.List.of(), 16.54, 8.07));
+        photonIo.setRobotOrientation(Rotation2d.kZero, 0.0, true);
+        drive.addVisionMeasurement(
+            new Pose2d(3.0, 4.0, Rotation2d.kZero),
+            loggerNowSec,
+            edu.wpi.first.math.VecBuilder.fill(0.05, 0.05, 0.1),
+            true);
+        assertEquals(
+            0.0,
+            drive.getLastVisionSightAgeSec(),
+            0.025,
+            "Drive.getLastVisionSightAgeSec() must track Logger.getTimestamp() when live SIM"
+                + " Logger is active");
+      } finally {
+        org.littletonrobotics.junction.Logger.end();
+        edu.wpi.first.wpilibj.simulation.SimHooks.resumeTiming();
+        DriverStationSim.setEnabled(false);
+        DriverStationSim.notifyNewData();
+      }
+    }
   }
 
   /**

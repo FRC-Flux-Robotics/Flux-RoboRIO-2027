@@ -19,6 +19,7 @@ import frc.lib.safety.BatteryIO;
 import frc.lib.safety.BatteryIO.BatteryIOInputs;
 import frc.lib.safety.BatteryMonitor;
 import frc.lib.safety.FaultSupervisor;
+import frc.lib.util.FieldFrame;
 import frc.lib.vision.Vision;
 import frc.lib.vision.VisionIO;
 import frc.lib.vision.VisionIO.VisionIOInputs;
@@ -26,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.littletonrobotics.junction.LogTable;
@@ -38,16 +40,29 @@ import org.littletonrobotics.junction.wpilog.WPILOGReader;
  *
  * <p>Replays the logged {@code Drive/Gyro}, {@code Drive/Module0..3}, and {@code Battery} inputs
  * through production {@link Drive}, {@link BatteryMonitor}, and {@link FaultSupervisor} with zero
- * hardware or sim plants, asserting {@code < 1 cm} pose fidelity across every logged loop.
+ * hardware or sim plants, asserting {@code <= 1e-6 m} pose fidelity on committed sim fixtures (or
+ * {@code < 1 cm} on external CT logs).
  */
 class Tier5NytrReplayGateTest {
 
   static final Path DEFAULT_REPLAY_FIXTURE =
       Paths.get("src/test/resources/replay/roborio-2027-sim-drive.wpilog");
+  static final Path CHASSIS3_REPLAY_FIXTURE =
+      Paths.get("src/test/resources/replay/roborio-2027-chassis3-sim-drive.wpilog");
 
   @BeforeAll
   static void initHal() {
     assertTrue(HAL.initialize(500, 0), "WPILib HAL must initialize for Tier 5 replay");
+  }
+
+  @AfterEach
+  void cleanupSchedulerAfterEach() {
+    SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
+  }
+
+  static boolean hasExplicitReplayFixtureOverride() {
+    String override = System.getProperty("flux.replayFixture");
+    return override != null && !override.isBlank();
   }
 
   static Path resolveReplayFixture() {
@@ -61,6 +76,20 @@ class Tier5NytrReplayGateTest {
   @Test
   void testDeterministicWpilogReaderReplayMatchesRecordedDrivePoseWithin1Cm() throws Exception {
     Path fixturePath = resolveReplayFixture();
+    double maxAllowedErrM = hasExplicitReplayFixtureOverride() ? 0.010 : 1e-6;
+    verifyFixtureReplay(fixturePath, maxAllowedErrM);
+  }
+
+  @Test
+  void testChassis3ReplayFixtureMatchesRecordedDrivePoseWithin1Um() throws Exception {
+    if (hasExplicitReplayFixtureOverride()) {
+      return;
+    }
+    verifyFixtureReplay(CHASSIS3_REPLAY_FIXTURE, 1e-6);
+  }
+
+  private static void verifyFixtureReplay(Path fixturePath, double maxAllowedTranslationErrM)
+      throws Exception {
     assertTrue(
         Files.isRegularFile(fixturePath),
         "Real recorded AdvantageKit .wpilog replay fixture must exist: "
@@ -130,9 +159,14 @@ class Tier5NytrReplayGateTest {
     Drive replayDrive = new Drive(swerveConfig, replayGyroIo, replayModuleIos);
     BatteryMonitor replayBattery = new BatteryMonitor(replayBatteryIo, fig);
     FaultSupervisor replaySupervisor = new FaultSupervisor(Math.max(1, camConfigs.length));
+    FieldFrame fieldFrame = FieldFrame.fromFluxFig(fig);
     Vision replayVision =
         new Vision(
-            replayDrive::addVisionMeasurement, replaySupervisor, camConfigs, replayVisionIos);
+            replayDrive::addVisionMeasurement,
+            replaySupervisor,
+            fieldFrame,
+            camConfigs,
+            replayVisionIos);
 
     WPILOGReader reader = new WPILOGReader(fixturePath.toAbsolutePath().toString());
     LogTable table = new LogTable(0);
@@ -169,8 +203,10 @@ class Tier5NytrReplayGateTest {
           seededInitialPose = true;
         }
 
-        // Exact CommandScheduler order: Drive.periodic() logs Drive/Pose, then Vision.periodic()
-        // fuses camera frames for subsequent cycles, then RobotContainer.periodicUpdate() runs.
+        // Exact Robot.robotPeriodic() order: push motion orientation sample before
+        // CommandScheduler runs Drive.periodic() and Vision.periodic(), then evaluate Drive/Pose.
+        replayVision.recordMotionSample(
+            replayDrive.getGyroYawVelocityRadPerSec(), replayDrive.getMaxTiltRad(), frameTimeSec);
         replayDrive.periodic();
         if (recordedPose != null) {
           Pose2d replayedPose = replayDrive.getPose();
@@ -185,10 +221,6 @@ class Tier5NytrReplayGateTest {
         }
 
         replayVision.periodicAtTimestamp(frameTimeSec);
-        replayVision.recordMotionSample(
-            replayDrive.getChassisSpeeds().omegaRadiansPerSecond,
-            replayDrive.getMaxTiltRad(),
-            frameTimeSec);
         replayBattery.periodic();
         double vBat = currentBat[0].voltageVolts;
         if (Double.isFinite(vBat) && vBat > 0.0) {
@@ -245,9 +277,11 @@ class Tier5NytrReplayGateTest {
         replayDrive.getOdometrySampleCount() == 0,
         "Replay must integrate real odometry samples from .wpilog");
     assertTrue(
-        maxTranslationErrM < 0.010,
-        "Mode.REPLAY Drive/Pose must match recorded pose within < 1 cm (actual="
-            + String.format("%.4f", maxTranslationErrM)
+        maxTranslationErrM <= maxAllowedTranslationErrM,
+        "Mode.REPLAY Drive/Pose must match recorded pose within <= "
+            + String.format("%.6f", maxAllowedTranslationErrM)
+            + " m (actual="
+            + String.format("%.6f", maxTranslationErrM)
             + " m)");
     assertTrue(
         maxHeadingErrDeg < 0.5,
@@ -261,6 +295,14 @@ class Tier5NytrReplayGateTest {
     assertTrue(
         Double.isFinite(minReplayVBat) && minReplayVBat >= 9.00,
         "Mode.REPLAY min battery voltage must remain >= 9.00 V (actual=" + minReplayVBat + " V)");
+    System.out.printf(
+        "[Tier5] PASS (%s): %s (%d frames, %d poses, maxErr=%.6f m <= %.6f m)%n",
+        loggedProfile,
+        fixturePath.getFileName(),
+        framesReplayed,
+        comparedPoses,
+        maxTranslationErrM,
+        maxAllowedTranslationErrM);
   }
 
   private static void copyGyroInputs(GyroIOInputs src, GyroIOInputs dst) {

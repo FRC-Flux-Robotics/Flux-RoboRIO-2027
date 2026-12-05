@@ -5,6 +5,8 @@ import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj2.command.Command;
+import edu.wpi.first.wpilibj2.command.CommandScheduler;
+import edu.wpi.first.wpilibj2.command.Subsystem;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
 import frc.lib.commands.PitSystemCheckCmd;
 import frc.lib.commands.PreMatchCalibrator;
@@ -253,6 +255,23 @@ public class RobotContainer {
 
   public void close() {
     liveTuningController.close();
+    CommandScheduler scheduler = CommandScheduler.getInstance();
+    for (Subsystem subsystem :
+        new Subsystem[] {
+          hardware.drive(),
+          hardware.vision(),
+          hardware.intake(),
+          hardware.tilter(),
+          hardware.indexer(),
+          hardware.feeder(),
+          hardware.shooter(),
+          hardware.hood(),
+          hardware.superstructure()
+        }) {
+      if (subsystem != null) {
+        scheduler.unregisterSubsystem(subsystem);
+      }
+    }
     for (AutoCloseable closeable : hardware.closeables()) {
       try {
         closeable.close();

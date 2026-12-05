@@ -8,7 +8,6 @@ import frc.lib.commands.DriveCommands;
 import frc.lib.commands.DriveToPose;
 import frc.lib.commands.PitSystemCheckCmd;
 import frc.lib.drive.Drive;
-import frc.lib.util.FieldPositions;
 import frc.robot.RobotIoFactory.WiredHardware;
 import frc.robot.Superstructure.State;
 import frc.robot.autos.StudentAutoRoutines;
@@ -94,7 +93,9 @@ public final class AutoChooserCoordinator {
           Commands.defer(
               () ->
                   new DriveToPose(
-                      drive, RobotContainer.getHubAlignTargetPose(FieldPositions.isRedAlliance())),
+                      drive,
+                      () -> drive.getFieldFrame().forAlliance(RobotContainer.BLUE_HUB_ALIGN_POSE),
+                      () -> true),
               Set.of(drive)));
       autoChooser.addOption(
           "Shop 5x3 Shuttle Path", drive.followPathCommand("Shop_Center_Shuttle"));

@@ -57,14 +57,43 @@ public class DesktopReplayVerificationTest {
 
   @Test
   public void testFullRobotModeReplayReproducesLoggedPoseWithin1Cm() throws Exception {
-    Path inputLog = Tier5NytrReplayGateTest.resolveReplayFixture().toAbsolutePath();
+    if (Tier5NytrReplayGateTest.hasExplicitReplayFixtureOverride()) {
+      verifyFixtureReplay(Tier5NytrReplayGateTest.resolveReplayFixture(), null, 0.010);
+      return;
+    }
+    String robotIdentity = System.getProperty("flux.robotIdentity", "").trim();
+    if ("CHASSIS_3".equalsIgnoreCase(robotIdentity)) {
+      verifyFixtureReplay(
+          Tier5NytrReplayGateTest.CHASSIS3_REPLAY_FIXTURE, RobotIdentity.CHASSIS_3, 1e-6);
+    } else {
+      verifyFixtureReplay(Tier5NytrReplayGateTest.DEFAULT_REPLAY_FIXTURE, null, 1e-6);
+    }
+  }
+
+  @Test
+  public void testChassis3FullRobotModeReplayReproducesLoggedPoseWithin1Um() throws Exception {
+    if (Tier5NytrReplayGateTest.hasExplicitReplayFixtureOverride()) {
+      return;
+    }
+    String robotIdentity = System.getProperty("flux.robotIdentity", "").trim();
+    if (!robotIdentity.isBlank()) {
+      return;
+    }
+    verifyFixtureReplay(
+        Tier5NytrReplayGateTest.CHASSIS3_REPLAY_FIXTURE, RobotIdentity.CHASSIS_3, 1e-6);
+  }
+
+  private static void verifyFixtureReplay(
+      Path rawInputLog, RobotIdentity forcedIdentity, double maxAllowedErrMeters) throws Exception {
+    Path inputLog = rawInputLog.toAbsolutePath();
     assertTrue(Files.isRegularFile(inputLog), "Replay fixture missing: " + inputLog);
 
     Path outDir = Paths.get("build/m22-replay-verify").toAbsolutePath();
     Files.createDirectories(outDir);
-    Path outLog = outDir.resolve("replayed_sim.wpilog");
+    Path outLog = outDir.resolve("replayed_" + inputLog.getFileName());
     Files.deleteIfExists(outLog);
-    Path unusedLogDir = outDir.resolve("must-not-create-replay-logs");
+    String suffix = inputLog.getFileName().toString().replace(".wpilog", "");
+    Path unusedLogDir = outDir.resolve("must-not-create-replay-logs-" + suffix);
     if (Files.exists(unusedLogDir)) {
       try (var walk = Files.walk(unusedLogDir)) {
         walk.sorted(java.util.Comparator.reverseOrder())
@@ -76,7 +105,7 @@ public class DesktopReplayVerificationTest {
             });
       }
     }
-    Path stateFile = outDir.resolve("replay-state");
+    Path stateFile = outDir.resolve("replay-state-" + suffix);
     Files.deleteIfExists(stateFile);
 
     String javaBin =
@@ -101,7 +130,8 @@ public class DesktopReplayVerificationTest {
             ? RobotIdentity.valueOf(inputIdentityRaw.trim().toUpperCase(Locale.ROOT))
             : RobotIdentity.FUEL;
 
-    String robotIdentity = System.getProperty("flux.robotIdentity");
+    String robotIdentity =
+        (forcedIdentity != null) ? forcedIdentity.name() : System.getProperty("flux.robotIdentity");
     RobotIdentity expectedIdentity =
         (robotIdentity != null && !robotIdentity.isBlank())
             ? RobotIdentity.valueOf(robotIdentity.trim().toUpperCase(Locale.ROOT))
@@ -238,15 +268,22 @@ public class DesktopReplayVerificationTest {
         matched >= 50,
         "Expected >= 50 timestamp-aligned Drive/Pose comparisons (matched=" + matched + ")");
     assertTrue(
-        maxErrMeters < 0.010,
-        "Full Robot Mode.REPLAY output Drive/Pose must match input within < 1 cm (maxErr="
-            + String.format("%.5f", maxErrMeters)
+        maxErrMeters <= maxAllowedErrMeters,
+        "Full Robot Mode.REPLAY output Drive/Pose must match input within <= "
+            + String.format("%.6f", maxAllowedErrMeters)
+            + " m (maxErr="
+            + String.format("%.6f", maxErrMeters)
             + " m across "
             + matched
             + " matched samples)");
     System.out.printf(
-        "[verifyReplay] PASS (%s, cameras=%d): %d timestamp-aligned pose samples compared,"
-            + " maxErr=%.6f m (< 0.010 m)%n",
-        replayedIdentity, replayedCameraCount, matched, maxErrMeters);
+        "[verifyReplay] PASS (%s, cameras=%d): %s — %d timestamp-aligned pose samples compared,"
+            + " maxErr=%.6f m (<= %.6f m)%n",
+        replayedIdentity,
+        replayedCameraCount,
+        inputLog.getFileName(),
+        matched,
+        maxErrMeters,
+        maxAllowedErrMeters);
   }
 }

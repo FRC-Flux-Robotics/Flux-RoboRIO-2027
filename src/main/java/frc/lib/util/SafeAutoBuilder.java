@@ -11,7 +11,6 @@ import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Filesystem;
 import edu.wpi.first.wpilibj.RobotBase;
-import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.Subsystem;
@@ -27,6 +26,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
@@ -50,10 +50,33 @@ public final class SafeAutoBuilder {
    */
   public static final double PATH_FIELD_INSET_MARGIN_METERS = -0.20;
 
+  private static final String DETERMINISTIC_FOLLOWER_PROP = "flux.deterministicPathFollower";
+  private static final AtomicReference<Boolean> DETERMINISTIC_FOLLOWER_OVERRIDE =
+      new AtomicReference<>(null);
   private static final AtomicReference<String> LAST_STATUS = new AtomicReference<>("READY");
   private static final AtomicReference<String> LAST_CANCEL_REASON = new AtomicReference<>("");
 
   private SafeAutoBuilder() {}
+
+  /**
+   * Explicitly enables or clears the deterministic loop-stepped path follower override used by
+   * unstepped fast-forward unit tests ({@code null} clears back to {@link
+   * #DETERMINISTIC_FOLLOWER_PROP}).
+   */
+  public static void setDeterministicPathFollowerForTest(Boolean enabled) {
+    DETERMINISTIC_FOLLOWER_OVERRIDE.set(enabled);
+  }
+
+  private static boolean isDeterministicPathFollowerSelected() {
+    if (RobotBase.isReal()) {
+      return false;
+    }
+    Boolean override = DETERMINISTIC_FOLLOWER_OVERRIDE.get();
+    if (override != null) {
+      return override;
+    }
+    return Boolean.getBoolean(DETERMINISTIC_FOLLOWER_PROP);
+  }
 
   /** Resets the in-memory diagnostic state prior to simulating or running an autonomous routine. */
   public static void clearLastDiagnostic() {
@@ -297,6 +320,36 @@ public final class SafeAutoBuilder {
       Limits limits,
       DoubleSupplier loopPeriodSecSupplier,
       Supplier<FieldFrame> fieldFrameSupplier) {
+    return wrap(
+        innerCommand,
+        pathPosesSupplier,
+        pathMaxVelMps,
+        poseSupplier,
+        velocitySupplier,
+        stopAction,
+        limits,
+        loopPeriodSecSupplier,
+        fieldFrameSupplier,
+        () -> false,
+        () -> "");
+  }
+
+  /**
+   * Full dynamic-pose / {@link FieldFrame}-injected safety wrapper that cancels loudly when the
+   * active {@link frc.lib.drive.VirtualGeofence} stops motion instead of silently finishing.
+   */
+  public static Command wrap(
+      Command innerCommand,
+      Supplier<List<Pose2d>> pathPosesSupplier,
+      double pathMaxVelMps,
+      Supplier<Pose2d> poseSupplier,
+      Supplier<ChassisSpeeds> velocitySupplier,
+      Runnable stopAction,
+      Limits limits,
+      DoubleSupplier loopPeriodSecSupplier,
+      Supplier<FieldFrame> fieldFrameSupplier,
+      BooleanSupplier geofenceBlockedSupplier,
+      Supplier<String> geofenceBlockReasonSupplier) {
     Command safeInner = (innerCommand != null) ? innerCommand : Commands.none();
     Supplier<List<Pose2d>> safePosesSupplier =
         (pathPosesSupplier != null) ? pathPosesSupplier : List::of;
@@ -309,6 +362,10 @@ public final class SafeAutoBuilder {
     Limits safeLimits = (limits != null) ? limits : Limits.DEFAULT;
     Supplier<FieldFrame> safeFrameSupplier =
         (fieldFrameSupplier != null) ? fieldFrameSupplier : FieldPositions::getActiveFrame;
+    BooleanSupplier safeGeofenceBlockedSupplier =
+        (geofenceBlockedSupplier != null) ? geofenceBlockedSupplier : () -> false;
+    Supplier<String> safeGeofenceReasonSupplier =
+        (geofenceBlockReasonSupplier != null) ? geofenceBlockReasonSupplier : () -> "";
 
     return new Command() {
       private boolean cancelled = false;
@@ -326,6 +383,7 @@ public final class SafeAutoBuilder {
         innerInitialized = false;
         prevSpeed = 0.0;
         collisionCycles = 0;
+        LAST_CANCEL_REASON.set("");
         PreflightReport report =
             auditPath(
                 safePosesSupplier.get(),
@@ -353,6 +411,21 @@ public final class SafeAutoBuilder {
           return;
         }
         safeInner.execute();
+
+        if (safeGeofenceBlockedSupplier.getAsBoolean()) {
+          String rawReason = safeGeofenceReasonSupplier.get();
+          String reason =
+              (rawReason != null && !rawReason.isBlank())
+                  ? rawReason
+                  : "VirtualGeofence blocked drive command";
+          cancelled = true;
+          LAST_CANCEL_REASON.set(reason);
+          LAST_STATUS.set("CANCELLED: " + reason);
+          DriverStation.reportWarning("[SafeAuto] " + reason, false);
+          Logger.recordOutput("Auto/Status", "CANCELLED: " + reason);
+          safeStopAction.run();
+          return;
+        }
 
         ChassisSpeeds speeds = safeVelSupplier.get();
         double speed =
@@ -490,6 +563,32 @@ public final class SafeAutoBuilder {
       Runnable stopOutputsAction,
       double maxAngularSpeedRadPerSec,
       Supplier<FieldFrame> fieldFrameSupplier) {
+    return followPathCommand(
+        pathName,
+        driveSubsystem,
+        loopPeriodSecSupplier,
+        poseSupplier,
+        velocitySupplier,
+        robotRelativeVelocityConsumer,
+        stopOutputsAction,
+        maxAngularSpeedRadPerSec,
+        fieldFrameSupplier,
+        () -> false,
+        () -> "");
+  }
+
+  public static Command followPathCommand(
+      String pathName,
+      Subsystem driveSubsystem,
+      DoubleSupplier loopPeriodSecSupplier,
+      Supplier<Pose2d> poseSupplier,
+      Supplier<ChassisSpeeds> velocitySupplier,
+      Consumer<ChassisSpeeds> robotRelativeVelocityConsumer,
+      Runnable stopOutputsAction,
+      double maxAngularSpeedRadPerSec,
+      Supplier<FieldFrame> fieldFrameSupplier,
+      BooleanSupplier geofenceBlockedSupplier,
+      Supplier<String> geofenceBlockReasonSupplier) {
     try {
       PathPlannerPath path = PathPlannerPath.fromPathFile(pathName);
       String rawJson = readPathJson(pathName);
@@ -542,10 +641,8 @@ public final class SafeAutoBuilder {
         Command nativeFollow = AutoBuilder.followPath(path);
         if (driveSubsystem == null || nativeFollow.getRequirements().contains(driveSubsystem)) {
           rawCmd =
-              RobotBase.isReal()
-                  ? nativeFollow
-                  : createNativeWithFastForwardFallback(
-                      nativeFollow, fallbackCmd, loopPeriodSecSupplier);
+              Commands.either(
+                  fallbackCmd, nativeFollow, SafeAutoBuilder::isDeterministicPathFollowerSelected);
         }
       }
 
@@ -558,7 +655,9 @@ public final class SafeAutoBuilder {
           safeStopAction,
           Limits.DEFAULT,
           loopPeriodSecSupplier,
-          safeFrameSupplier);
+          safeFrameSupplier,
+          geofenceBlockedSupplier,
+          geofenceBlockReasonSupplier);
     } catch (Exception e) {
       DriverStation.reportError("Failed to load PathPlanner path: " + pathName, e.getStackTrace());
       Logger.recordOutput("Auto/Status", "LOAD_ERROR: " + pathName);
@@ -714,69 +813,6 @@ public final class SafeAutoBuilder {
               stopOutputsAction);
         },
         reqs);
-  }
-
-  /**
-   * Executes native PathPlanner {@link AutoBuilder#followPath(PathPlannerPath)} whenever FPGA time
-   * advances with {@code dt} (all real-time and {@code SimHooks}-stepped runs), falling back to the
-   * {@code dt}-stepped follower only in fast-forward headless JUnit loops where {@link
-   * Timer#getFPGATimestamp()} remains stationary across consecutive ticks.
-   */
-  private static Command createNativeWithFastForwardFallback(
-      Command nativeFollow, Command fallbackCmd, DoubleSupplier loopPeriodSecSupplier) {
-    DoubleSupplier safeDtSupplier =
-        (loopPeriodSecSupplier != null) ? loopPeriodSecSupplier : () -> 0.020;
-    return new Command() {
-      private boolean usingFallback = false;
-      private double startFpgaSec = 0.0;
-      private int nativeTicks = 0;
-
-      {
-        addRequirements(nativeFollow.getRequirements().toArray(new Subsystem[0]));
-        addRequirements(fallbackCmd.getRequirements().toArray(new Subsystem[0]));
-      }
-
-      @Override
-      public void initialize() {
-        usingFallback = false;
-        nativeTicks = 0;
-        startFpgaSec = Timer.getFPGATimestamp();
-        nativeFollow.initialize();
-      }
-
-      @Override
-      public void execute() {
-        if (!usingFallback) {
-          nativeTicks++;
-          double dt = Math.max(0.002, safeDtSupplier.getAsDouble());
-          double fpgaElapsed = Timer.getFPGATimestamp() - startFpgaSec;
-          if (nativeTicks >= 3 && fpgaElapsed < nativeTicks * dt * 0.20) {
-            nativeFollow.end(true);
-            fallbackCmd.initialize();
-            usingFallback = true;
-          }
-        }
-        if (usingFallback) {
-          fallbackCmd.execute();
-        } else {
-          nativeFollow.execute();
-        }
-      }
-
-      @Override
-      public boolean isFinished() {
-        return usingFallback ? fallbackCmd.isFinished() : nativeFollow.isFinished();
-      }
-
-      @Override
-      public void end(boolean interrupted) {
-        if (usingFallback) {
-          fallbackCmd.end(interrupted);
-        } else {
-          nativeFollow.end(interrupted);
-        }
-      }
-    };
   }
 
   private static Command createDeterministicPathCommand(

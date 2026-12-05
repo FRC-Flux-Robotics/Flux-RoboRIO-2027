@@ -102,7 +102,13 @@ public class Robot extends LoggedRobot {
 
   /** Deterministic constructor supporting explicit AdvantageKit {@link Mode#REPLAY} log paths. */
   public Robot(Path robotStateFile, Path replayLogPath, Path replayOutputPath) {
-    this(loadBootContextOnce(), robotStateFile, replayLogPath, replayOutputPath);
+    this((Path) null, robotStateFile, replayLogPath, replayOutputPath);
+  }
+
+  /** Deterministic constructor supporting explicit deploy directory + replay paths in tests. */
+  public Robot(
+      Path deployDirOverride, Path robotStateFile, Path replayLogPath, Path replayOutputPath) {
+    this(loadBootContextOnce(deployDirOverride), robotStateFile, replayLogPath, replayOutputPath);
   }
 
   private Robot(
@@ -116,8 +122,9 @@ public class Robot extends LoggedRobot {
     this.mode = resolveMode(RobotBase.isReal(), this.replayLogPath);
   }
 
-  private static BootContext loadBootContextOnce() {
-    Path deployDir = Filesystem.getDeployDirectory().toPath();
+  private static BootContext loadBootContextOnce(Path deployDirOverride) {
+    Path deployDir =
+        (deployDirOverride != null) ? deployDirOverride : Filesystem.getDeployDirectory().toPath();
     Path configDir = deployDir.resolve("configs");
     RobotIdentity detected = RobotIdentity.detect();
     String source = RobotIdentity.getLastDetectionResult().source();
@@ -128,9 +135,10 @@ public class Robot extends LoggedRobot {
       periodSec = Math.max(0.002, RobotContainer.parseLoopPeriodMs(bootConfig) / 1000.0);
     } catch (Exception ex) {
       DriverStation.reportError(
-          "Robot: failed to load FluxFig boot config (" + ex.getMessage() + "); retrying default.",
+          "Robot: failed to load FluxFig boot config (" + ex.getMessage() + "); retrying base.",
           false);
-      bootConfig = FluxFig.load(configDir, detected.name());
+      bootConfig = FluxFig.loadBaseProfileIgnoringDirective(configDir, detected.name());
+      periodSec = Math.max(0.002, RobotContainer.parseLoopPeriodMs(bootConfig) / 1000.0);
     }
     return new BootContext(deployDir, configDir, detected, source, bootConfig, periodSec);
   }
@@ -471,6 +479,7 @@ public class Robot extends LoggedRobot {
     if (robotContainer != null) {
       robotContainer.close();
     }
+    Logger.end();
     if (mode != Mode.REPLAY) {
       try {
         Files.deleteIfExists(robotStateFile);

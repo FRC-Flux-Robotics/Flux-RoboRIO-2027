@@ -30,9 +30,9 @@ import org.littletonrobotics.junction.Logger;
 
 /**
  * Configures Driver (Port 0) and Operator (Port 1) Xbox bindings with strict {@link
- * RobotModeTriggers#teleop()}, {@code !DriverStation.isTest()}, and non-FMS WPILib Test pit-check
- * gating, collision-free Intake/Outtake bumper handoff, and superstructure-guarded encoder reset
- * and homing triggers.
+ * RobotModeTriggers#teleop()}, {@code DriverStation.isDisabled() ||
+ * DriverStation.isTeleopEnabled()} reset gating, VirtualGeofence dead-man wiring, collision-free
+ * Intake/Outtake bumper handoff, and superstructure-guarded encoder reset and homing triggers.
  */
 public final class OperatorBindings {
 
@@ -51,8 +51,12 @@ public final class OperatorBindings {
     PiecewiseSensitivity rotationSensitivity = hardware.rotationSensitivity();
     Trigger pitTest = new Trigger(RobotContainer::isPitTestAllowed);
     Trigger teleop = RobotModeTriggers.teleop();
-    Trigger notAutoOrTest =
-        new Trigger(() -> !DriverStation.isAutonomous() && !DriverStation.isTest());
+    Trigger disabledOrTeleopEnabled =
+        new Trigger(() -> DriverStation.isDisabled() || DriverStation.isTeleopEnabled());
+
+    drive.setVirtualGeofenceDeadMan(() ->
+        (DriverStation.isAutonomousEnabled() && !DriverStation.isFMSAttached())
+            || (DriverStation.isTeleopEnabled() && driverController.getLeftTriggerAxis() > 0.5));
 
     drive.setDefaultCommand(
         DriveCommands.joystickDrive(
@@ -105,7 +109,7 @@ public final class OperatorBindings {
     teleop
         .and(driverController.b())
         .whileTrue(Commands.run(drive::stopWithX, drive).finallyDo(drive::stopOutputs));
-    notAutoOrTest
+    disabledOrTeleopEnabled
         .and(driverController.y())
         .onTrue(Commands.runOnce(container::resetFieldHeading).ignoringDisable(true));
     pitTest.and(driverController.start()).onTrue(container.createPitSystemCheckCommand());
@@ -137,7 +141,7 @@ public final class OperatorBindings {
                   .ignoringDisable(true));
       pitTest.and(operatorController.y()).onTrue(container.createShotCalibrationCommand());
       pitTest.and(operatorController.start()).onTrue(container.createSafeHoodHomingCommand());
-      notAutoOrTest
+      disabledOrTeleopEnabled
           .and(operatorController.back())
           .onTrue(
               Commands.runOnce(

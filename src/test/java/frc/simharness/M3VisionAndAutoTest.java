@@ -9,6 +9,7 @@ import edu.wpi.first.apriltag.AprilTagFieldLayout;
 import edu.wpi.first.hal.AllianceStationID;
 import edu.wpi.first.hal.HAL;
 import edu.wpi.first.math.MathUtil;
+import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.geometry.Rotation2d;
@@ -16,8 +17,12 @@ import edu.wpi.first.math.geometry.Rotation3d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.geometry.Translation3d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
+import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.simulation.DriverStationSim;
 import edu.wpi.first.wpilibj2.command.Command;
+import edu.wpi.first.wpilibj2.command.CommandScheduler;
+import edu.wpi.first.wpilibj2.command.Commands;
+import frc.lib.commands.DriveToPose;
 import frc.lib.drive.CarpetSlipSim;
 import frc.lib.drive.Drive;
 import frc.lib.drive.GyroIO;
@@ -47,6 +52,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -64,6 +72,11 @@ public class M3VisionAndAutoTest {
   @BeforeAll
   public static void initHal() {
     HAL.initialize(500, 0);
+  }
+
+  @AfterEach
+  public void cleanupSchedulerAfterEach() {
+    SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
   }
 
   @Test
@@ -313,17 +326,22 @@ public class M3VisionAndAutoTest {
       // switch to Red1 before initialize() to verify dynamic alliance resolution.
       DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
       DriverStationSim.notifyNewData();
-      Command redPathCmd = redDrive.followPathCommand("Hub to Depot");
+      SafeAutoBuilder.setDeterministicPathFollowerForTest(true);
+      try {
+        Command redPathCmd = redDrive.followPathCommand("Hub to Depot");
 
-      DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
-      DriverStationSim.notifyNewData();
-      redDrive.setPose(redStart);
-      redPathCmd.initialize();
-      for (int i = 0; i < 40 && !redPathCmd.isFinished(); i++) {
-        redPathCmd.execute();
-        redDrive.periodic();
+        DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
+        DriverStationSim.notifyNewData();
+        redDrive.setPose(redStart);
+        redPathCmd.initialize();
+        for (int i = 0; i < 40 && !redPathCmd.isFinished(); i++) {
+          redPathCmd.execute();
+          redDrive.periodic();
+        }
+        redPathCmd.end(true);
+      } finally {
+        SafeAutoBuilder.setDeterministicPathFollowerForTest(null);
       }
-      redPathCmd.end(true);
       assertTrue(
           redDrive.getPose().getTranslation().getDistance(redStart.getTranslation()) > 0.10,
           "Native PathPlanner AutoBuilder followPathCommand must drive on Red alliance");
@@ -505,6 +523,227 @@ public class M3VisionAndAutoTest {
         double flDeg = Math.abs(cfg.corners()[0].moduleTranslation().getAngle().getDegrees());
         assertEquals(45.0, flDeg, 0.25, "Square FUEL radial FL heading must be ~45.0 deg");
       }
+    }
+  }
+
+  @Test
+  public void testEveryChooserAutoStaysOnOwnHalfOnRed() {
+    FieldProfile savedProfile = FieldPositions.getFieldProfile();
+    CoordinateSystem savedCoord = FieldPositions.getCoordinateSystem();
+    CommandScheduler.getInstance().cancelAll();
+    CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+    SafeAutoBuilder.setDeterministicPathFollowerForTest(true);
+    try {
+      FieldPositions.setFieldProfile(FieldProfile.FULL_FIELD);
+      FieldPositions.setCoordinateSystem(CoordinateSystem.WALL_BLUE_2026);
+      // Construct chooser/named autos while Blue1 is active (simulating boot registration).
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setAutonomous(true);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+
+      RobotContainer container =
+          new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+      try {
+        Drive drive = container.getDrive();
+        Superstructure ss = container.getSuperstructure();
+
+        Map<String, Command> autosToVerify =
+            new java.util.LinkedHashMap<>(
+                StudentAutoRoutines.createNamedAutos(drive, ss, container.getShotCalculator()));
+        autosToVerify.put(
+            "Hub DriveToPose (2.5m, 4.1m)",
+            Commands.defer(
+                () ->
+                    new DriveToPose(
+                        drive,
+                        () -> drive.getFieldFrame().forAlliance(RobotContainer.BLUE_HUB_ALIGN_POSE),
+                        () -> true),
+                Set.of(drive)));
+        autosToVerify.put("Hub to Depot PathPlanner Path", drive.followPathCommand("Hub to Depot"));
+
+        // Switch DS to Red1 AFTER construction to verify lazy alliance resolution on every routine.
+        DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
+        DriverStationSim.notifyNewData();
+
+        for (var entry : autosToVerify.entrySet()) {
+          String name = entry.getKey();
+          Command cmd = entry.getValue();
+          container.resetMechanismEncoders();
+          ss.requestState(Superstructure.State.IDLE);
+          SafeAutoBuilder.clearLastDiagnostic();
+
+          if (name.startsWith("Hub DriveToPose") || name.equals("Hub to Depot PathPlanner Path")) {
+            drive.setPose(
+                SafeAutoBuilder.getPathStartingPose("Hub to Depot", drive.getFieldFrame())
+                    .orElseThrow());
+          } else {
+            // Seed at Blue origin before initialize() so any unflipped setPose fails immediately.
+            drive.setPose(Pose2d.kZero);
+          }
+
+          cmd.initialize();
+          double minX = Double.POSITIVE_INFINITY;
+          double maxX = Double.NEGATIVE_INFINITY;
+          for (int loop = 0; loop < 750 && !cmd.isFinished(); loop++) {
+            cmd.execute();
+            drive.periodic();
+            container.getIntake().periodic();
+            container.getTilter().periodic();
+            container.getIndexer().periodic();
+            container.getFeeder().periodic();
+            container.getShooter().periodic();
+            container.getHood().periodic();
+            ss.periodic();
+            Pose2d p = drive.getPose();
+            if (loop >= 1) {
+              minX = Math.min(minX, p.getX());
+              maxX = Math.max(maxX, p.getX());
+            }
+          }
+          cmd.end(!cmd.isFinished());
+
+          String status = SafeAutoBuilder.getLastStatus();
+          assertFalse(
+              status.startsWith("BLOCKED") || status.startsWith("CANCELLED"),
+              "Red auto '"
+                  + name
+                  + "' failed SafeAuto check ("
+                  + status
+                  + "): "
+                  + SafeAutoBuilder.getLastCancelReason());
+          assertTrue(
+              minX > FieldPositions.HALF_FIELD_LENGTH_METERS - 0.05
+                  && maxX <= FieldPositions.FIELD_LENGTH_METERS + 0.05,
+              "Red auto '"
+                  + name
+                  + "' crossed into Blue half (minX="
+                  + minX
+                  + ", maxX="
+                  + maxX
+                  + ", half="
+                  + FieldPositions.HALF_FIELD_LENGTH_METERS
+                  + ")");
+        }
+      } finally {
+        container.close();
+      }
+    } finally {
+      SafeAutoBuilder.setDeterministicPathFollowerForTest(null);
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      FieldPositions.setFieldProfile(savedProfile);
+      FieldPositions.setCoordinateSystem(savedCoord);
+    }
+  }
+
+  @Test
+  public void testShopProfileAutoMovesOrFailsLoudly(@TempDir Path tempDir) throws Exception {
+    FieldProfile savedProfile = FieldPositions.getFieldProfile();
+    CoordinateSystem savedCoord = FieldPositions.getCoordinateSystem();
+    Path cfgDir = tempDir.resolve("configs");
+    Files.createDirectories(cfgDir);
+    try (var stream = Files.list(Paths.get("src/main/deploy/configs"))) {
+      for (Path src : stream.filter(Files::isRegularFile).toList()) {
+        Files.copy(src, cfgDir.resolve(src.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+      }
+    }
+    Path paramsPath = cfgDir.resolve("parameters.csv");
+    String updatedParams =
+        Files.readString(paramsPath, StandardCharsets.UTF_8)
+            .replace(
+                "fieldProfile,FULL_FIELD,FULL_FIELD,FULL_FIELD,FULL_FIELD,FULL_FIELD,",
+                "fieldProfile,FULL_FIELD,FULL_FIELD,FULL_FIELD,FULL_FIELD,SHOP_5X3,");
+    assertTrue(
+        updatedParams.contains(
+            "fieldProfile,FULL_FIELD,FULL_FIELD,FULL_FIELD,FULL_FIELD,SHOP_5X3,"),
+        "Expected FUEL fieldProfile row in parameters.csv");
+    Files.writeString(paramsPath, updatedParams, StandardCharsets.UTF_8);
+
+    CommandScheduler.getInstance().cancelAll();
+    CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+    SafeAutoBuilder.setDeterministicPathFollowerForTest(true);
+    try {
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setAutonomous(true);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+
+      RobotContainer container = new RobotContainer(RobotIdentity.FUEL, cfgDir, true);
+      try {
+        Drive drive = container.getDrive();
+        assertEquals(FieldProfile.SHOP_5X3, drive.getFieldFrame().effectiveFieldProfile());
+
+        // Phase 1: Stale/missing AprilTag vision in SHOP_5X3 must cancel loudly, never claim Done.
+        SafeAutoBuilder.clearLastDiagnostic();
+        drive.setPose(Pose2d.kZero);
+        Command staleShopCmd = drive.followPathCommand("Shop_Center_Shuttle");
+        staleShopCmd.initialize();
+        for (int i = 0; i < 60 && !staleShopCmd.isFinished(); i++) {
+          staleShopCmd.execute();
+          drive.periodic();
+        }
+        staleShopCmd.end(!staleShopCmd.isFinished());
+        assertTrue(
+            SafeAutoBuilder.getLastStatus().startsWith("CANCELLED:"),
+            "SHOP_5X3 auto with stale vision must cancel loudly (status="
+                + SafeAutoBuilder.getLastStatus()
+                + ")");
+        assertFalse(
+            SafeAutoBuilder.getLastCancelReason().isBlank(),
+            "SHOP_5X3 cancellation must populate getLastCancelReason()");
+        assertEquals(
+            0.0,
+            drive.getPose().getTranslation().getNorm(),
+            1e-3,
+            "Blocked SHOP_5X3 auto must not drive");
+
+        // Phase 2: Fresh AprilTag vision + Autonomous dead-man wiring must move physically.
+        SafeAutoBuilder.clearLastDiagnostic();
+        drive.setPose(Pose2d.kZero);
+        Command liveShopCmd = drive.followPathCommand("Shop_Center_Shuttle");
+        liveShopCmd.initialize();
+        double maxDist = 0.0;
+        for (int i = 0; i < 200 && !liveShopCmd.isFinished(); i++) {
+          drive.addVisionMeasurement(
+              drive.getPose(), Timer.getFPGATimestamp(), VecBuilder.fill(0.05, 0.05, 0.05));
+          liveShopCmd.execute();
+          drive.periodic();
+          maxDist = Math.max(maxDist, drive.getPose().getTranslation().getNorm());
+        }
+        liveShopCmd.end(!liveShopCmd.isFinished());
+        assertTrue(
+            maxDist > 0.25,
+            "SHOP_5X3 auto with fresh AprilTag vision and dead-man must move > 0.25m (got "
+                + maxDist
+                + "m)");
+        assertEquals(
+            "Done",
+            SafeAutoBuilder.getLastStatus(),
+            "Healthy SHOP_5X3 auto must complete cleanly (reason="
+                + SafeAutoBuilder.getLastCancelReason()
+                + ")");
+        assertTrue(SafeAutoBuilder.getLastCancelReason().isBlank());
+      } finally {
+        container.close();
+      }
+    } finally {
+      SafeAutoBuilder.setDeterministicPathFollowerForTest(null);
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      FieldPositions.setFieldProfile(savedProfile);
+      FieldPositions.setCoordinateSystem(savedCoord);
     }
   }
 }

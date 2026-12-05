@@ -48,6 +48,7 @@ import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -84,6 +85,11 @@ public class Tier3CtreSimHardwareTest {
     PhoenixUtil.resetConfigBudgetForTest();
     Unmanaged.feedEnable(100);
     Thread.sleep(150);
+  }
+
+  @AfterEach
+  public void cleanupSchedulerAfterEach() {
+    SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
   }
 
   @AfterAll
@@ -1171,10 +1177,10 @@ public class Tier3CtreSimHardwareTest {
             baseCfg.turnGearRatio(),
             baseCfg.maxLinearSpeedMps(),
             baseCfg.maxAngularSpeedRadPerSec(),
-            42.0,
+            34.0,
             baseCfg.driveSupplyLimitAmps(),
-            42.0,
-            baseCfg.turnStatorLimitAmps(),
+            34.0,
+            25.0,
             baseCfg.turnSupplyLimitAmps(),
             baseCfg.driveKp(),
             baseCfg.driveKi(),
@@ -1204,7 +1210,7 @@ public class Tier3CtreSimHardwareTest {
                 LinearSystemId.createDCMotorSystem(kraken, 0.025, rioCfg.driveGearRatio()), kraken);
         turnPlants[i] =
             new DCMotorSim(
-                LinearSystemId.createDCMotorSystem(kraken, 0.004, rioCfg.turnGearRatio()), kraken);
+                LinearSystemId.createDCMotorSystem(kraken, 0.006, rioCfg.turnGearRatio()), kraken);
         mods[i].getDriveTalon().getSimState().setSupplyVoltage(12.2);
         mods[i].getTurnTalon().getSimState().setSupplyVoltage(12.2);
         mods[i].getCancoder().getSimState().setSupplyVoltage(12.2);
@@ -1280,17 +1286,33 @@ public class Tier3CtreSimHardwareTest {
       PitSystemCheckCmd pitCheck =
           new PitSystemCheckCmd(hardwareDrive, List.of(), List.of(), 40, 8, () -> {});
       pitCheck.initialize();
+      double peakDriveStatorA = 0.0;
+      double peakTurnStatorA = 0.0;
+      double maxSubElapsedMs = 0.0;
+      long lastPhysicsNs = System.nanoTime();
       for (int loop = 0; loop < 210 && !pitCheck.isFinished(); loop++) {
         Unmanaged.feedEnable(100);
         pitCheck.execute();
+        long loopDeadlineNs = System.nanoTime() + 20_000_000L;
+        lastPhysicsNs = System.nanoTime();
         for (int sub = 0; sub < 5; sub++) {
+          Thread.sleep(4);
+          long nowNs = System.nanoTime();
+          double rawElapsedMs = (nowNs - lastPhysicsNs) / 1e6;
+          maxSubElapsedMs = Math.max(maxSubElapsedMs, rawElapsedMs);
+          double elapsedSec = Math.min(0.016, Math.max(0.001, (nowNs - lastPhysicsNs) / 1e9));
+          lastPhysicsNs = nowNs;
+          int simSteps = Math.max(1, (int) Math.ceil(elapsedSec / 0.004));
+          double stepDt = elapsedSec / simSteps;
           for (int i = 0; i < 4; i++) {
             double driveVolts = mods[i].getDriveTalon().getSimState().getMotorVoltage();
             double turnVolts = mods[i].getTurnTalon().getSimState().getMotorVoltage();
-            drivePlants[i].setInputVoltage(driveVolts);
-            turnPlants[i].setInputVoltage(turnVolts);
-            drivePlants[i].update(0.004);
-            turnPlants[i].update(0.004);
+            for (int k = 0; k < simSteps; k++) {
+              drivePlants[i].setInputVoltage(driveVolts);
+              turnPlants[i].setInputVoltage(turnVolts);
+              drivePlants[i].update(stepDt);
+              turnPlants[i].update(stepDt);
+            }
             double wheelRot = drivePlants[i].getAngularPositionRotations();
             double wheelVelRps = drivePlants[i].getAngularVelocityRPM() / 60.0;
             double turnRot = turnPlants[i].getAngularPositionRotations();
@@ -1315,10 +1337,19 @@ public class Tier3CtreSimHardwareTest {
                 .setRawPosition(turnRot - rioCfg.corners()[i].encoderOffsetRot());
             mods[i].getCancoder().getSimState().setVelocity(turnVelRps);
           }
-          Thread.sleep(4);
+          if (System.nanoTime() >= loopDeadlineNs) {
+            break;
+          }
         }
         PhoenixSignals.refreshAll();
         hardwareDrive.periodic();
+        for (int i = 0; i < 4; i++) {
+          peakDriveStatorA =
+              Math.max(
+                  peakDriveStatorA, Math.abs(hardwareDrive.getModuleDriveStatorCurrentAmps(i)));
+          peakTurnStatorA =
+              Math.max(peakTurnStatorA, Math.abs(hardwareDrive.getModuleTurnStatorCurrentAmps(i)));
+        }
       }
       pitCheck.end(false);
       assertTrue(pitCheck.isFinished(), "PitSystemCheckCmd must finish on real CTRE sim hardware");
@@ -1328,6 +1359,12 @@ public class Tier3CtreSimHardwareTest {
               + pitCheck.getSummary()
               + ", failed="
               + pitCheck.getFailedActuators()
+              + ", peakDriveA="
+              + String.format(java.util.Locale.US, "%.1f", peakDriveStatorA)
+              + ", peakTurnA="
+              + String.format(java.util.Locale.US, "%.1f", peakTurnStatorA)
+              + ", maxSubMs="
+              + String.format(java.util.Locale.US, "%.1f", maxSubElapsedMs)
               + ")");
     } finally {
       DriverStationSim.setEnabled(false);
