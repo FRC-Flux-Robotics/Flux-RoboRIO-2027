@@ -261,6 +261,7 @@ public class Robot extends LoggedRobot {
     robotContainer = new RobotContainer(identity, configDir, bootConfig, mode);
     robotContainer.getDrive().setLoopPeriodSeconds(getPeriod());
 
+    Logger.recordOutput("Robot/Identity", identity.name());
     Logger.recordOutput("Phoenix/CanConfigFailures", PhoenixUtil.getFailedConfigCallCount());
     Logger.recordOutput("Phoenix/CanConfigSkipped", PhoenixUtil.getSkippedConfigCallCount());
 

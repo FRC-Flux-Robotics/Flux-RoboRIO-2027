@@ -8,31 +8,49 @@
         "layouts": [],
         "containers": [
           {
-            "title": "Field",
+            "title": "Robot Identity",
             "x": 0.0,
             "y": 0.0,
-            "width": 640.0,
-            "height": 384.0,
-            "type": "Field",
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Text Display",
             "properties": {
-              "topic": "/AdvantageKit/RealOutputs/Drive/Pose",
+              "topic": "/AdvantageKit/RealOutputs/Robot/Identity",
               "period": 0.033,
-              "field_game": "Rebuilt",
-              "robot_width": 0.86,
-              "robot_length": 0.86,
-              "show_other_objects": true,
-              "show_trajectories": true,
-              "field_rotation": 0.0,
-              "robot_color": 4280982527,
-              "trajectory_color": 4294967295,
-              "show_robot_outside_widget": true
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Config Channel",
+            "x": 256.0,
+            "y": 0.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/FluxFig/ConfigChannel",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Config Preset",
+            "x": 512.0,
+            "y": 0.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/FluxFig/ConfigPreset",
+              "period": 0.033,
+              "show_submit_button": false
             }
           },
           {
             "title": "FluxFig Version",
-            "x": 640.0,
+            "x": 768.0,
             "y": 0.0,
-            "width": 256.0,
+            "width": 128.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
@@ -55,40 +73,93 @@
             }
           },
           {
-            "title": "BFG Battery ID",
-            "x": 640.0,
+            "title": "CAN Bus OK",
+            "x": 0.0,
             "y": 128.0,
-            "width": 256.0,
+            "width": 128.0,
+            "height": 128.0,
+            "type": "Boolean Box",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Drive/CanBusStatusOk",
+              "period": 0.033,
+              "color_when_true": 4278255360,
+              "color_when_false": 4294901760
+            }
+          },
+          {
+            "title": "CAN Util (%)",
+            "x": 128.0,
+            "y": 128.0,
+            "width": 192.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/AdvantageKit/RealOutputs/Battery/Name",
+              "topic": "/AdvantageKit/RealOutputs/Drive/CanBusUtilizationPct",
               "period": 0.033,
               "show_submit_button": false
             }
           },
           {
-            "title": "Aux CAN Bus",
+            "title": "CAN Config Fails",
+            "x": 320.0,
+            "y": 128.0,
+            "width": 192.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Phoenix/CanConfigFailures",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Odom Rate (Hz)",
+            "x": 512.0,
+            "y": 128.0,
+            "width": 192.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Drive/OdometryFrequencyHz",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Loop Time (ms)",
+            "x": 704.0,
+            "y": 128.0,
+            "width": 192.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Performance/TotalLoopMs",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Battery V (Eff)",
             "x": 896.0,
             "y": 128.0,
             "width": 192.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/AdvantageKit/RealOutputs/Battery/AuxCanBus",
+              "topic": "/AdvantageKit/RealOutputs/Power/EffectiveBatteryVoltageV",
               "period": 0.033,
               "show_submit_button": false
             }
           },
           {
-            "title": "Battery Healthy",
+            "title": "Ghost Mode",
             "x": 1088.0,
             "y": 128.0,
             "width": 192.0,
             "height": 128.0,
             "type": "Boolean Box",
             "properties": {
-              "topic": "/AdvantageKit/RealOutputs/Battery/Healthy",
+              "topic": "/AdvantageKit/RealOutputs/Superstructure/GhostModeActive",
               "period": 0.033,
               "color_when_true": 4278255360,
               "color_when_false": 4294901760
@@ -96,7 +167,7 @@
           },
           {
             "title": "Pit Check Passed",
-            "x": 640.0,
+            "x": 0.0,
             "y": 256.0,
             "width": 256.0,
             "height": 128.0,
@@ -110,15 +181,121 @@
           },
           {
             "title": "Pit Check Summary",
-            "x": 896.0,
+            "x": 256.0,
             "y": 256.0,
-            "width": 384.0,
+            "width": 512.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
               "topic": "/AdvantageKit/RealOutputs/PitCheck/Summary",
               "period": 0.033,
               "show_submit_button": false
+            }
+          },
+          {
+            "title": "Wheel Radius (m)",
+            "x": 768.0,
+            "y": 256.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Drive/WheelRadiusCharacterizationMeters",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Gyro Yaw Rate (rad/s)",
+            "x": 1024.0,
+            "y": 256.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/Drive/Gyro/YawVelocityRadPerSec",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "BFG Battery ID",
+            "x": 0.0,
+            "y": 384.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Battery/Name",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Aux CAN Bus",
+            "x": 256.0,
+            "y": 384.0,
+            "width": 192.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Battery/AuxCanBus",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "BFG Healthy",
+            "x": 448.0,
+            "y": 384.0,
+            "width": 192.0,
+            "height": 128.0,
+            "type": "Boolean Box",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Battery/Healthy",
+              "period": 0.033,
+              "color_when_true": 4278255360,
+              "color_when_false": 4294901760
+            }
+          },
+          {
+            "title": "Camera Count",
+            "x": 640.0,
+            "y": 384.0,
+            "width": 192.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Vision/CameraCount",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Operating Mode",
+            "x": 832.0,
+            "y": 384.0,
+            "width": 224.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Robot/OperatingMode",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "FluxFig Modified",
+            "x": 1056.0,
+            "y": 384.0,
+            "width": 224.0,
+            "height": 128.0,
+            "type": "Boolean Box",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/FluxFig/Modified",
+              "period": 0.033,
+              "color_when_true": 4294944000,
+              "color_when_false": 4278255360
             }
           }
         ]
@@ -231,55 +408,81 @@
         "layouts": [],
         "containers": [
           {
-            "title": "Joystick Deadband",
+            "title": "Joystick Sensitivity",
             "x": 0.0,
             "y": 0.0,
             "width": 256.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/Tuning/Drive/JoystickCurve/Deadband",
+              "topic": "/FluxFig/Tuning/parameters/joystickSensitivity",
               "period": 0.033,
               "show_submit_button": true
             }
           },
           {
-            "title": "Joystick Knee Input",
+            "title": "Rotation Sensitivity",
             "x": 256.0,
             "y": 0.0,
             "width": 256.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/Tuning/Drive/JoystickCurve/KneeInput",
+              "topic": "/FluxFig/Tuning/parameters/rotationSensitivity",
               "period": 0.033,
               "show_submit_button": true
             }
           },
           {
-            "title": "Joystick Knee Output",
+            "title": "Swerve Drive kP",
             "x": 512.0,
             "y": 0.0,
             "width": 256.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/Tuning/Drive/JoystickCurve/KneeOutput",
+              "topic": "/FluxFig/Tuning/mechanisms/SwerveDriveFL/kP",
               "period": 0.033,
               "show_submit_button": true
             }
           },
           {
-            "title": "Joystick Max Output",
-            "x": 768.0,
-            "y": 0.0,
+            "title": "Runtime Max Linear (m/s)",
+            "x": 0.0,
+            "y": 128.0,
             "width": 256.0,
             "height": 128.0,
             "type": "Text Display",
             "properties": {
-              "topic": "/Tuning/Drive/JoystickCurve/MaxOutput",
+              "topic": "/AdvantageKit/RealOutputs/Drive/RuntimeMaxLinearSpeedMps",
               "period": 0.033,
-              "show_submit_button": true
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Runtime Max Angular (rad/s)",
+            "x": 256.0,
+            "y": 128.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Drive/RuntimeMaxAngularSpeedRadPerSec",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Runtime Drive kP",
+            "x": 512.0,
+            "y": 128.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Drive/RuntimeDriveKp",
+              "period": 0.033,
+              "show_submit_button": false
             }
           }
         ]

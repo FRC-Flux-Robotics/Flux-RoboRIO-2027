@@ -197,6 +197,26 @@ public class Tier1ArchitectureHygieneTest {
     assertTrue(
         testJson.contains("/AdvantageKit/RealOutputs/PitCheck/Passed"),
         "elastic-test.json must bind to AdvantageKit PitCheck/Passed");
+    for (String requiredTopic :
+        List.of(
+            "/AdvantageKit/RealOutputs/Robot/Identity",
+            "/AdvantageKit/RealOutputs/Phoenix/CanConfigFailures",
+            "/AdvantageKit/RealOutputs/Drive/CanBusStatusOk",
+            "/AdvantageKit/RealOutputs/Drive/CanBusUtilizationPct",
+            "/AdvantageKit/RealOutputs/Drive/OdometryFrequencyHz",
+            "/AdvantageKit/RealOutputs/Performance/TotalLoopMs",
+            "/AdvantageKit/RealOutputs/Power/EffectiveBatteryVoltageV",
+            "/AdvantageKit/RealOutputs/Drive/WheelRadiusCharacterizationMeters",
+            "/AdvantageKit/Drive/Gyro/YawVelocityRadPerSec",
+            "/FluxFig/Tuning/parameters/joystickSensitivity",
+            "/FluxFig/Tuning/parameters/rotationSensitivity")) {
+      assertTrue(
+          testJson.contains(requiredTopic),
+          "elastic-test.json must bind to live bring-up topic " + requiredTopic);
+    }
+    assertFalse(
+        testJson.contains("/Tuning/Drive/JoystickCurve/"),
+        "elastic-test.json must not reference dead /Tuning/Drive/JoystickCurve/* topics");
     assertTrue(
         !compJson.contains("/Preferences") && !testJson.contains("/Preferences"),
         "Elastic layouts must not reference legacy /Preferences widget");
