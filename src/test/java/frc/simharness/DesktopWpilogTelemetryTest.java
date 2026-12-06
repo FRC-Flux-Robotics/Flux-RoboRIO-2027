@@ -69,7 +69,7 @@ public class DesktopWpilogTelemetryTest {
     RobotIdentity expectedIdentity =
         (requestedIdentityProp != null && !requestedIdentityProp.isBlank())
             ? RobotIdentity.valueOf(requestedIdentityProp.trim().toUpperCase(Locale.ROOT))
-            : RobotIdentity.FUEL;
+            : RobotIdentity.DEFAULT_FALLBACK;
     long expectedCameraCount =
         FluxFig.load(Paths.get("src/main/deploy/configs"), expectedIdentity.name())
             .getCamerasForRobot(expectedIdentity.name())

@@ -812,6 +812,13 @@ public class M4SafetyAndGuardsTest {
     try {
       System.setProperty("flux.robotIdentity", "CHASSIS_99_TYPO");
       RobotIdentity.DetectionResult result = RobotIdentity.detectResult();
+      assertEquals(
+          RobotIdentity.CHASSIS_3,
+          result.identity(),
+          "Unrecognized serial/typo must fall back to bare-drivetrain CHASSIS_3");
+      assertTrue(
+          result.usedFallback(),
+          "Unrecognized serial/typo must mark fallback source (got " + result.source() + ")");
       assertTrue(
           result.warning().contains("CHASSIS_99_TYPO"),
           "Invalid -Dflux.robotIdentity typo must be named explicitly in warning: "

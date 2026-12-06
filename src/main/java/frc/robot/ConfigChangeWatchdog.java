@@ -54,7 +54,7 @@ public class ConfigChangeWatchdog {
    * identity}, and rejecting mismatched base-profile directives cleanly.
    */
   public static FluxFig loadBootConfig(Path configDir, RobotIdentity identity) {
-    RobotIdentity safeId = (identity != null) ? identity : RobotIdentity.FUEL;
+    RobotIdentity safeId = (identity != null) ? identity : RobotIdentity.DEFAULT_FALLBACK;
     ActiveProfileDirective directive = readActiveProfileDirective(configDir);
     if (directive != null && directive.profile() != null && !directive.profile().isBlank()) {
       String rawProfile = directive.profile().trim();

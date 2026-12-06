@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
  * Fleet robot identities for FRC Team 10413 (FLUX Robotics), resolving via NI roboRIO / SystemCore
  * hardware hex serial map, persistent identity tag files ({@code /home/lvuser/robot-identity.txt}
  * and {@code /home/systemcore/robot-identity.txt}), deploy tag, Linux device-tree serial, and
- * legacy HAL serial/comments before falling back loudly to the roboRIO-safe {@link #FUEL} profile.
+ * legacy HAL serial/comments before falling back loudly to the bare-drivetrain {@link #CHASSIS_3}
+ * profile (Ghost Superstructure, 0 cameras).
  */
 public enum RobotIdentity {
   COMP_2027,
@@ -31,10 +32,16 @@ public enum RobotIdentity {
   CORAL,
   CHASSIS_3;
 
+  /** Safe fallback profile when no serial map entry or identity file matches (0 mechs, 0 cams). */
+  public static final RobotIdentity DEFAULT_FALLBACK = CHASSIS_3;
+
+  /** Resolution source token recorded whenever {@link #DEFAULT_FALLBACK} is used. */
+  public static final String DEFAULT_FALLBACK_SOURCE = "DEFAULT_CHASSIS_3";
+
   /** Immutable identity detection result returned by {@link #detectResult()}. */
   public record DetectionResult(RobotIdentity identity, String source, String warning) {
     public boolean usedFallback() {
-      return "DEFAULT_FUEL".equals(source);
+      return DEFAULT_FALLBACK_SOURCE.equals(source);
     }
   }
 
@@ -54,7 +61,7 @@ public enum RobotIdentity {
   private static final Map<String, RobotIdentity> HARDWARE_SERIAL_MAP = buildHardwareSerialMap();
 
   private static final AtomicReference<DetectionResult> LAST_RESULT =
-      new AtomicReference<>(new DetectionResult(FUEL, "UNINITIALIZED", ""));
+      new AtomicReference<>(new DetectionResult(DEFAULT_FALLBACK, "UNINITIALIZED", ""));
 
   private static Map<String, RobotIdentity> buildHardwareSerialMap() {
     Map<String, RobotIdentity> map = new LinkedHashMap<>();
@@ -76,7 +83,7 @@ public enum RobotIdentity {
     }
     String combined =
         ((serial == null ? "" : serial) + " " + (comments == null ? "" : comments)).trim();
-    return parseExplicitToken(combined).orElse(FUEL);
+    return parseExplicitToken(combined).orElse(DEFAULT_FALLBACK);
   }
 
   /**
@@ -125,7 +132,7 @@ public enum RobotIdentity {
   /**
    * Resolves the active {@link RobotIdentity} across system property (sim), hardware hex serial
    * map, persistent identity tags, deploy tag, device-tree serial, and legacy HAL serial/comments
-   * before falling back loudly to {@link #FUEL}.
+   * before falling back loudly to {@link #CHASSIS_3}.
    */
   public static RobotIdentity detect() {
     return detectResult().identity();
@@ -223,11 +230,11 @@ public enum RobotIdentity {
     String warning =
         "RobotIdentity: unrecognized controller serial '"
             + serialDisplay
-            + "' and no valid identity tag found; falling back to roboRIO-safe FUEL profile. Write"
-            + " 'FUEL' or 'CORAL' to /home/lvuser/robot-identity.txt (or add serial to"
-            + " HARDWARE_SERIAL_MAP).";
+            + "' and no valid identity tag found; falling back to bare-drivetrain CHASSIS_3"
+            + " profile (Ghost Superstructure, 0 cameras). Write 'CHASSIS_3', 'FUEL', or 'CORAL'"
+            + " to /home/lvuser/robot-identity.txt (or add serial to HARDWARE_SERIAL_MAP).";
     DriverStation.reportError(warning, false);
-    return recordResult(new DetectionResult(FUEL, "DEFAULT_FUEL", warning));
+    return recordResult(new DetectionResult(DEFAULT_FALLBACK, DEFAULT_FALLBACK_SOURCE, warning));
   }
 
   private static DetectionResult recordResult(DetectionResult result) {

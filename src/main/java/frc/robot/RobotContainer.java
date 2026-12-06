@@ -90,7 +90,7 @@ public class RobotContainer {
       Robot.Mode robotMode,
       FluxFig.TuningBackend tuningBackend,
       Path tmpTunedSnapshotPath) {
-    this.identity = (identity != null) ? identity : RobotIdentity.FUEL;
+    this.identity = (identity != null) ? identity : RobotIdentity.DEFAULT_FALLBACK;
     this.robotMode = (robotMode != null) ? robotMode : Robot.Mode.SIM;
     this.fluxFig =
         (preloadedFluxFig != null)

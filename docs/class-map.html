@@ -369,8 +369,8 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/RobotIdentity.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/RobotIdentity.java",
-    "lines": 346,
-    "summary": "Fleet robot identities for FRC Team 10413 (FLUX Robotics), resolving via NI roboRIO / SystemCore hardware hex serial map, persistent identity tag files (`/home/lvuser/robot-identity.txt` and `/home/systemcore/robot-identity.txt`), deploy tag, Linux device-tree serial, and legacy HAL serial/comments before falling back loudly to the roboRIO-safe FUEL profile.",
+    "lines": 353,
+    "summary": "Fleet robot identities for FRC Team 10413 (FLUX Robotics), resolving via NI roboRIO / SystemCore hardware hex serial map, persistent identity tag files (`/home/lvuser/robot-identity.txt` and `/home/systemcore/robot-identity.txt`), deploy tag, Linux device-tree serial, and legacy HAL serial/comments before falling back loudly to the bare-drivetrain CHASSIS_3 profile (Ghost Superstructure, 0 cameras).",
     "methods": [
       "boolean usedFallback()",
       "Map<String, RobotIdentity> getHardwareSerialMap()",
@@ -1741,7 +1741,7 @@
     "id": "M4SafetyAndGuardsTest",
     "name": "M4SafetyAndGuardsTest.java",
     "relPath": "src/test/java/frc/simharness/M4SafetyAndGuardsTest.java",
-    "lines": 1009,
+    "lines": 1016,
     "summary": "Focused M4.2 / QT-03 / QT-04 / QT-12 / QT-15 / Phase B behavioral guard verification suite covering dual-Kraken MechanismIOSim + VirtualBatterySim coupling, pinned `CHASSIS_3` CANcoder offsets, vision Z gate, `Superstructure` hood &amp; jam guards, injectable-clock 1970 RTC log pruning, `PitSystemCheckCmd` penultimate-loop &amp; interrupt safety, Xbox button triggers, `ShotCalibrationCmd` locale safety, empty `range_table.csv` guards, `RobotIdentity.detectResult()` typo diagnostics, and RFC-8259 PrecisionReporter JSON output.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/M4SafetyAndGuardsTest.java"
   },
@@ -1797,7 +1797,7 @@
     "id": "Tier2DeterministicSolversTest",
     "name": "Tier2DeterministicSolversTest.java",
     "relPath": "src/test/java/frc/simharness/Tier2DeterministicSolversTest.java",
-    "lines": 8182,
+    "lines": 8203,
     "summary": "Tier 2 Verification Gate: Deterministic math, FluxFig 1-cell SystemCore/roboRIO fallback, FieldPositions bijection & profiles, 10,000-vector VirtualGeofence braking, AX=XB camera solver, 2026 FUEL Superstructure state machine & shot interlocks, Task 1.4 utilities (LoggedTunableNumber, PiecewiseSensitivity, VirtualBatterySim, SafeAutoBuilder, ShotCalculator), and Task 2.1 subsystems (250 Hz Drive + ModuleIOSim, full-queue Vision + VisionIOSim, MechanismIOSim, and Ghost Superstructure hybrid mode on CORAL/CHASSIS_3).",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier2DeterministicSolversTest.java"
   },

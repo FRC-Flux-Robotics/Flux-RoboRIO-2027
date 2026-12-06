@@ -128,7 +128,7 @@ public class DesktopReplayVerificationTest {
     RobotIdentity inputIdentity =
         (inputIdentityRaw != null && !inputIdentityRaw.isBlank())
             ? RobotIdentity.valueOf(inputIdentityRaw.trim().toUpperCase(Locale.ROOT))
-            : RobotIdentity.FUEL;
+            : RobotIdentity.DEFAULT_FALLBACK;
 
     String robotIdentity =
         (forcedIdentity != null) ? forcedIdentity.name() : System.getProperty("flux.robotIdentity");

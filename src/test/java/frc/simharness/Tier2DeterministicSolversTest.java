@@ -1288,12 +1288,12 @@ public class Tier2DeterministicSolversTest {
           RobotIdentity.CORAL,
           RobotIdentity.detect("0323EEEE", "", null, coralRioTag, null, null, serialMap));
 
-      // Unknown real hex serial must warn loudly and fall back to roboRIO-safe FUEL profile
+      // Unknown real hex serial must warn loudly and fall back to bare-drivetrain CHASSIS_3 profile
       assertEquals(
-          RobotIdentity.FUEL,
+          RobotIdentity.CHASSIS_3,
           RobotIdentity.detect("0323CAFE", "", null, null, null, null, serialMap));
       assertTrue(RobotIdentity.usedFallback(), "Unknown hex serial must flag fallback");
-      assertEquals("DEFAULT_FUEL", RobotIdentity.getLastResolutionSource());
+      assertEquals(RobotIdentity.DEFAULT_FALLBACK_SOURCE, RobotIdentity.getLastResolutionSource());
       assertTrue(
           RobotIdentity.getLastWarningMessage().contains("0323CAFE"),
           "Fallback error must name the unrecognized hex serial");
@@ -1596,7 +1596,13 @@ public class Tier2DeterministicSolversTest {
   public void testDisableWhileShootingReturnsToIdleOnNextEnable() throws Exception {
     Path tmpDir = Files.createTempDirectory("flux-blk03-test");
     String prevLogDir = System.getProperty("flux.logDir");
+    String prevIdentity = System.getProperty("flux.robotIdentity");
     System.setProperty("flux.logDir", tmpDir.resolve("logs").toString());
+    System.setProperty("flux.robotIdentity", "FUEL");
+    XboxControllerSim opSim = new XboxControllerSim(1);
+    opSim.setPOV(-1);
+    opSim.setLeftBumperButton(false);
+    opSim.notifyNewData();
     try (Robot robot = new Robot(tmpDir.resolve("flux-robot-state"))) {
       DriverStationSim.setFmsAttached(false);
       DriverStationSim.setAutonomous(false);
@@ -1649,7 +1655,6 @@ public class Tier2DeterministicSolversTest {
       DriverStationSim.setTest(false);
       DriverStationSim.setEnabled(true);
       DriverStationSim.notifyNewData();
-      XboxControllerSim opSim = new XboxControllerSim(1);
       opSim.setPOV(-1);
       opSim.setLeftBumperButton(true);
       opSim.notifyNewData();
@@ -1670,6 +1675,9 @@ public class Tier2DeterministicSolversTest {
           ss.getState(),
           "Releasing LB while Disabled must trigger .ignoringDisable(true) IDLE reset");
     } finally {
+      opSim.setLeftBumperButton(false);
+      opSim.setPOV(-1);
+      opSim.notifyNewData();
       CommandScheduler.getInstance().cancelAll();
       CommandScheduler.getInstance().getDefaultButtonLoop().clear();
       DriverStationSim.setFmsAttached(false);
@@ -1680,6 +1688,11 @@ public class Tier2DeterministicSolversTest {
         System.clearProperty("flux.logDir");
       } else {
         System.setProperty("flux.logDir", prevLogDir);
+      }
+      if (prevIdentity == null) {
+        System.clearProperty("flux.robotIdentity");
+      } else {
+        System.setProperty("flux.robotIdentity", prevIdentity);
       }
       deleteTree(tmpDir);
     }
@@ -1837,22 +1850,23 @@ public class Tier2DeterministicSolversTest {
           RobotIdentity.detect("03239999", "CORAL", devTree, rioTag, scTag, deployTag, serialMap));
       assertEquals("DEVICETREE_SERIAL", RobotIdentity.getLastResolutionSource());
 
-      // Case 6: Substring noise and ambiguous comments do NOT hijack identity; fallback is FUEL
+      // Case 6: Substring noise and ambiguous comments do NOT hijack identity; fallback is
+      // CHASSIS_3
       Files.deleteIfExists(devTree);
       assertEquals(
-          RobotIdentity.FUEL,
+          RobotIdentity.CHASSIS_3,
           RobotIdentity.detect(
               "0323BEEF", "REFUELING CORALINE", devTree, rioTag, scTag, deployTag, serialMap));
       assertTrue(RobotIdentity.usedFallback());
-      assertEquals("DEFAULT_FUEL", RobotIdentity.getLastResolutionSource());
+      assertEquals(RobotIdentity.DEFAULT_FALLBACK_SOURCE, RobotIdentity.getLastResolutionSource());
       assertTrue(RobotIdentity.getLastWarningMessage().contains("0323BEEF"));
 
       assertEquals(
-          RobotIdentity.FUEL,
+          RobotIdentity.CHASSIS_3,
           RobotIdentity.detect(
               "0323DEAD", "legacy CORAL now FUEL", devTree, rioTag, scTag, deployTag, serialMap));
       assertTrue(RobotIdentity.usedFallback(), "Ambiguous multi-robot comment must not guess");
-      assertEquals("DEFAULT_FUEL", RobotIdentity.getLastResolutionSource());
+      assertEquals(RobotIdentity.DEFAULT_FALLBACK_SOURCE, RobotIdentity.getLastResolutionSource());
     } finally {
       deleteTree(tmpDir);
     }
@@ -2781,7 +2795,9 @@ public class Tier2DeterministicSolversTest {
   public void testTeleopOperatorBackReZeroAndDpadManualJog() throws Exception {
     Path tmpDir = Files.createTempDirectory("flux-cmp-c03-test");
     String prevLogDir = System.getProperty("flux.logDir");
+    String prevIdentity = System.getProperty("flux.robotIdentity");
     System.setProperty("flux.logDir", tmpDir.resolve("logs").toString());
+    System.setProperty("flux.robotIdentity", "FUEL");
     try (Robot robot = new Robot(tmpDir.resolve("flux-robot-state"))) {
       DriverStationSim.setFmsAttached(false);
       DriverStationSim.setAutonomous(false);
@@ -2883,6 +2899,11 @@ public class Tier2DeterministicSolversTest {
         System.clearProperty("flux.logDir");
       } else {
         System.setProperty("flux.logDir", prevLogDir);
+      }
+      if (prevIdentity == null) {
+        System.clearProperty("flux.robotIdentity");
+      } else {
+        System.setProperty("flux.robotIdentity", prevIdentity);
       }
       deleteTree(tmpDir);
     }

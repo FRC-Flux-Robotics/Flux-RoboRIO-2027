@@ -1,5 +1,10 @@
 # FLUX 10413 — Student Changelog (`STUDENT-CHANGELOG.md`)
 
+## 2026-12-06 — Bare-Drivetrain `CHASSIS_3` Fallback Identity (`DEFAULT_CHASSIS_3`)
+* **🔧 What Changed:** Changed `RobotIdentity.DEFAULT_FALLBACK` (and null-identity guards in `RobotContainer` and `ConfigChangeWatchdog`) from `FUEL` to `CHASSIS_3` (`DEFAULT_CHASSIS_3`), updating identity fallback tests and `AGENTS.md`.
+* **🎮 How It Affects Sim/Robot:** A virgin or freshly re-imaged roboRIO with no `/home/lvuser/robot-identity.txt` or `HARDWARE_SERIAL_MAP` entry now boots safely in `CHASSIS_3` Ghost Superstructure mode (`0` cameras, zero real `"Mech"` CAN traffic, bare-drivetrain controls) instead of trying to talk to 6 nonexistent `FUEL` mechanisms while still reporting a clear Driver Station error.
+* **🎯 What to Try Next:** Run `./gradlew updateStudentDocs spotlessCheck test verifyReplay verifyWpilog -PdurationSec=10 build buildFluxPkg` and confirm default desktop simulation boots as `CHASSIS_3`.
+
 ## 2026-12-06 — `CHASSIS_3` Bring-Up Dashboard (`elastic-test.json`) & Live `Robot/Identity` Output
 * **🔧 What Changed:** Published `Robot/Identity` as a live AdvantageKit output in `Robot.robotInit()`; rebuilt `elastic-test.json`'s `Setup` tab so every Phase 3 bring-up check (`Robot/Identity`, `FluxFig/ConfigChannel`, `FluxFig/ConfigPreset`, `Drive/CanBusStatusOk`, `Drive/CanBusUtilizationPct`, `Phoenix/CanConfigFailures`, `Drive/OdometryFrequencyHz`, `Performance/TotalLoopMs`, `Power/EffectiveBatteryVoltageV`, `Drive/WheelRadiusCharacterizationMeters`, `Drive/Gyro/YawVelocityRadPerSec`) sits on one screen; replaced the 4 dead `/Tuning/Drive/JoystickCurve/*` widgets on `Drive Style` with live `/FluxFig/Tuning/*` and runtime drive readbacks; and pinned these live topics in `Tier1ArchitectureHygieneTest`.
 * **🎮 How It Affects Sim/Robot:** Opening `elastic-test.json` during blocks bring-up and outdoor driving now shows every required health, CAN, loop-time, and calibration tile in one view with zero dead widgets.
