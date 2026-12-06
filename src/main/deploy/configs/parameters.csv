@@ -15,7 +15,7 @@ driveSlipCurrentAmps,60.0,60.0,60.0,60.0,,,,
 brownoutShedThresholdVolts,7.5,7.5,7.5,7.5,,,,
 joystickSensitivity,0.80,,,,,,,
 rotationSensitivity,1.00,,,,,,,
-pigeonId,20,20,20,20,20,,24,24
+pigeonId,20,20,20,20,20,,24,12
 trackWidthMeters,0.56515,0.56515,0.56515,0.56515,0.56515,,0.5969,0.6812788
 wheelBaseMeters,0.56515,0.56515,0.56515,0.56515,0.56515,,0.5969,0.4780788
 wheelRadiusMeters,0.0508,0.0508,0.0508,0.0508,0.0508,,0.0508,0.0508

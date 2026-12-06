@@ -1,5 +1,10 @@
 # FLUX 10413 — Student Changelog (`STUDENT-CHANGELOG.md`)
 
+## 2026-12-06 — Confirmed `CHASSIS_3` Physical CAN IDs (`0`–`12`)
+* **🔧 What Changed:** Updated `CHASSIS_3` swerve CAN IDs in [`swerve_modules.csv`](src/main/deploy/configs/swerve_modules.csv) (`FR` drive `2` / steer `1` / encoder `0`, `FL` drive `5` / steer `4` / encoder `3`, `BR` drive `8` / steer `7` / encoder `6`, `BL` drive `11` / steer `10` / encoder `9`) and `pigeonId = 12` in [`parameters.csv`](src/main/deploy/configs/parameters.csv), and recorded `releases.csv` `v7` (`87ad3d87`). Existing `CORAL` placeholder CANcoder offsets and motor inversions remain in place until Phase 2.2 Tuner X polarity checks and straightedge zeroing.
+* **🎮 How It Affects Sim/Robot:** `CHASSIS_3` now addresses the real swerve TalonFXs, CANcoders, and Pigeon 2 on `"Drivetrain"` instead of copied `CORAL` IDs; wait to enable on wheels until Tuner X straightedge `MagnetOffset` values and `+1.5 V` polarity flags replace the placeholders in `swerve_modules.csv` (booting writes `encoderOffsetRot` to CANcoder flash).
+* **🎯 What to Try Next:** Run `./gradlew updateStudentDocs spotlessCheck test verifyReplay verifyWpilog -PdurationSec=10 -ProbotIdentity=CHASSIS_3 build buildFluxPkg` and complete Phase 2.2 polarity + straightedge zeroing in Phoenix Tuner X.
+
 ## 2026-12-06 — Bare-Drivetrain `CHASSIS_3` Fallback Identity (`DEFAULT_CHASSIS_3`)
 * **🔧 What Changed:** Changed `RobotIdentity.DEFAULT_FALLBACK` (and null-identity guards in `RobotContainer` and `ConfigChangeWatchdog`) from `FUEL` to `CHASSIS_3` (`DEFAULT_CHASSIS_3`), updating identity fallback tests and `AGENTS.md`.
 * **🎮 How It Affects Sim/Robot:** A virgin or freshly re-imaged roboRIO with no `/home/lvuser/robot-identity.txt` or `HARDWARE_SERIAL_MAP` entry now boots safely in `CHASSIS_3` Ghost Superstructure mode (`0` cameras, zero real `"Mech"` CAN traffic, bare-drivetrain controls) instead of trying to talk to 6 nonexistent `FUEL` mechanisms while still reporting a clear Driver Station error.
