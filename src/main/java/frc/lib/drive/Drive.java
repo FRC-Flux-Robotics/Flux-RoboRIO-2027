@@ -420,10 +420,15 @@ public class Drive extends SubsystemBase {
    * CarpetSlipSim}, and brownout / steer-fault scaling.
    */
   public void runVelocity(ChassisSpeeds speeds) {
-    runVelocityInternal(speeds, true);
+    runVelocityInternal(speeds, true, false, false, 0.0);
   }
 
-  private void runVelocityInternal(ChassisSpeeds speeds, boolean applyProfileGeofence) {
+  private void runVelocityInternal(
+      ChassisSpeeds speeds,
+      boolean applyProfileGeofence,
+      boolean useExplicitGeofenceArgs,
+      boolean explicitDeadManHeld,
+      double explicitTagAgeSec) {
     if (speeds == null
         || !Double.isFinite(speeds.vxMetersPerSecond)
         || !Double.isFinite(speeds.vyMetersPerSecond)
@@ -441,22 +446,32 @@ public class Drive extends SubsystemBase {
     }
 
     ChassisSpeeds workingSpeeds = speeds;
-    if (applyProfileGeofence) {
-      FieldFrame frame = fieldFrameSupplier.get();
-      if (frame.effectiveFieldProfile() != FieldProfile.FULL_FIELD) {
-        Pose2d pose = getPose();
-        ChassisSpeeds fieldSpeeds =
-            ChassisSpeeds.fromRobotRelativeSpeeds(workingSpeeds, pose.getRotation());
-        boolean deadManHeld = geofenceDeadManSupplier.getAsBoolean();
-        double tagAgeSec = getLastVisionSightAgeSec();
-        ChassisSpeeds clampedField =
-            VirtualGeofence.clampProfileSpeeds(
-                pose.getX(), pose.getY(), fieldSpeeds, deadManHeld, tagAgeSec, frame);
-        updateGeofenceBlockState(fieldSpeeds, clampedField, deadManHeld, tagAgeSec, frame);
-        workingSpeeds = ChassisSpeeds.fromFieldRelativeSpeeds(clampedField, pose.getRotation());
-      } else {
-        clearGeofenceBlockState();
-      }
+    FieldFrame geofenceFrame = applyProfileGeofence ? fieldFrameSupplier.get() : null;
+    boolean geofenceActive =
+        geofenceFrame != null && geofenceFrame.effectiveFieldProfile() != FieldProfile.FULL_FIELD;
+    Pose2d geofencePose = null;
+    boolean deadManHeld = false;
+    double tagAgeSec = 0.0;
+    if (geofenceActive) {
+      geofencePose = getPose();
+      ChassisSpeeds fieldSpeeds =
+          ChassisSpeeds.fromRobotRelativeSpeeds(workingSpeeds, geofencePose.getRotation());
+      deadManHeld =
+          useExplicitGeofenceArgs ? explicitDeadManHeld : geofenceDeadManSupplier.getAsBoolean();
+      tagAgeSec = useExplicitGeofenceArgs ? explicitTagAgeSec : getLastVisionSightAgeSec();
+      ChassisSpeeds clampedField =
+          VirtualGeofence.clampProfileSpeeds(
+              geofencePose.getX(),
+              geofencePose.getY(),
+              fieldSpeeds,
+              deadManHeld,
+              tagAgeSec,
+              geofenceFrame);
+      updateGeofenceBlockState(fieldSpeeds, clampedField, deadManHeld, tagAgeSec, geofenceFrame);
+      workingSpeeds =
+          ChassisSpeeds.fromFieldRelativeSpeeds(clampedField, geofencePose.getRotation());
+    } else if (applyProfileGeofence) {
+      clearGeofenceBlockState();
     }
 
     double demandScale = brownoutDemandScale * steerFaultSpeedScale;
@@ -506,6 +521,28 @@ public class Drive extends SubsystemBase {
         double dOmega = MathUtil.clamp(targetOmega - lastOmega, -maxAngularDv, maxAngularDv);
         cmdOmega = lastOmega + dOmega;
       }
+    }
+
+    // Re-clamp after brownout accel slew so diagonal wall stops cannot leak outward velocity.
+    if (geofenceActive && maxAccelScale < 1.0 - 1e-9) {
+      scratchTargetSpeeds.vxMetersPerSecond = cmdVx;
+      scratchTargetSpeeds.vyMetersPerSecond = cmdVy;
+      scratchTargetSpeeds.omegaRadiansPerSecond = cmdOmega;
+      ChassisSpeeds slewedField =
+          ChassisSpeeds.fromRobotRelativeSpeeds(scratchTargetSpeeds, geofencePose.getRotation());
+      ChassisSpeeds safeSlewedField =
+          VirtualGeofence.clampProfileSpeeds(
+              geofencePose.getX(),
+              geofencePose.getY(),
+              slewedField,
+              deadManHeld,
+              tagAgeSec,
+              geofenceFrame);
+      ChassisSpeeds safeSlewedRobot =
+          ChassisSpeeds.fromFieldRelativeSpeeds(safeSlewedField, geofencePose.getRotation());
+      cmdVx = safeSlewedRobot.vxMetersPerSecond;
+      cmdVy = safeSlewedRobot.vyMetersPerSecond;
+      cmdOmega = safeSlewedRobot.omegaRadiansPerSecond;
     }
 
     scratchTargetSpeeds.vxMetersPerSecond = cmdVx;
@@ -560,21 +597,9 @@ public class Drive extends SubsystemBase {
       stopOutputs();
       return;
     }
-    ChassisSpeeds safeFieldSpeeds = desiredFieldSpeeds;
-    FieldFrame frame = fieldFrameSupplier.get();
-    if (frame.effectiveFieldProfile() != FieldProfile.FULL_FIELD) {
-      Pose2d pose = getPose();
-      safeFieldSpeeds =
-          VirtualGeofence.clampProfileSpeeds(
-              pose.getX(), pose.getY(), desiredFieldSpeeds, deadManHeld, lastTagSightAgeSec, frame);
-      updateGeofenceBlockState(
-          desiredFieldSpeeds, safeFieldSpeeds, deadManHeld, lastTagSightAgeSec, frame);
-    } else {
-      clearGeofenceBlockState();
-    }
     ChassisSpeeds robotRel =
-        ChassisSpeeds.fromFieldRelativeSpeeds(safeFieldSpeeds, getPose().getRotation());
-    runVelocityInternal(robotRel, false);
+        ChassisSpeeds.fromFieldRelativeSpeeds(desiredFieldSpeeds, getPose().getRotation());
+    runVelocityInternal(robotRel, true, true, deadManHeld, lastTagSightAgeSec);
   }
 
   private void updateGeofenceBlockState(
@@ -628,7 +653,7 @@ public class Drive extends SubsystemBase {
     if (carpetSlipSim != null) {
       carpetSlipSim.reset();
     }
-    runVelocityInternal(scratchZeroSpeeds, false);
+    runVelocityInternal(scratchZeroSpeeds, false, false, false, 0.0);
   }
 
   /** Cuts drive and steer motor outputs cleanly via {@link Module#stop()} without steer snap. */

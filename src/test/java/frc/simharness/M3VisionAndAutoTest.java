@@ -746,4 +746,114 @@ public class M3VisionAndAutoTest {
       FieldPositions.setCoordinateSystem(savedCoord);
     }
   }
+
+  @Test
+  public void testDiagonalGeofenceClampHoldsUnderBrownoutAccelSlew() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+    FieldFrame shop =
+        new FieldFrame(
+            CoordinateSystem.WALL_BLUE_2026,
+            FieldProfile.SHOP_5X3,
+            FieldPositions.FIELD_LENGTH_METERS,
+            FieldPositions.FIELD_WIDTH_METERS,
+            0.0,
+            5.0,
+            0.0,
+            3.0);
+    Drive drive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            new java.util.concurrent.locks.ReentrantLock(),
+            shop,
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    try {
+      drive.setVirtualGeofenceDeadMan(() -> true);
+      drive.addVisionMeasurement(
+          new Pose2d(2.0, 1.5, Rotation2d.kZero),
+          Vision.currentTimestampSec(),
+          VecBuilder.fill(0.5, 0.5, 0.5));
+
+      // Zero yaw, runVelocity at 0.58 and 0.25 brownout acceleration scales
+      drive.setPose(new Pose2d(2.0, 1.5, Rotation2d.kZero));
+      drive.setMaxAccelerationScale(1.0);
+      drive.runVelocity(new ChassisSpeeds(1.16, 1.16, 0.0));
+      drive.setPose(new Pose2d(4.20, 1.5, Rotation2d.kZero));
+      drive.setMaxAccelerationScale(0.58);
+      drive.runVelocity(new ChassisSpeeds(1.16, 1.16, 0.0));
+      ChassisSpeeds cmd58 = drive.getLastCommandedSpeeds();
+      assertTrue(
+          cmd58.vxMetersPerSecond <= 1e-6,
+          "Brownout slew must not leak outward +X velocity past SHOP_5X3 bound (got vx="
+              + cmd58.vxMetersPerSecond
+              + ")");
+      assertTrue(
+          cmd58.vyMetersPerSecond > 0.5,
+          "Lateral wall-sliding vy must remain active (got vy=" + cmd58.vyMetersPerSecond + ")");
+
+      // Rotated yaw (37 deg) via runFieldRelative at MIN_ACCEL_SCALE = 0.25
+      Rotation2d yaw = Rotation2d.fromDegrees(37.0);
+      drive.setPose(new Pose2d(2.0, 1.5, yaw));
+      drive.setMaxAccelerationScale(1.0);
+      drive.runFieldRelative(new ChassisSpeeds(2.0, 2.0, 0.0), true, 0.05);
+      drive.setPose(new Pose2d(4.20, 1.5, yaw));
+      drive.setMaxAccelerationScale(0.25);
+      for (int i = 0; i < 10; i++) {
+        drive.runFieldRelative(new ChassisSpeeds(2.0, 2.0, 0.0), true, 0.05);
+        ChassisSpeeds fieldCmd =
+            ChassisSpeeds.fromRobotRelativeSpeeds(drive.getLastCommandedSpeeds(), yaw);
+        assertTrue(
+            fieldCmd.vxMetersPerSecond <= 1e-6,
+            "Rotated runFieldRelative must not leak outward +X velocity under slew (tick="
+                + i
+                + ", vx="
+                + fieldCmd.vxMetersPerSecond
+                + ")");
+      }
+    } finally {
+      CommandScheduler.getInstance().unregisterSubsystem(drive);
+    }
+
+    // HALF_FIELD_BLUE boundary under brownout slew
+    FieldFrame halfBlue =
+        new FieldFrame(
+            CoordinateSystem.WALL_BLUE_2026,
+            FieldProfile.HALF_FIELD_BLUE,
+            FieldPositions.FIELD_LENGTH_METERS,
+            FieldPositions.FIELD_WIDTH_METERS,
+            -2.5,
+            2.5,
+            -1.5,
+            1.5);
+    Drive halfDrive =
+        new Drive(
+            cfg,
+            new GyroIO() {},
+            new java.util.concurrent.locks.ReentrantLock(),
+            halfBlue,
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    try {
+      double safeMaxX = halfBlue.halfFieldLengthMeters() - VirtualGeofence.TOTAL_CLEARANCE_METERS;
+      halfDrive.setPose(new Pose2d(safeMaxX - 1.0, 4.0, Rotation2d.kZero));
+      halfDrive.setMaxAccelerationScale(1.0);
+      halfDrive.runVelocity(new ChassisSpeeds(2.0, 2.0, 0.0));
+      halfDrive.setPose(new Pose2d(safeMaxX + 0.05, 4.0, Rotation2d.kZero));
+      halfDrive.setMaxAccelerationScale(0.25);
+      halfDrive.runVelocity(new ChassisSpeeds(2.0, 2.0, 0.0));
+      assertTrue(
+          halfDrive.getLastCommandedSpeeds().vxMetersPerSecond <= 1e-6,
+          "HALF_FIELD_BLUE must clamp outward +X velocity after brownout slew (got vx="
+              + halfDrive.getLastCommandedSpeeds().vxMetersPerSecond
+              + ")");
+    } finally {
+      CommandScheduler.getInstance().unregisterSubsystem(halfDrive);
+    }
+  }
 }

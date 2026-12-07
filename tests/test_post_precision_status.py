@@ -1,6 +1,7 @@
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -94,6 +95,58 @@ class TestPostPrecisionStatus(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, 1)
             finally:
                 os.chdir(cwd)
+
+    def test_git_resolved_env_quotes_shell_metacharacters_and_sanitizes_short_sha(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = os.getcwd()
+            pwn_marker = pathlib.Path(tmp) / "pwned"
+            malicious_branch = f"feat/x$(touch {pwn_marker});'`id`'"
+            prev_env = {
+                k: os.environ.get(k) for k in ("BRANCH_NAME", "COMMIT_SHA", "GH_REPO", "GITHUB_TOKEN")
+            }
+            try:
+                os.chdir(tmp)
+                pathlib.Path("build").mkdir()
+                pathlib.Path("build/gradle-exit-code.txt").write_text("0\n", encoding="utf-8")
+                scorecard = {
+                    "entries": [
+                        {"id": f"t{i}", "tier": i, "measured": 1.0, "passed": True}
+                        for i in range(1, 6)
+                    ]
+                }
+                pathlib.Path("build/precision-scorecard.json").write_text(
+                    json.dumps(scorecard), encoding="utf-8"
+                )
+                os.environ["BRANCH_NAME"] = malicious_branch
+                os.environ["COMMIT_SHA"] = "../../bad;id"
+                os.environ["GH_REPO"] = "FRC-Flux-Robotics/Flux-RoboRIO-2027"
+                os.environ["GITHUB_TOKEN"] = ""
+                pps.main()
+
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        'set -euo pipefail; source build/git-resolved.env; '
+                        'printf "%s\\n%s\\n%s\\n" "$SHORT_SHA" "$BRANCH" "$GH_REPO"',
+                    ],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertFalse(pwn_marker.exists())
+                self.assertEqual(
+                    proc.stdout.splitlines(),
+                    ["local-dev", malicious_branch, "FRC-Flux-Robotics/Flux-RoboRIO-2027"],
+                )
+            finally:
+                os.chdir(cwd)
+                for k, v in prev_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
 
 if __name__ == "__main__":

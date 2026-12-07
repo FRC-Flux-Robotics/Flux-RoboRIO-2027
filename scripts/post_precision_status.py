@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import sys
 import urllib.error
 import urllib.request
@@ -181,7 +182,10 @@ def fail_desc(tier_num: int, entries: list[dict], gradle_rc: int) -> str:
 
 def main():
     sha, branch, gh_repo = resolve_git_metadata()
-    short_sha = sha[:8]
+    raw_short_sha = sha[:8]
+    short_sha = (
+        raw_short_sha if re.fullmatch(r"[A-Za-z0-9_-]{1,40}", raw_short_sha) else "local-dev"
+    )
     gh_run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
 
     rc_file = pathlib.Path("build/gradle-exit-code.txt")
@@ -354,8 +358,15 @@ def main():
 
     meta_out = pathlib.Path("build/git-resolved.env")
     meta_out.parent.mkdir(parents=True, exist_ok=True)
+    # POSIX-quote values because cloudbuild.yaml sources this file with GITHUB_TOKEN exported.
+    clean_sha = sha.replace("\x00", "").replace("\r", "").replace("\n", "")
+    clean_branch = branch.replace("\x00", "").replace("\r", "").replace("\n", "")
+    clean_repo = gh_repo.replace("\x00", "").replace("\r", "").replace("\n", "")
     meta_out.write_text(
-        f"SHORT_SHA={short_sha}\nFULL_SHA={sha}\nBRANCH={branch}\nGH_REPO={gh_repo}\n",
+        f"SHORT_SHA={shlex.quote(short_sha)}\n"
+        f"FULL_SHA={shlex.quote(clean_sha)}\n"
+        f"BRANCH={shlex.quote(clean_branch)}\n"
+        f"GH_REPO={shlex.quote(clean_repo)}\n",
         encoding="utf-8",
     )
     if not all_pass:
