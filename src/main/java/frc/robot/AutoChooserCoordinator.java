@@ -101,6 +101,10 @@ public final class AutoChooserCoordinator {
           "Shop 5x3 Shuttle Path", drive.followPathCommand("Shop_Center_Shuttle"));
       autoChooser.addOption(
           "Pre-Kickoff 2-Piece Template", drive.followPathCommand("PreKickoff_2Piece_Template"));
+    } else {
+      for (var entry : StudentAutoRoutines.createChassisBringupAutos(drive).entrySet()) {
+        autoChooser.addOption(entry.getKey(), entry.getValue());
+      }
     }
 
     PitSystemCheckCmd pitCheck = pitSystemCheckFactory.get();

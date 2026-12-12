@@ -25,6 +25,8 @@ public class DriveToPose extends Command {
   private final Drive drive;
   private final Supplier<Pose2d> targetPoseSupplier;
   private final BooleanSupplier deadManHeldSupplier;
+  private final double maxLinearSpeedCapMps;
+  private final double maxAngularSpeedCapRadPerSec;
 
   private final ProfiledPIDController xController;
   private final ProfiledPIDController yController;
@@ -35,17 +37,44 @@ public class DriveToPose extends Command {
   private double lastConstraintAngularRadPerSec = Double.NaN;
 
   public DriveToPose(Drive drive, Pose2d targetPose) {
-    this(drive, () -> targetPose, () -> true);
+    this(drive, () -> targetPose, () -> true, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY);
   }
 
   public DriveToPose(
       Drive drive, Supplier<Pose2d> targetPoseSupplier, BooleanSupplier deadManHeldSupplier) {
+    this(
+        drive,
+        targetPoseSupplier,
+        deadManHeldSupplier,
+        Double.POSITIVE_INFINITY,
+        Double.POSITIVE_INFINITY);
+  }
+
+  public DriveToPose(
+      Drive drive,
+      Supplier<Pose2d> targetPoseSupplier,
+      BooleanSupplier deadManHeldSupplier,
+      double maxLinearSpeedCapMps,
+      double maxAngularSpeedCapRadPerSec) {
     this.drive = drive;
     this.targetPoseSupplier = targetPoseSupplier;
     this.deadManHeldSupplier = (deadManHeldSupplier != null) ? deadManHeldSupplier : () -> true;
+    this.maxLinearSpeedCapMps =
+        (Double.isFinite(maxLinearSpeedCapMps) && maxLinearSpeedCapMps > 0.0)
+            ? maxLinearSpeedCapMps
+            : Double.POSITIVE_INFINITY;
+    this.maxAngularSpeedCapRadPerSec =
+        (Double.isFinite(maxAngularSpeedCapRadPerSec) && maxAngularSpeedCapRadPerSec > 0.0)
+            ? maxAngularSpeedCapRadPerSec
+            : Double.POSITIVE_INFINITY;
 
-    double maxV = safeConstraintLinearSpeed(drive.getMaxLinearSpeedMps());
-    double maxOmega = safeConstraintAngularSpeed(drive.getMaxAngularSpeedRadPerSec());
+    double maxV =
+        Math.min(
+            safeConstraintLinearSpeed(drive.getMaxLinearSpeedMps()), this.maxLinearSpeedCapMps);
+    double maxOmega =
+        Math.min(
+            safeConstraintAngularSpeed(drive.getMaxAngularSpeedRadPerSec()),
+            this.maxAngularSpeedCapRadPerSec);
     lastConstraintLinearMps = maxV;
     lastConstraintAngularRadPerSec = maxOmega;
 
@@ -87,7 +116,8 @@ public class DriveToPose extends Command {
   }
 
   private void refreshConstraints() {
-    double maxV = safeConstraintLinearSpeed(drive.getMaxLinearSpeedMps());
+    double maxV =
+        Math.min(safeConstraintLinearSpeed(drive.getMaxLinearSpeedMps()), maxLinearSpeedCapMps);
     if (Double.compare(maxV, lastConstraintLinearMps) != 0) {
       TrapezoidProfile.Constraints linearConstraints =
           new TrapezoidProfile.Constraints(maxV, DEFAULT_MAX_LINEAR_ACCEL_MPS2);
@@ -95,7 +125,10 @@ public class DriveToPose extends Command {
       yController.setConstraints(linearConstraints);
       lastConstraintLinearMps = maxV;
     }
-    double maxOmega = safeConstraintAngularSpeed(drive.getMaxAngularSpeedRadPerSec());
+    double maxOmega =
+        Math.min(
+            safeConstraintAngularSpeed(drive.getMaxAngularSpeedRadPerSec()),
+            maxAngularSpeedCapRadPerSec);
     if (Double.compare(maxOmega, lastConstraintAngularRadPerSec) != 0) {
       thetaController.setConstraints(
           new TrapezoidProfile.Constraints(maxOmega, DEFAULT_MAX_ANGULAR_ACCEL_RAD_PER_SEC_SQ));
@@ -117,11 +150,23 @@ public class DriveToPose extends Command {
     Pose2d current = drive.getPose();
     Pose2d target = targetPoseSupplier.get();
 
-    scratchFieldSpeeds.vxMetersPerSecond = xController.calculate(current.getX(), target.getX());
-    scratchFieldSpeeds.vyMetersPerSecond = yController.calculate(current.getY(), target.getY());
-    scratchFieldSpeeds.omegaRadiansPerSecond =
+    double vx = xController.calculate(current.getX(), target.getX());
+    double vy = yController.calculate(current.getY(), target.getY());
+    double linearNorm = Math.hypot(vx, vy);
+    if (Double.isFinite(maxLinearSpeedCapMps) && linearNorm > maxLinearSpeedCapMps) {
+      double scale = maxLinearSpeedCapMps / linearNorm;
+      vx *= scale;
+      vy *= scale;
+    }
+    double omega =
         thetaController.calculate(
             current.getRotation().getRadians(), target.getRotation().getRadians());
+    if (Double.isFinite(maxAngularSpeedCapRadPerSec)) {
+      omega = Math.max(-maxAngularSpeedCapRadPerSec, Math.min(maxAngularSpeedCapRadPerSec, omega));
+    }
+    scratchFieldSpeeds.vxMetersPerSecond = vx;
+    scratchFieldSpeeds.vyMetersPerSecond = vy;
+    scratchFieldSpeeds.omegaRadiansPerSecond = omega;
 
     drive.runFieldRelative(
         scratchFieldSpeeds, deadManHeldSupplier.getAsBoolean(), drive.getLastVisionSightAgeSec());

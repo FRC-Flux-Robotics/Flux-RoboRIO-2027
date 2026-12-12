@@ -5,6 +5,7 @@ import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Transform2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import frc.lib.commands.DriveToPose;
@@ -61,8 +62,13 @@ public final class StudentAutoRoutines {
   public static final String EXAMPLE_AUTO_NAME = "EXAMPLE: 2026 Wing Square, Circle & Shoot";
   public static final String CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME =
       "EXAMPLE: M3.4 Custom-Field Multi-Waypoint Auto";
+  public static final String BRINGUP_FORWARD_RETURN_AUTO_NAME = "Bring-Up: 2.0m Forward & Return";
+  public static final String BRINGUP_BOX_AUTO_NAME = "Bring-Up: 1.5m Box (4x 90deg Turns)";
+  public static final String BRINGUP_STRAFE_SPIN_AUTO_NAME = "Bring-Up: 1.5m Strafe & 360deg Spin";
 
   public static final double CUSTOM_WAYPOINT_CRUISE_SPEED_MPS = 2.0;
+  public static final double BRINGUP_MAX_LINEAR_SPEED_MPS = 1.5;
+  public static final double BRINGUP_MAX_ANGULAR_SPEED_RAD_PER_SEC = 2.5;
 
   private StudentAutoRoutines() {}
 
@@ -477,6 +483,91 @@ public final class StudentAutoRoutines {
         CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME,
         createCustomFieldMultiWaypointAuto(drive, superstructure, shotCalculator));
     return autos;
+  }
+
+  /**
+   * Returns short, relative-odometry bring-up autonomous routines for 0-camera chassis ({@code
+   * CHASSIS_3}). Every routine anchors to the live starting pose (zero field coordinates), caps
+   * speed to {@value #BRINGUP_MAX_LINEAR_SPEED_MPS} m/s / {@value
+   * #BRINGUP_MAX_ANGULAR_SPEED_RAD_PER_SEC} rad/s, returns to its origin, and is blocked on FMS.
+   */
+  public static Map<String, Command> createChassisBringupAutos(Drive drive) {
+    Map<String, Command> autos = new LinkedHashMap<>();
+    autos.put(BRINGUP_FORWARD_RETURN_AUTO_NAME, createBringupForwardReturnAuto(drive));
+    autos.put(BRINGUP_BOX_AUTO_NAME, createBringupBoxAuto(drive));
+    autos.put(BRINGUP_STRAFE_SPIN_AUTO_NAME, createBringupStrafeSpinAuto(drive));
+    return autos;
+  }
+
+  /** Drives +2.0 m forward from the live starting pose, pauses 0.5 s, and returns to origin. */
+  public static Command createBringupForwardReturnAuto(Drive drive) {
+    double dtSec = drive.getLoopPeriodSeconds();
+    Pose2d[] origin = {Pose2d.kZero};
+    return Commands.sequence(
+            Commands.runOnce(() -> origin[0] = drive.getPose(), drive),
+            driveFromOrigin(drive, origin, 2.0, 0.0, 0.0, 4.5),
+            waitLoopSeconds(0.5, dtSec),
+            driveFromOrigin(drive, origin, 0.0, 0.0, 0.0, 4.5))
+        .onlyIf(() -> !DriverStation.isFMSAttached())
+        .finallyDo(drive::stopOutputs)
+        .withName(BRINGUP_FORWARD_RETURN_AUTO_NAME);
+  }
+
+  /** Traces a closed 1.5 m x 1.5 m box to robot-left with four 90 deg CCW turns back to origin. */
+  public static Command createBringupBoxAuto(Drive drive) {
+    Pose2d[] origin = {Pose2d.kZero};
+    return Commands.sequence(
+            Commands.runOnce(() -> origin[0] = drive.getPose(), drive),
+            driveFromOrigin(drive, origin, 1.5, 0.0, 0.0, 3.5),
+            driveFromOrigin(drive, origin, 1.5, 0.0, 90.0, 2.5),
+            driveFromOrigin(drive, origin, 1.5, 1.5, 90.0, 3.5),
+            driveFromOrigin(drive, origin, 1.5, 1.5, 180.0, 2.5),
+            driveFromOrigin(drive, origin, 0.0, 1.5, 180.0, 3.5),
+            driveFromOrigin(drive, origin, 0.0, 1.5, -90.0, 2.5),
+            driveFromOrigin(drive, origin, 0.0, 0.0, -90.0, 3.5),
+            driveFromOrigin(drive, origin, 0.0, 0.0, 0.0, 2.5))
+        .onlyIf(() -> !DriverStation.isFMSAttached())
+        .finallyDo(drive::stopOutputs)
+        .withName(BRINGUP_BOX_AUTO_NAME);
+  }
+
+  /** Strafes +1.5 m left, completes a full 360 deg CCW spin in three 120 deg steps, and returns. */
+  public static Command createBringupStrafeSpinAuto(Drive drive) {
+    double dtSec = drive.getLoopPeriodSeconds();
+    Pose2d[] origin = {Pose2d.kZero};
+    // Three +120 deg legs avoid continuous-angle +/-180 deg branch-cut ambiguity on a 360 deg spin.
+    return Commands.sequence(
+            Commands.runOnce(() -> origin[0] = drive.getPose(), drive),
+            driveFromOrigin(drive, origin, 0.0, 1.5, 0.0, 3.5),
+            waitLoopSeconds(0.25, dtSec),
+            driveFromOrigin(drive, origin, 0.0, 1.5, 120.0, 2.5),
+            driveFromOrigin(drive, origin, 0.0, 1.5, -120.0, 2.5),
+            driveFromOrigin(drive, origin, 0.0, 1.5, 0.0, 2.5),
+            waitLoopSeconds(0.25, dtSec),
+            driveFromOrigin(drive, origin, 0.0, 0.0, 0.0, 3.5))
+        .onlyIf(() -> !DriverStation.isFMSAttached())
+        .finallyDo(drive::stopOutputs)
+        .withName(BRINGUP_STRAFE_SPIN_AUTO_NAME);
+  }
+
+  private static Command driveFromOrigin(
+      Drive drive,
+      Pose2d[] originRef,
+      double forwardMeters,
+      double leftMeters,
+      double headingDegrees,
+      double timeoutSeconds) {
+    Transform2d offset =
+        new Transform2d(forwardMeters, leftMeters, Rotation2d.fromDegrees(headingDegrees));
+    return SafeAutoBuilder.withLoopTimeout(
+        new DriveToPose(
+            drive,
+            () -> originRef[0].plus(offset),
+            () -> true,
+            BRINGUP_MAX_LINEAR_SPEED_MPS,
+            BRINGUP_MAX_ANGULAR_SPEED_RAD_PER_SEC),
+        timeoutSeconds,
+        drive.getLoopPeriodSeconds());
   }
 
   /**

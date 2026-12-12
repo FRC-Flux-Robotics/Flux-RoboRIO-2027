@@ -421,17 +421,17 @@
     "pkg": "frc.robot.autos",
     "relPath": "src/main/java/frc/robot/autos/StudentAutoRoutines.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/autos/StudentAutoRoutines.java",
-    "lines": 660,
+    "lines": 751,
     "summary": "Pure WPILib Autonomous Command Definitions for `Flux-RoboRIO-2027` (`FUEL`).",
     "methods": [
+      "String BRINGUP_BOX_AUTO_NAME = \"Bring-Up: 1.5m Box (4x 90deg Turns)\"",
       "Command createStudentDefaultAuto(",
       "Command createFixedMovesExampleAuto(",
       "Command createFullCyclePathPlannerAuto(",
       "Command createHubToDepotShowcaseAuto(",
       "Command createHubToDepotAuto(",
       "Command createLeftToDepotAuto(",
-      "Command createRightToDepotAuto(",
-      "Command createExampleSquareCircleAndShootAuto("
+      "Command createRightToDepotAuto("
     ],
     "testedBy": [
       "M3VisionAndAutoTest",
@@ -491,17 +491,17 @@
     "pkg": "frc.lib.commands",
     "relPath": "src/main/java/frc/lib/commands/DriveToPose.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/commands/DriveToPose.java",
-    "lines": 155,
+    "lines": 200,
     "summary": "Field-space holonomic ProfiledPIDController alignment command (Team 3061 / 2910 pattern) driving the robot smoothly to any target Pose2d using fused 250 Hz + vision odometry, refreshing live runtime speed constraints on {@link #initialize()}, and always passing real {@link Drive#getLastVisionSightAgeSec()} to {@link Drive#runFieldRelative}.",
     "methods": [
       "double DEFAULT_ANGLE_TOLERANCE_RAD = Math.toRadians(1.5)",
       "DriveToPose(Drive drive, Pose2d targetPose)",
       "DriveToPose(",
+      "DriveToPose(",
       "void initialize()",
       "void execute()",
       "boolean atGoal()",
-      "boolean isFinished()",
-      "void end(boolean interrupted)"
+      "boolean isFinished()"
     ],
     "testedBy": [
       "M3VisionAndAutoTest",
@@ -658,7 +658,7 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/AutoChooserCoordinator.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/AutoChooserCoordinator.java",
-    "lines": 197,
+    "lines": 201,
     "summary": "Registers PathPlanner NamedCommands (including `\"stow\"`, `\"scoreHigh\"`, `\"feed\"`, `\"setShortRange\"`, and pit-gated `\"homeHood\"`) and populates `Auto/Chooser` with safe default, vision-gated match autos, and Test-mode-only pit/SysId routines.",
     "methods": [
       "AutoChooserCoordinator(",
@@ -1733,7 +1733,7 @@
     "id": "M3VisionAndAutoTest",
     "name": "M3VisionAndAutoTest.java",
     "relPath": "src/test/java/frc/simharness/M3VisionAndAutoTest.java",
-    "lines": 859,
+    "lines": 1005,
     "summary": "Focused M3.1 / M3.4 / LC-14 verification suite covering 6-DOF AprilTag telemetry, custom `apriltags.csv` layouts, PhotonVision VisionIOSim optical pipeline with motion-blur dropout &amp; pitch perturbations, CarpetSlipSim weight transfer &amp; slip clamping, native PathPlanner `AutoBuilder` wall inset &amp; Blue/Red rotational mirroring, custom multi-waypoint autonomous execution, and radial `stopWithX()` headings.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/M3VisionAndAutoTest.java"
   },

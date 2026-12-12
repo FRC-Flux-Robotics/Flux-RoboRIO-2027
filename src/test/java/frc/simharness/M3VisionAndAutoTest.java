@@ -856,4 +856,150 @@ public class M3VisionAndAutoTest {
       CommandScheduler.getInstance().unregisterSubsystem(halfDrive);
     }
   }
+
+  @Test
+  public void testChassis3BringupAutosRunRelativeReturnToOriginRespectCapsAndBlockOnFms() {
+    CommandScheduler.getInstance().cancelAll();
+    CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+    try {
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setAutonomous(true);
+      DriverStationSim.setTest(false);
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+
+      RobotContainer chassis3 =
+          new RobotContainer(RobotIdentity.CHASSIS_3, Paths.get("src/main/deploy/configs"), true);
+      try {
+        Drive drive = chassis3.getDrive();
+        assertEquals(0, chassis3.getCameraCount());
+        assertEquals(
+            RobotContainer.SAFE_DEFAULT_AUTO_NAME,
+            chassis3.getAutonomousCommand().getName(),
+            "Safe default auto must remain the default selection on CHASSIS_3");
+
+        edu.wpi.first.wpilibj.smartdashboard.SmartDashboard.updateValues();
+        edu.wpi.first.networktables.NetworkTableInstance.getDefault().flushLocal();
+        try (var optionsSub =
+            edu.wpi.first.networktables.NetworkTableInstance.getDefault()
+                .getStringArrayTopic("/SmartDashboard/Auto/Chooser/options")
+                .subscribe(new String[0])) {
+          List<String> options = List.of(optionsSub.get());
+          assertTrue(
+              options.contains(StudentAutoRoutines.BRINGUP_FORWARD_RETURN_AUTO_NAME),
+              "Missing forward/return bring-up auto on CHASSIS_3: " + options);
+          assertTrue(
+              options.contains(StudentAutoRoutines.BRINGUP_BOX_AUTO_NAME),
+              "Missing 1.5m box bring-up auto on CHASSIS_3: " + options);
+          assertTrue(
+              options.contains(StudentAutoRoutines.BRINGUP_STRAFE_SPIN_AUTO_NAME),
+              "Missing strafe/spin bring-up auto on CHASSIS_3: " + options);
+        }
+
+        // Start from a non-zero rotated pose on STABLE (4.5 m/s) to prove relative motion & cap.
+        Pose2d startPose = new Pose2d(3.2, 2.4, Rotation2d.fromDegrees(37.0));
+        Map<String, Command> bringupAutos = StudentAutoRoutines.createChassisBringupAutos(drive);
+        assertEquals(3, bringupAutos.size());
+
+        for (var entry : bringupAutos.entrySet()) {
+          String name = entry.getKey();
+          Command cmd = entry.getValue();
+          drive.setPose(startPose);
+          cmd.initialize();
+
+          double maxExcursionM = 0.0;
+          double maxCmdLinearMps = 0.0;
+          double maxCmdOmegaRadPerSec = 0.0;
+          double cumulativeYawRad = 0.0;
+          Rotation2d prevYaw = startPose.getRotation();
+          int loops = 0;
+
+          for (; loops < 750 && !cmd.isFinished(); loops++) {
+            cmd.execute();
+            ChassisSpeeds commanded = drive.getLastCommandedSpeeds();
+            maxCmdLinearMps =
+                Math.max(
+                    maxCmdLinearMps,
+                    Math.hypot(commanded.vxMetersPerSecond, commanded.vyMetersPerSecond));
+            maxCmdOmegaRadPerSec =
+                Math.max(maxCmdOmegaRadPerSec, Math.abs(commanded.omegaRadiansPerSecond));
+            drive.periodic();
+
+            Pose2d pose = drive.getPose();
+            maxExcursionM =
+                Math.max(
+                    maxExcursionM, pose.getTranslation().getDistance(startPose.getTranslation()));
+            cumulativeYawRad += pose.getRotation().minus(prevYaw).getRadians();
+            prevYaw = pose.getRotation();
+          }
+          boolean finished = cmd.isFinished();
+          cmd.end(!finished);
+
+          assertTrue(
+              finished,
+              name + " must finish within 15s Autonomous window (ran " + loops + " loops)");
+          assertTrue(
+              maxExcursionM >= 1.40,
+              name + " must physically move >= 1.40 m (got " + maxExcursionM + " m)");
+          assertTrue(
+              maxCmdLinearMps <= StudentAutoRoutines.BRINGUP_MAX_LINEAR_SPEED_MPS + 0.05,
+              name + " exceeded bring-up linear cap (got " + maxCmdLinearMps + " m/s)");
+          assertTrue(
+              maxCmdOmegaRadPerSec
+                  <= StudentAutoRoutines.BRINGUP_MAX_ANGULAR_SPEED_RAD_PER_SEC + 0.05,
+              name + " exceeded bring-up angular cap (got " + maxCmdOmegaRadPerSec + " rad/s)");
+
+          Pose2d endPose = drive.getPose();
+          double returnErrM = endPose.getTranslation().getDistance(startPose.getTranslation());
+          double returnHeadingDeg =
+              Math.abs(endPose.getRotation().minus(startPose.getRotation()).getDegrees());
+          assertTrue(
+              returnErrM <= 0.05,
+              name + " must return within 5 cm of start pose (got " + returnErrM + " m)");
+          assertTrue(
+              returnHeadingDeg <= 3.0,
+              name + " must return within 3 deg of start heading (got " + returnHeadingDeg + ")");
+
+          if (StudentAutoRoutines.BRINGUP_STRAFE_SPIN_AUTO_NAME.equals(name)
+              || StudentAutoRoutines.BRINGUP_BOX_AUTO_NAME.equals(name)) {
+            assertEquals(
+                360.0,
+                Math.toDegrees(cumulativeYawRad),
+                12.0,
+                name + " must complete a full +360 deg CCW rotation");
+          }
+          ChassisSpeeds stopped = drive.getLastCommandedSpeeds();
+          assertEquals(0.0, Math.hypot(stopped.vxMetersPerSecond, stopped.vyMetersPerSecond), 1e-6);
+          assertEquals(0.0, stopped.omegaRadiansPerSecond, 1e-6);
+        }
+
+        // FMS safety lockout: bring-up autos must not move when FMS is attached.
+        DriverStationSim.setFmsAttached(true);
+        DriverStationSim.notifyNewData();
+        Command fmsBlocked = StudentAutoRoutines.createBringupForwardReturnAuto(drive);
+        drive.setPose(startPose);
+        fmsBlocked.initialize();
+        for (int i = 0; i < 40 && !fmsBlocked.isFinished(); i++) {
+          fmsBlocked.execute();
+          drive.periodic();
+        }
+        fmsBlocked.end(!fmsBlocked.isFinished());
+        assertEquals(
+            0.0,
+            drive.getPose().getTranslation().getDistance(startPose.getTranslation()),
+            1e-4,
+            "Bring-up auto must not move when FMS is attached");
+      } finally {
+        chassis3.close();
+      }
+    } finally {
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().getDefaultButtonLoop().clear();
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+    }
+  }
 }
