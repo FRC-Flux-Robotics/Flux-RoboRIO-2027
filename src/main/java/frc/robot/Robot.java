@@ -10,6 +10,7 @@ import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.livewindow.LiveWindow;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.CommandScheduler;
+import frc.lib.fluxfig.FluxContracts;
 import frc.lib.fluxfig.FluxFig;
 import frc.lib.util.LogFileManager;
 import frc.lib.util.LoggedTracer;
@@ -20,6 +21,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.littletonrobotics.junction.LoggedPowerDistribution;
 import org.littletonrobotics.junction.LoggedRobot;
@@ -50,8 +54,14 @@ public class Robot extends LoggedRobot {
       Path configDir,
       RobotIdentity identity,
       String identitySource,
+      boolean invalidIdentityTag,
       FluxFig bootConfig,
-      double loopPeriodSec) {}
+      List<String> bootErrors,
+      double loopPeriodSec) {
+    boolean isValid() {
+      return bootConfig != null && bootErrors.isEmpty();
+    }
+  }
 
   /** Safe SCHED_FIFO priority (1 rather than 99) preventing Linux RT worker starvation (-1003). */
   public static final int MAIN_THREAD_RT_PRIORITY = 1;
@@ -62,7 +72,8 @@ public class Robot extends LoggedRobot {
   public static final double ROBORIO_BROWNOUT_VOLTAGE_V = 6.0;
 
   /** Atomic robot-side lockout state file checked by {@code FluxTray} SSH pre-flight guards. */
-  public static final Path DEFAULT_ROBOT_STATE_FILE = Path.of("/tmp/flux-robot-state");
+  public static final Path DEFAULT_ROBOT_STATE_FILE =
+      Path.of(FluxContracts.ROBOT_STATE_HEARTBEAT_REMOTE_PATH);
 
   /** Monotonic 250 ms pacing interval for {@code /tmp/flux-robot-state} heartbeat writes. */
   public static final double ROBOT_STATE_HEARTBEAT_INTERVAL_SEC = 0.25;
@@ -127,20 +138,44 @@ public class Robot extends LoggedRobot {
         (deployDirOverride != null) ? deployDirOverride : Filesystem.getDeployDirectory().toPath();
     Path configDir = deployDir.resolve("configs");
     RobotIdentity detected = RobotIdentity.detect();
-    String source = RobotIdentity.getLastDetectionResult().source();
-    FluxFig bootConfig;
+    RobotIdentity.DetectionResult idResult = RobotIdentity.getLastDetectionResult();
+    if (deployDirOverride != null && !idResult.hasInvalidTag() && idResult.usedFallback()) {
+      Path overrideTag = deployDirOverride.resolve(FluxContracts.ROBOT_IDENTITY_FILENAME);
+      if (Files.exists(overrideTag)) {
+        idResult = RobotIdentity.detectResult("", "", null, null, null, overrideTag, Map.of());
+        detected = idResult.identity();
+      }
+    }
+    String source = idResult.source();
+    boolean invalidIdentityTag = idResult.hasInvalidTag();
+    List<String> bootErrors = new ArrayList<>();
+    if (invalidIdentityTag) {
+      bootErrors.add(idResult.warning());
+    }
+    FluxFig bootConfig = null;
     double periodSec = 0.020;
     try {
       bootConfig = ConfigChangeWatchdog.loadBootConfig(configDir, detected);
-      periodSec = Math.max(0.002, RobotContainer.parseLoopPeriodMs(bootConfig) / 1000.0);
     } catch (Exception ex) {
-      DriverStation.reportError(
-          "Robot: failed to load FluxFig boot config (" + ex.getMessage() + "); retrying base.",
-          false);
-      bootConfig = FluxFig.loadBaseProfileIgnoringDirective(configDir, detected.name());
+      bootErrors.add("Failed to load FluxFig boot config: " + ex.getMessage());
+    }
+    if (bootConfig != null) {
+      try {
+        bootErrors.addAll(ConfigChangeWatchdog.validateBootConfig(bootConfig, detected));
+      } catch (RuntimeException ex) {
+        bootErrors.add("FluxFig validateStrict() threw: " + ex.getMessage());
+      }
       periodSec = Math.max(0.002, RobotContainer.parseLoopPeriodMs(bootConfig) / 1000.0);
     }
-    return new BootContext(deployDir, configDir, detected, source, bootConfig, periodSec);
+    return new BootContext(
+        deployDir,
+        configDir,
+        detected,
+        source,
+        invalidIdentityTag,
+        bootConfig,
+        List.copyOf(bootErrors),
+        periodSec);
   }
 
   public static Mode resolveMode(boolean isRealRobot, Path replayLogPath) {
@@ -206,23 +241,36 @@ public class Robot extends LoggedRobot {
     Path configDir = bootContext.configDir();
     deployedGitSha = LogFileManager.readDeployedGitSha(deployDir);
     FluxFig bootConfig = bootContext.bootConfig();
+    boolean bootValid = bootContext.isValid();
     FluxFig.ActiveProfileDirective bootDirective =
         ConfigChangeWatchdog.readActiveProfileDirective(configDir);
+    String reportedIdentity = bootContext.invalidIdentityTag() ? "UNKNOWN" : identity.name();
     String bootConfigChannel =
-        ConfigChangeWatchdog.resolveBootConfigChannel(bootDirective, bootConfig);
+        bootConfig != null
+            ? ConfigChangeWatchdog.resolveBootConfigChannel(bootDirective, bootConfig)
+            : "INVALID";
     String bootConfigPreset =
-        ConfigChangeWatchdog.resolveBootConfigPreset(bootDirective, bootConfig);
+        bootConfig != null
+            ? ConfigChangeWatchdog.resolveBootConfigPreset(bootDirective, bootConfig)
+            : "INVALID";
+    String bootConfigSha = bootConfig != null ? bootConfig.getConfigSha256() : "INVALID";
+    String bootProfile =
+        bootContext.invalidIdentityTag()
+            ? "UNKNOWN"
+            : (bootConfig != null ? bootConfig.getActiveProfile() : identity.name());
+    String bootVersion = bootConfig != null ? bootConfig.getEffectiveVersion() : "INVALID";
 
     // Record all immutable boot metadata BEFORE Logger.start() so WPILOG headers capture it.
     Logger.recordMetadata("RobotMode", mode.name());
     Logger.recordMetadata(
         "LogDirectory", LogFileManager.sanitizeLogDirectoryForMetadata(logDir, mode == Mode.REAL));
     Logger.recordMetadata("GitSHA", deployedGitSha);
-    Logger.recordMetadata("RobotIdentity", identity.name());
+    Logger.recordMetadata("RobotIdentity", reportedIdentity);
     Logger.recordMetadata("RobotIdentitySource", bootContext.identitySource());
-    Logger.recordMetadata("ConfigSHA256", bootConfig.getConfigSha256());
-    Logger.recordMetadata("FluxFigProfile", bootConfig.getActiveProfile());
-    Logger.recordMetadata("FluxFigVersion", bootConfig.getEffectiveVersion());
+    Logger.recordMetadata("ConfigSHA256", bootConfigSha);
+    Logger.recordMetadata("ConfigValid", Boolean.toString(bootValid));
+    Logger.recordMetadata("FluxFigProfile", bootProfile);
+    Logger.recordMetadata("FluxFigVersion", bootVersion);
     Logger.recordMetadata("ConfigChannel", bootConfigChannel);
     Logger.recordMetadata("ConfigPreset", bootConfigPreset);
 
@@ -258,10 +306,19 @@ public class Robot extends LoggedRobot {
       LoggedPowerDistribution.getInstance();
     }
 
-    robotContainer = new RobotContainer(identity, configDir, bootConfig, mode);
-    robotContainer.getDrive().setLoopPeriodSeconds(getPeriod());
+    String bootErrorSummary = bootValid ? "" : formatBootErrorSummary();
+    if (bootValid) {
+      robotContainer = new RobotContainer(identity, configDir, bootConfig, mode);
+      robotContainer.getDrive().setLoopPeriodSeconds(getPeriod());
+    } else {
+      robotContainer = null;
+      DriverStation.reportError(bootErrorSummary, false);
+    }
 
-    Logger.recordOutput("Robot/Identity", identity.name());
+    Logger.recordOutput("Robot/Identity", reportedIdentity);
+    Logger.recordOutput("Robot/IdentitySource", bootContext.identitySource());
+    Logger.recordOutput("FluxFig/ConfigValid", bootValid);
+    Logger.recordOutput("FluxFig/ConfigValidationError", bootErrorSummary);
     Logger.recordOutput("Phoenix/CanConfigFailures", PhoenixUtil.getFailedConfigCallCount());
     Logger.recordOutput("Phoenix/CanConfigSkipped", PhoenixUtil.getSkippedConfigCallCount());
 
@@ -271,8 +328,10 @@ public class Robot extends LoggedRobot {
     }
 
     if (mode != Mode.REPLAY && !Logger.hasReplaySource()) {
-      robotContainer.warmupBeforeCompetitionLoop();
-      refreshRunMetaJson();
+      if (robotContainer != null) {
+        robotContainer.warmupBeforeCompetitionLoop();
+        refreshRunMetaJson();
+      }
       writeRobotStateHeartbeat(true);
     }
   }
@@ -311,7 +370,7 @@ public class Robot extends LoggedRobot {
           enabled,
           fms,
           wallEpochMs,
-          identity != null ? identity.name() : "UNKNOWN",
+          (identity != null && !bootContext.invalidIdentityTag()) ? identity.name() : "UNKNOWN",
           ProcessHandle.current().pid());
       lastHeartbeatEnabled = enabled;
       lastHeartbeatFms = fms;
@@ -419,6 +478,8 @@ public class Robot extends LoggedRobot {
       if (autonomousCommand != null) {
         CommandScheduler.getInstance().schedule(autonomousCommand);
       }
+    } else if (!bootContext.isValid()) {
+      DriverStation.reportError(formatBootErrorSummary(), false);
     }
   }
 
@@ -440,6 +501,8 @@ public class Robot extends LoggedRobot {
     }
     if (robotContainer != null) {
       robotContainer.resetSuperstructureToIdle();
+    } else if (!bootContext.isValid()) {
+      DriverStation.reportError(formatBootErrorSummary(), false);
     }
   }
 
@@ -463,6 +526,8 @@ public class Robot extends LoggedRobot {
       if (testCommand != null) {
         CommandScheduler.getInstance().schedule(testCommand);
       }
+    } else if (!bootContext.isValid()) {
+      DriverStation.reportError(formatBootErrorSummary(), false);
     }
     if (mode != Mode.REPLAY) {
       writeRobotStateHeartbeat(true);
@@ -502,6 +567,19 @@ public class Robot extends LoggedRobot {
 
   public Path getRobotStateFile() {
     return robotStateFile;
+  }
+
+  private String formatBootErrorSummary() {
+    return "BOOT VALIDATION FAILED — robot held in safe no-drive state (0 motors configured): "
+        + String.join("; ", bootContext.bootErrors());
+  }
+
+  public boolean isBootConfigValid() {
+    return bootContext.isValid();
+  }
+
+  public List<String> getBootValidationErrors() {
+    return bootContext.bootErrors();
   }
 
   public String getLogDir() {

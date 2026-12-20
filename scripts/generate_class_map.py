@@ -165,7 +165,7 @@ def generate_students_md(nodes, todos):
         "### B. Two Physical Robot Operating Modes",
         "",
         "- **Mode A — Student Live Sandbox & Spot-Deploy (Default whenever a robot is available $\\ge 20\\text{ min}$):**",
-        "  Edit Java or `FluxFig` CSVs in VS Code and run **`./gradlew deploy`** (~6 seconds) to test on the physical robot right away. `frc.lib.*` hardware guardrails (`60 A` stator / `40 A` supply limits, soft limits, and `VirtualGeofence`) protect the robot automatically, and 1 click in `FluxTray.jar` (**\"Restore STABLE\"**) restores the baseline build in ~5 seconds.",
+        "  Edit Java or `FluxFig` CSVs in VS Code and run **`./gradlew deploy`** (~6 seconds) to test on the physical robot right away (`deploy` and `buildFluxPkg` run `validateFluxFigConfigs` automatically first, blocking invalid CSVs before anything reaches the robot, even with `-x test`). `frc.lib.*` hardware guardrails (`60 A` stator / `40 A` supply limits, soft limits, and `VirtualGeofence`) protect the robot automatically, and 1 click in `FluxTray.jar` (**\"Restore STABLE\"**) restores the baseline build in ~5 seconds.",
         "- **Mode B — 15-Minute Black-Box Blitz (Contingency Only when mechanical grants $\\le 15\\text{ min}$):**",
         "  Deploy a pre-built `.fluxpkg.zip` in ~5 seconds via `FluxTray.jar` and record a 9-minute flight log for offline `Mode.REPLAY`.",
         "",

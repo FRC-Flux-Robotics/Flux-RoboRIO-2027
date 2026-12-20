@@ -1,14 +1,20 @@
 package frc.robot;
 
 import edu.wpi.first.wpilibj.DriverStation;
+import frc.lib.drive.SwerveConfig;
 import frc.lib.fluxfig.FluxFig;
 import frc.lib.fluxfig.FluxFig.ActiveProfileDirective;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.littletonrobotics.junction.Logger;
 
@@ -102,6 +108,52 @@ public class ConfigChangeWatchdog {
           false);
       return FluxFig.loadBaseProfileIgnoringDirective(configDir, safeId.name());
     }
+  }
+
+  /**
+   * Runs {@link FluxFig#validateStrict()} and verifies the booting robot's own four {@code
+   * swerve_modules.csv} corner rows and {@code SwerveDriveFL} template exist so deleted robot
+   * blocks cannot slip past per-present-robot checks.
+   */
+  public static List<String> validateBootConfig(FluxFig config, RobotIdentity identity) {
+    if (config == null) {
+      return List.of("FluxFig boot config failed to load (null)");
+    }
+    RobotIdentity safeId = (identity != null) ? identity : RobotIdentity.DEFAULT_FALLBACK;
+    List<String> errors = new ArrayList<>(config.validateStrict());
+    Set<String> foundCorners = new LinkedHashSet<>();
+    for (Map<String, String> row : config.getTable("swerve_modules")) {
+      if (safeId.name().equalsIgnoreCase(row.getOrDefault("robot", "").trim())) {
+        foundCorners.add(row.getOrDefault("corner", "").trim().toUpperCase(Locale.ROOT));
+      }
+    }
+    if (foundCorners.isEmpty()) {
+      errors.add(
+          "swerve_modules.csv [robot "
+              + safeId.name()
+              + "]: missing all 4 required swerve corner rows (FL, FR, BL, BR)");
+    }
+    if (!config.hasMechanismSpec(safeId.name(), "SwerveDriveFL")) {
+      String msg =
+          "mechanisms.csv [robot "
+              + safeId.name()
+              + "]: missing required swerve drive template 'SwerveDriveFL'";
+      if (!errors.contains(msg)) {
+        errors.add(msg);
+      }
+    }
+    if (errors.isEmpty()) {
+      String profile =
+          (config.getActiveProfile() != null && !config.getActiveProfile().isBlank())
+              ? config.getActiveProfile()
+              : safeId.name();
+      try {
+        SwerveConfig.fromFluxFig(config, profile);
+      } catch (RuntimeException ex) {
+        errors.add("SwerveConfig: " + ex.getMessage());
+      }
+    }
+    return List.copyOf(errors);
   }
 
   /** Returns the cumulative count of boot-time directive fallback errors reported since launch. */

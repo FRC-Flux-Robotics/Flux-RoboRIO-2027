@@ -271,7 +271,16 @@ tasks.register('backTo2026') {
     dependsOn 'updateStudentDocs', 'compileJava'
 }
 
-def resolveFluxPkgMeta = { String platform ->
+def resolveJavaExe = {
+    def home = System.getProperty("java.home")
+    def winExe = new File(home, "bin/java.exe")
+    if (winExe.exists()) return winExe.absolutePath
+    def posixExe = new File(home, "bin/java")
+    if (posixExe.exists()) return posixExe.absolutePath
+    return "java"
+}
+
+def resolveFluxPkgMeta = { String platform, boolean enforceRequestedStable = false ->
     def gitSha = "00000000"
     def gitDirty = true
     boolean gitAvailable = false
@@ -289,7 +298,17 @@ def resolveFluxPkgMeta = { String platform ->
             }
         }
     } catch (Exception ignored) {}
-    def requestedChannel = project.findProperty('channel')?.toString()?.trim()?.toUpperCase()
+    def requestedChannel = project.findProperty('channel')?.toString()?.trim()?.toUpperCase(java.util.Locale.ROOT)
+    if (requestedChannel != null && !requestedChannel.isEmpty()
+            && requestedChannel != "STABLE" && requestedChannel != "EXPERIMENTAL") {
+        throw new GradleException("Invalid -Pchannel='${requestedChannel}' (expected STABLE or EXPERIMENTAL).")
+    }
+    if (enforceRequestedStable && requestedChannel == "STABLE" && (!gitAvailable || gitDirty)) {
+        def reason = !gitAvailable ? "git metadata is unavailable" : "working tree has uncommitted changes"
+        throw new GradleException(
+            "buildFluxPkg: cannot build -Pchannel=STABLE because ${reason}. Commit changes first (or pass -Pchannel=EXPERIMENTAL)."
+        )
+    }
     def pkgChannel = (!gitAvailable || gitDirty) ? "EXPERIMENTAL" : (requestedChannel ?: "STABLE")
     def pkgName = "${pkgChannel}_v${project.version}_${platform}"
     return [
@@ -302,23 +321,97 @@ def resolveFluxPkgMeta = { String platform ->
     ]
 }
 
-def fluxPkgMeta = resolveFluxPkgMeta("roborio-2026")
+def fluxPkgMeta = resolveFluxPkgMeta("roborio-2026", false)
+
+// Task: validateFluxFigConfigs — Fail-closed strict CSV validation before deploy or packaging (RS-30 / LC-29)
+tasks.register('validateFluxFigConfigs') {
+    group = 'flux'
+    description = 'Runs FluxFig validateStrict() and checks required per-robot swerve_modules.csv rows before deploy/package.'
+    dependsOn 'syncLocalFluxFig'
+    outputs.upToDateWhen { false }
+    doLast {
+        def cfgDir = file("src/main/deploy/configs")
+        def proc = new ProcessBuilder(
+            resolveJavaExe(), "-jar", file("libs/fluxfig-1.0.0.jar").absolutePath,
+            "validate", cfgDir.absolutePath
+        ).directory(projectDir).redirectErrorStream(true).start()
+        def out = proc.inputStream.text.trim()
+        int rc = proc.waitFor()
+        if (rc != 0) {
+            throw new GradleException(
+                "validateFluxFigConfigs: FluxFig strict CSV validation failed (rc=${rc}):\n${out}"
+            )
+        }
+        def mechFile = new File(cfgDir, "mechanisms.csv")
+        if (!mechFile.isFile()) {
+            throw new GradleException("validateFluxFigConfigs: missing ${mechFile}")
+        }
+        def swerveFile = new File(cfgDir, "swerve_modules.csv")
+        if (!swerveFile.isFile()) {
+            throw new GradleException("validateFluxFigConfigs: missing ${swerveFile}")
+        }
+        def requiredCols = [
+            "robot", "corner", "driveMotorId", "turnMotorId",
+            "cancoderId", "encoderOffsetRot", "invertDrive", "invertTurn"
+        ]
+        def cornersByRobot = [:].withDefault { [] as Set }
+        swerveFile.readLines("UTF-8").eachWithIndex { line, idx ->
+            def trimmed = line.trim()
+            if (idx == 0) {
+                def header = trimmed.replaceFirst(/^\uFEFF/, "").split(",", -1).collect { it.trim() }
+                def missingCols = requiredCols.findAll { !header.contains(it) }
+                if (!missingCols.isEmpty()) {
+                    throw new GradleException(
+                        "validateFluxFigConfigs: swerve_modules.csv is missing exact column(s) ${missingCols}"
+                    )
+                }
+                return
+            }
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return
+            def cols = trimmed.split(",", -1)
+            if (cols.length >= 2) {
+                cornersByRobot[cols[0].trim().toUpperCase(java.util.Locale.ROOT)] << cols[1].trim().toUpperCase(java.util.Locale.ROOT)
+            }
+        }
+        def requiredCorners = ["FL", "FR", "BL", "BR"] as Set
+        ["FUEL", "CORAL", "CHASSIS_3", "COMP_2027", "PRACTICE_2027"].each { robotId ->
+            def missing = requiredCorners - cornersByRobot[robotId]
+            if (!missing.isEmpty()) {
+                throw new GradleException(
+                    "validateFluxFigConfigs: swerve_modules.csv is missing corner row(s) ${missing} for robot ${robotId}"
+                )
+            }
+        }
+    }
+}
+
+deploy.targets.roborio.artifacts.frcStaticFileDeploy.deployTask.configure {
+    dependsOn 'validateFluxFigConfigs'
+}
+deploy.targets.roborio.artifacts.frcJava.deployTask.configure {
+    dependsOn 'validateFluxFigConfigs'
+}
+deploy.targets.roborio.artifacts.clearActiveProfileDirective.deployTask.configure {
+    dependsOn 'validateFluxFigConfigs'
+}
+tasks.matching { it.name == 'deploy' || it.name.equalsIgnoreCase('discoverRoborio') }.configureEach {
+    dependsOn 'validateFluxFigConfigs'
+}
 
 // Task: generateFluxPkgManifest — Generates manifest.json & deploy-stamp.json at execution time (fail-closed)
 tasks.register('generateFluxPkgManifest') {
     group = 'flux'
     description = 'Generates manifest.json and deploy-stamp.json (targetPlatform=roborio-2026, gitSha, configSha).'
-    dependsOn 'syncLocalFluxFig'
+    dependsOn 'syncLocalFluxFig', 'validateFluxFigConfigs'
     outputs.upToDateWhen { false }
     doLast {
-        def liveMeta = resolveFluxPkgMeta("roborio-2026")
+        def liveMeta = resolveFluxPkgMeta("roborio-2026", true)
         def manifestDir = file("$buildDir/tmp/fluxpkg")
         manifestDir.mkdirs()
         def stampDir = file("$buildDir/tmp/deploy-stamp")
         stampDir.mkdirs()
 
-        def javaExe = new File(System.getProperty("java.home"), "bin/java").absolutePath
-        if (!new File(javaExe).exists()) javaExe = "java"
+        def javaExe = resolveJavaExe()
         def shaProc = new ProcessBuilder(
             javaExe, "-jar", file("libs/fluxfig-1.0.0.jar").absolutePath,
             "sha256", file("src/main/deploy/configs").absolutePath
@@ -415,7 +508,7 @@ jar.dependsOn 'generateFluxPkgManifest'
 tasks.register('buildFluxPkg', Zip) {
     group = 'flux'
     description = 'Packages manifest.json, frcUserProgram.jar (with embedded sources), and deploy/ into .fluxpkg.zip.'
-    dependsOn 'jar', 'generateFluxPkgManifest'
+    dependsOn 'jar', 'generateFluxPkgManifest', 'validateFluxFigConfigs'
     archiveFileName = fluxPkgMeta.archiveName
     destinationDirectory = file("$buildDir/packages")
     from("$buildDir/tmp/fluxpkg/manifest.json")
@@ -426,16 +519,16 @@ tasks.register('buildFluxPkg', Zip) {
         into 'deploy'
     }
     doFirst {
-        delete fileTree(dir: destinationDirectory.get().asFile, include: '*_fluxpkg.zip')
-        def liveMeta = resolveFluxPkgMeta("roborio-2026")
+        def liveMeta = resolveFluxPkgMeta("roborio-2026", true)
         if (archiveFileName.get() != liveMeta.archiveName) {
             throw new GradleException(
                 "buildFluxPkg: workspace git state changed during build (configured=${archiveFileName.get()}, live=${liveMeta.archiveName}); re-run clean build."
             )
         }
+        delete fileTree(dir: destinationDirectory.get().asFile, include: '*_fluxpkg.zip')
     }
     doLast {
-        def liveMeta = resolveFluxPkgMeta("roborio-2026")
+        def liveMeta = resolveFluxPkgMeta("roborio-2026", true)
         copy {
             from archiveFile.get().asFile
             into destinationDirectory.get().asFile

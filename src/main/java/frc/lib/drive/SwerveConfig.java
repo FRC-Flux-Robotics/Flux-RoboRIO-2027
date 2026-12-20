@@ -442,24 +442,76 @@ public record SwerveConfig(
       String cornerName = expectedNames[i];
       Map<String, String> match = findCornerRow(rows, baseRobot, cornerName);
       if (match == null) {
-        match = findCornerRow(rows, "COMP_2027", cornerName);
-      }
-      if (match == null) {
         throw new IllegalArgumentException(
             "Missing swerve_modules.csv row for robot=" + baseRobot + ", corner=" + cornerName);
+      }
+      double offsetRot =
+          Double.parseDouble(requireCell(match, "encoderOffsetRot", baseRobot, cornerName));
+      if (!Double.isFinite(offsetRot) || offsetRot < -1.0 || offsetRot > 1.0) {
+        throw new IllegalArgumentException(
+            "Invalid swerve_modules.csv encoderOffsetRot for robot="
+                + baseRobot
+                + ", corner="
+                + cornerName
+                + ": "
+                + offsetRot
+                + " (expected finite value in [-1.0, 1.0])");
       }
       corners[i] =
           new CornerConfig(
               cornerName,
-              Integer.parseInt(match.get("driveMotorId").trim()),
-              Integer.parseInt(match.get("turnMotorId").trim()),
-              Integer.parseInt(match.get("cancoderId").trim()),
-              Double.parseDouble(match.get("encoderOffsetRot").trim()),
-              Boolean.parseBoolean(match.get("invertDrive").trim()),
-              Boolean.parseBoolean(match.get("invertTurn").trim()),
+              Integer.parseInt(requireCell(match, "driveMotorId", baseRobot, cornerName)),
+              Integer.parseInt(requireCell(match, "turnMotorId", baseRobot, cornerName)),
+              Integer.parseInt(requireCell(match, "cancoderId", baseRobot, cornerName)),
+              offsetRot,
+              parseStrictBoolean(
+                  requireCell(match, "invertDrive", baseRobot, cornerName),
+                  "invertDrive",
+                  baseRobot,
+                  cornerName),
+              parseStrictBoolean(
+                  requireCell(match, "invertTurn", baseRobot, cornerName),
+                  "invertTurn",
+                  baseRobot,
+                  cornerName),
               translations[i]);
     }
     return corners;
+  }
+
+  private static String requireCell(
+      Map<String, String> row, String column, String robot, String corner) {
+    String raw = row.get(column);
+    if (raw == null || raw.isBlank()) {
+      throw new IllegalArgumentException(
+          "Blank swerve_modules.csv column '"
+              + column
+              + "' for robot="
+              + robot
+              + ", corner="
+              + corner);
+    }
+    return raw.trim();
+  }
+
+  private static boolean parseStrictBoolean(
+      String raw, String column, String robot, String corner) {
+    if ("true".equalsIgnoreCase(raw)) {
+      return true;
+    }
+    if ("false".equalsIgnoreCase(raw)) {
+      return false;
+    }
+    throw new IllegalArgumentException(
+        "Invalid boolean swerve_modules.csv column '"
+            + column
+            + "' for robot="
+            + robot
+            + ", corner="
+            + corner
+            + ": '"
+            + raw
+            + "' (expected true or false)");
   }
 
   private static Map<String, String> findCornerRow(

@@ -49,7 +49,9 @@ steps:
         chmod +x ./gradlew
         mkdir -p build
         set +e
-        ./gradlew spotlessCheck test verifyWpilog verifyReplay buildFluxPkg -Pchannel=STABLE --no-daemon
+        # Omit -Pchannel=STABLE until RS-20/QT-28 supply git metadata and pinned libs in Cloud Build;
+        # buildFluxPkg selects STABLE on a clean git tree and EXPERIMENTAL otherwise.
+        ./gradlew spotlessCheck test verifyWpilog verifyReplay buildFluxPkg --no-daemon
         GRADLE_RC=$$?
         if [ "$${GRADLE_RC}" -eq 0 ]; then
           ./gradlew renderAuto -Pauto="EXAMPLE: 2026 Hub to Depot + Wing 3-Volley" --no-daemon

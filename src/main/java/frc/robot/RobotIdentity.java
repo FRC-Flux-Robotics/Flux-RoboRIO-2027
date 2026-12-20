@@ -4,6 +4,7 @@ import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Filesystem;
 import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj.RobotController;
+import frc.lib.fluxfig.FluxContracts;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,10 +39,17 @@ public enum RobotIdentity {
   /** Resolution source token recorded whenever {@link #DEFAULT_FALLBACK} is used. */
   public static final String DEFAULT_FALLBACK_SOURCE = "DEFAULT_CHASSIS_3";
 
+  /** Resolution source token recorded when a non-blank identity tag file holds an unknown token. */
+  public static final String INVALID_TAG_SOURCE = "INVALID_IDENTITY_TAG";
+
   /** Immutable identity detection result returned by {@link #detectResult()}. */
   public record DetectionResult(RobotIdentity identity, String source, String warning) {
     public boolean usedFallback() {
-      return DEFAULT_FALLBACK_SOURCE.equals(source);
+      return DEFAULT_FALLBACK_SOURCE.equals(source) || INVALID_TAG_SOURCE.equals(source);
+    }
+
+    public boolean hasInvalidTag() {
+      return INVALID_TAG_SOURCE.equals(source);
     }
   }
 
@@ -51,7 +59,7 @@ public enum RobotIdentity {
       Paths.get("/home/lvuser/robot-identity.txt");
   public static final Path DEFAULT_SYSTEMCORE_PERSISTENT_TAG =
       Paths.get("/home/systemcore/robot-identity.txt");
-  private static final String DEPLOY_TAG_FILENAME = "robot-identity.txt";
+  private static final String DEPLOY_TAG_FILENAME = FluxContracts.ROBOT_IDENTITY_FILENAME;
   private static final Pattern TOKEN_SPLIT_PATTERN = Pattern.compile("[^A-Z0-9_]+");
 
   /**
@@ -103,7 +111,9 @@ public enum RobotIdentity {
         propWarning =
             "Invalid -Dflux.robotIdentity='"
                 + rawProp.trim()
-                + "' (expected FUEL, CORAL, CHASSIS_3, COMP_2027, or PRACTICE_2027); ";
+                + "' (expected one of "
+                + String.join(", ", FluxContracts.KNOWN_ROBOT_IDS)
+                + "); ";
         DriverStation.reportError(
             "RobotIdentity: " + propWarning + "falling back to hardware/tag resolution.", false);
       }
@@ -190,22 +200,21 @@ public enum RobotIdentity {
       return recordResult(new DetectionResult(fromHalSerialMap.get(), "HAL_SERIAL_MAP", ""));
     }
 
-    Optional<RobotIdentity> fromRioTag =
-        parseExplicitToken(readCleanText(roborioPersistentTagPath));
-    if (fromRioTag.isPresent()) {
-      return recordResult(new DetectionResult(fromRioTag.get(), "ROBORIO_PERSISTENT_TAG", ""));
+    DetectionResult fromRioTag =
+        resolveExactTagFile(roborioPersistentTagPath, "ROBORIO_PERSISTENT_TAG");
+    if (fromRioTag != null) {
+      return recordResult(fromRioTag);
     }
 
-    Optional<RobotIdentity> fromSystemCoreTag =
-        parseExplicitToken(readCleanText(systemcorePersistentTagPath));
-    if (fromSystemCoreTag.isPresent()) {
-      return recordResult(
-          new DetectionResult(fromSystemCoreTag.get(), "SYSTEMCORE_PERSISTENT_TAG", ""));
+    DetectionResult fromSystemCoreTag =
+        resolveExactTagFile(systemcorePersistentTagPath, "SYSTEMCORE_PERSISTENT_TAG");
+    if (fromSystemCoreTag != null) {
+      return recordResult(fromSystemCoreTag);
     }
 
-    Optional<RobotIdentity> fromDeployTag = parseExplicitToken(readCleanText(deployTagPath));
-    if (fromDeployTag.isPresent()) {
-      return recordResult(new DetectionResult(fromDeployTag.get(), "DEPLOY_TAG", ""));
+    DetectionResult fromDeployTag = resolveExactTagFile(deployTagPath, "DEPLOY_TAG");
+    if (fromDeployTag != null) {
+      return recordResult(fromDeployTag);
     }
 
     String devTreeRaw = readCleanText(devicetreeSerialPath);
@@ -317,15 +326,32 @@ public enum RobotIdentity {
     return Optional.empty();
   }
 
+  private static DetectionResult resolveExactTagFile(Path tagPath, String sourceLabel) {
+    String raw = readCleanText(tagPath);
+    if (raw.isEmpty()) {
+      return null;
+    }
+    Optional<RobotIdentity> exact = matchSingleToken(raw.toUpperCase(Locale.ROOT));
+    if (exact.isPresent()) {
+      return new DetectionResult(exact.get(), sourceLabel, "");
+    }
+    String warning =
+        "RobotIdentity: invalid identity token '"
+            + raw
+            + "' in "
+            + tagPath
+            + " (expected exact token from "
+            + String.join(", ", FluxContracts.KNOWN_ROBOT_IDS)
+            + "); refusing silent fallback to another robot's CAN map.";
+    DriverStation.reportError(warning, false);
+    return new DetectionResult(DEFAULT_FALLBACK, INVALID_TAG_SOURCE, warning);
+  }
+
   private static Optional<RobotIdentity> matchSingleToken(String token) {
-    return switch (token) {
-      case "FUEL" -> Optional.of(FUEL);
-      case "CORAL" -> Optional.of(CORAL);
-      case "CHASSIS_3" -> Optional.of(CHASSIS_3);
-      case "PRACTICE_2027", "PRACTICE" -> Optional.of(PRACTICE_2027);
-      case "COMP_2027", "COMP" -> Optional.of(COMP_2027);
-      default -> Optional.empty();
-    };
+    if (!FluxContracts.isKnownRobotId(token)) {
+      return Optional.empty();
+    }
+    return Optional.of(RobotIdentity.valueOf(FluxContracts.normalizeRobotId(token)));
   }
 
   private static String readHalCommentsSafe() {
@@ -345,7 +371,10 @@ public enum RobotIdentity {
       if (!Files.exists(path)) {
         return "";
       }
-      return Files.readString(path, StandardCharsets.UTF_8).replace("\0", "").trim();
+      return Files.readString(path, StandardCharsets.UTF_8)
+          .replace("\uFEFF", "")
+          .replace("\0", "")
+          .trim();
     } catch (Exception ignored) {
       return "";
     }

@@ -2,6 +2,8 @@ package frc.simharness;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import edu.wpi.first.hal.HAL;
@@ -25,6 +27,7 @@ import frc.lib.drive.GyroIO;
 import frc.lib.drive.ModuleIO;
 import frc.lib.drive.ModuleIOSim;
 import frc.lib.drive.SwerveConfig;
+import frc.lib.fluxfig.FluxContracts;
 import frc.lib.fluxfig.FluxFig;
 import frc.lib.fluxfig.FluxFig.CameraSpec;
 import frc.lib.fluxfig.FluxFig.MechanismSpec;
@@ -58,8 +61,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -1012,5 +1017,213 @@ public class M4SafetyAndGuardsTest {
         failCheck.getFailedActuators().stream()
             .anyMatch(s -> s.contains("DriveFL") && s.contains("overcurrent")),
         "Failure report must cite DriveFL overcurrent: " + failCheck.getFailedActuators());
+  }
+
+  @Test
+  public void testRs30BootValidationAndSwerveConfigRejectBadCsvEdits(@TempDir Path tmpDir)
+      throws Exception {
+    Path srcCfg = Paths.get("src/main/deploy/configs");
+    String baseSwerve =
+        Files.readString(srcCfg.resolve("swerve_modules.csv"), StandardCharsets.UTF_8);
+    String baseParams = Files.readString(srcCfg.resolve("parameters.csv"), StandardCharsets.UTF_8);
+    String baseMechs = Files.readString(srcCfg.resolve("mechanisms.csv"), StandardCharsets.UTF_8);
+
+    // SwerveConfig.fromFluxFig must never fall back to COMP_2027 or coerce boolean/offset typos.
+    Path missingBrCfg = copyConfigDir(srcCfg, tmpDir.resolve("missing-br/configs"));
+    Files.writeString(
+        missingBrCfg.resolve("swerve_modules.csv"),
+        baseSwerve.replaceFirst("(?m)^CHASSIS_3,BR,.*\\R?", ""),
+        StandardCharsets.UTF_8);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SwerveConfig.fromFluxFig(FluxFig.load(missingBrCfg, "CHASSIS_3"), "CHASSIS_3"),
+        "Deleted CHASSIS_3,BR row must throw instead of falling back to COMP_2027");
+
+    Path badBoolCfg = copyConfigDir(srcCfg, tmpDir.resolve("bad-bool/configs"));
+    Files.writeString(
+        badBoolCfg.resolve("swerve_modules.csv"),
+        baseSwerve.replaceFirst("(?m)^(CHASSIS_3,FR,[^,]+,[^,]+,[^,]+,[^,]+,)true,", "$1maybe,"),
+        StandardCharsets.UTF_8);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SwerveConfig.fromFluxFig(FluxFig.load(badBoolCfg, "CHASSIS_3"), "CHASSIS_3"),
+        "invertDrive=maybe must throw instead of silently parsing as false");
+
+    Path badTurnBoolCfg = copyConfigDir(srcCfg, tmpDir.resolve("bad-turn-bool/configs"));
+    Files.writeString(
+        badTurnBoolCfg.resolve("swerve_modules.csv"),
+        baseSwerve.replaceFirst("(?m)^(CHASSIS_3,FL,.*,)false$", "$1ture"),
+        StandardCharsets.UTF_8);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SwerveConfig.fromFluxFig(FluxFig.load(badTurnBoolCfg, "CHASSIS_3"), "CHASSIS_3"),
+        "invertTurn=ture must throw instead of silently parsing as false");
+
+    Path badOffsetCfg = copyConfigDir(srcCfg, tmpDir.resolve("bad-offset/configs"));
+    Files.writeString(
+        badOffsetCfg.resolve("swerve_modules.csv"),
+        baseSwerve.replaceFirst("(?m)^(CHASSIS_3,FL,5,4,3,)[^,]+,", "$143.7,"),
+        StandardCharsets.UTF_8);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SwerveConfig.fromFluxFig(FluxFig.load(badOffsetCfg, "CHASSIS_3"), "CHASSIS_3"),
+        "encoderOffsetRot=43.7 must throw");
+
+    // Robot boot must hold safe no-drive (null RobotContainer, zero crash, live DISABLED heartbeat)
+    // across each invalid one-cell edit and when all 4 CHASSIS_3 swerve rows are removed.
+    Path allMissingCfg = copyConfigDir(srcCfg, tmpDir.resolve("all-missing/configs"));
+    Files.writeString(
+        allMissingCfg.resolve("swerve_modules.csv"),
+        baseSwerve.replaceAll("(?m)^CHASSIS_3,.*\\R?", ""),
+        StandardCharsets.UTF_8);
+    Path badSpeedCfg = copyConfigDir(srcCfg, tmpDir.resolve("bad-speed/configs"));
+    Files.writeString(
+        badSpeedCfg.resolve("parameters.csv"),
+        baseParams.replaceFirst("(?m)^maxLinearSpeedMps,4\\.5,", "maxLinearSpeedMps,45,"),
+        StandardCharsets.UTF_8);
+    Path blankKpCfg = copyConfigDir(srcCfg, tmpDir.resolve("blank-kp/configs"));
+    Files.writeString(
+        blankKpCfg.resolve("mechanisms.csv"),
+        baseMechs.replaceFirst("(?m)^(CHASSIS_3,SwerveDriveFL,(?:[^,]*,){6})[^,]+,", "$1,"),
+        StandardCharsets.UTF_8);
+    Path negKpCfg = copyConfigDir(srcCfg, tmpDir.resolve("neg-kp/configs"));
+    Files.writeString(
+        negKpCfg.resolve("mechanisms.csv"),
+        baseMechs.replaceFirst("(?m)^(CHASSIS_3,SwerveDriveFL,(?:[^,]*,){6})[^,]+,", "$1-0.9,"),
+        StandardCharsets.UTF_8);
+    Path renamedHeaderCfg = copyConfigDir(srcCfg, tmpDir.resolve("renamed-header/configs"));
+    Files.writeString(
+        renamedHeaderCfg.resolve("swerve_modules.csv"),
+        baseSwerve.replaceFirst("encoderOffsetRot", "encoder_offset_rot"),
+        StandardCharsets.UTF_8);
+    Path missingMechsCfg = copyConfigDir(srcCfg, tmpDir.resolve("missing-mechs/configs"));
+    Files.delete(missingMechsCfg.resolve("mechanisms.csv"));
+
+    List<Path> badDeployDirs =
+        List.of(
+            missingBrCfg.getParent(),
+            badBoolCfg.getParent(),
+            badOffsetCfg.getParent(),
+            allMissingCfg.getParent(),
+            badSpeedCfg.getParent(),
+            blankKpCfg.getParent(),
+            negKpCfg.getParent(),
+            renamedHeaderCfg.getParent(),
+            missingMechsCfg.getParent());
+
+    String prevId = System.getProperty("flux.robotIdentity");
+    String prevLogDir = System.getProperty("flux.logDir");
+    String prevWriteLog = System.getProperty("flux.simWriteWpilog");
+    System.setProperty("flux.robotIdentity", "CHASSIS_3");
+    System.setProperty("flux.logDir", tmpDir.resolve("logs").toString());
+    System.setProperty("flux.simWriteWpilog", "false");
+    DriverStationSim.setEnabled(false);
+    DriverStationSim.setFmsAttached(false);
+    DriverStationSim.notifyNewData();
+    try {
+      for (Path deployDir : badDeployDirs) {
+        Path hb = tmpDir.resolve("hb-" + deployDir.getFileName() + ".state");
+        try (Robot robot = new Robot(deployDir, hb, null, null)) {
+          assertFalse(
+              robot.isBootConfigValid(),
+              "Expected invalid boot config for " + deployDir.getFileName());
+          assertFalse(
+              robot.getBootValidationErrors().isEmpty(),
+              "Expected non-empty validation errors for " + deployDir.getFileName());
+          robot.robotInit();
+          assertNull(
+              robot.getRobotContainer(),
+              "Invalid config must hold RobotContainer null (safe no-drive): "
+                  + deployDir.getFileName());
+          robot.disabledInit();
+          robot.disabledPeriodic();
+          robot.teleopInit();
+          robot.autonomousInit();
+          robot.testInit();
+          robot.robotPeriodic();
+          String hbText = Files.readString(hb, StandardCharsets.UTF_8);
+          assertTrue(
+              hbText.contains("STATE=DISABLED") && hbText.contains("ROBOT_ID=CHASSIS_3"),
+              "Safe no-drive boot must still publish DISABLED heartbeat for recovery: " + hbText);
+        }
+      }
+    } finally {
+      restoreProperty("flux.robotIdentity", prevId);
+      restoreProperty("flux.logDir", prevLogDir);
+      restoreProperty("flux.simWriteWpilog", prevWriteLog);
+    }
+  }
+
+  @Test
+  public void testRr04RobotIdentityMatchesFluxContractsAndRejectsInvalidTagFile(
+      @TempDir Path tmpDir) throws Exception {
+    List<String> enumNames = Arrays.stream(RobotIdentity.values()).map(Enum::name).toList();
+    assertEquals(
+        FluxContracts.KNOWN_ROBOT_IDS,
+        enumNames,
+        "RobotIdentity enum must match FluxContracts.KNOWN_ROBOT_IDS 1:1");
+
+    Path rioTag = tmpDir.resolve("robot-identity.txt");
+    for (String badToken : List.of("FEUL", "BOGUS", "CHASSIS_4", "COMP", "robot FUEL spare")) {
+      Files.writeString(rioTag, badToken + "\n", StandardCharsets.UTF_8);
+      RobotIdentity.DetectionResult res =
+          RobotIdentity.detectResult("03239999", "CORAL", null, rioTag, null, null, Map.of());
+      assertTrue(res.hasInvalidTag(), "Invalid tag must flag hasInvalidTag(): " + badToken);
+      assertTrue(res.usedFallback(), "Invalid tag must flag usedFallback(): " + badToken);
+      assertEquals(RobotIdentity.INVALID_TAG_SOURCE, res.source());
+      assertTrue(
+          res.warning().contains(badToken),
+          "Warning must name invalid tag token '" + badToken + "': " + res.warning());
+    }
+
+    Path badTagDeploy = tmpDir.resolve("bad-tag-deploy");
+    copyConfigDir(Paths.get("src/main/deploy/configs"), badTagDeploy.resolve("configs"));
+    Files.writeString(
+        badTagDeploy.resolve(FluxContracts.ROBOT_IDENTITY_FILENAME),
+        "FEUL\n",
+        StandardCharsets.UTF_8);
+    String prevId = System.getProperty("flux.robotIdentity");
+    String prevLogDir = System.getProperty("flux.logDir");
+    String prevWriteLog = System.getProperty("flux.simWriteWpilog");
+    System.clearProperty("flux.robotIdentity");
+    System.setProperty("flux.logDir", tmpDir.resolve("logs").toString());
+    System.setProperty("flux.simWriteWpilog", "false");
+    DriverStationSim.setEnabled(false);
+    DriverStationSim.setFmsAttached(false);
+    DriverStationSim.notifyNewData();
+    try {
+      Path hb = tmpDir.resolve("hb-bad-tag.state");
+      try (Robot robot = new Robot(badTagDeploy, hb, null, null)) {
+        assertFalse(robot.isBootConfigValid(), "Invalid identity tag must block robot boot");
+        robot.robotInit();
+        assertNull(robot.getRobotContainer(), "Invalid identity tag must hold safe no-drive");
+        String hbText = Files.readString(hb, StandardCharsets.UTF_8);
+        assertTrue(
+            hbText.contains("ROBOT_ID=UNKNOWN"),
+            "Invalid identity tag must publish ROBOT_ID=UNKNOWN, not CHASSIS_3: " + hbText);
+      }
+    } finally {
+      restoreProperty("flux.robotIdentity", prevId);
+      restoreProperty("flux.logDir", prevLogDir);
+      restoreProperty("flux.simWriteWpilog", prevWriteLog);
+    }
+  }
+
+  private static Path copyConfigDir(Path src, Path dst) throws IOException {
+    Files.createDirectories(dst);
+    try (var stream = Files.list(src)) {
+      for (Path p : stream.filter(Files::isRegularFile).toList()) {
+        Files.copy(p, dst.resolve(p.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+      }
+    }
+    return dst;
+  }
+
+  private static void restoreProperty(String key, String value) {
+    if (value == null) {
+      System.clearProperty(key);
+    } else {
+      System.setProperty(key, value);
+    }
   }
 }

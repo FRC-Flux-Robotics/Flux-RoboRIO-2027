@@ -875,16 +875,38 @@ public class M3VisionAndAutoTest {
         Drive drive = chassis3.getDrive();
         assertEquals(0, chassis3.getCameraCount());
         assertEquals(
-            RobotContainer.SAFE_DEFAULT_AUTO_NAME,
+            1.5,
+            StudentAutoRoutines.BRINGUP_MAX_LINEAR_SPEED_MPS,
+            1e-9,
+            "Bring-up linear speed cap constant must stay pinned at 1.5 m/s");
+        assertEquals(
+            2.5,
+            StudentAutoRoutines.BRINGUP_MAX_ANGULAR_SPEED_RAD_PER_SEC,
+            1e-9,
+            "Bring-up angular speed cap constant must stay pinned at 2.5 rad/s");
+        assertEquals(
+            "Do Nothing (Safe Default)",
             chassis3.getAutonomousCommand().getName(),
             "Safe default auto must remain the default selection on CHASSIS_3");
 
         edu.wpi.first.wpilibj.smartdashboard.SmartDashboard.updateValues();
         edu.wpi.first.networktables.NetworkTableInstance.getDefault().flushLocal();
+        var nt = edu.wpi.first.networktables.NetworkTableInstance.getDefault();
         try (var optionsSub =
-            edu.wpi.first.networktables.NetworkTableInstance.getDefault()
-                .getStringArrayTopic("/SmartDashboard/Auto/Chooser/options")
-                .subscribe(new String[0])) {
+                nt.getStringArrayTopic("/SmartDashboard/Auto/Chooser/options")
+                    .subscribe(new String[0]);
+            var defaultSub =
+                nt.getStringTopic("/SmartDashboard/Auto/Chooser/default").subscribe("");
+            var activeSub =
+                nt.getStringTopic("/SmartDashboard/Auto/Chooser/active").subscribe("")) {
+          assertEquals(
+              "Do Nothing (Safe Default)",
+              defaultSub.get(),
+              "Published Auto/Chooser default must stay Do Nothing (Safe Default)");
+          assertEquals(
+              "Do Nothing (Safe Default)",
+              activeSub.get(),
+              "Published Auto/Chooser active selection must default to Do Nothing (Safe Default)");
           List<String> options = List.of(optionsSub.get());
           assertTrue(
               options.contains(StudentAutoRoutines.BRINGUP_FORWARD_RETURN_AUTO_NAME),
@@ -943,12 +965,14 @@ public class M3VisionAndAutoTest {
               maxExcursionM >= 1.40,
               name + " must physically move >= 1.40 m (got " + maxExcursionM + " m)");
           assertTrue(
-              maxCmdLinearMps <= StudentAutoRoutines.BRINGUP_MAX_LINEAR_SPEED_MPS + 0.05,
-              name + " exceeded bring-up linear cap (got " + maxCmdLinearMps + " m/s)");
+              maxCmdLinearMps <= 1.5 + 1e-3,
+              name + " exceeded literal 1.5 m/s bring-up linear cap (got " + maxCmdLinearMps + ")");
           assertTrue(
-              maxCmdOmegaRadPerSec
-                  <= StudentAutoRoutines.BRINGUP_MAX_ANGULAR_SPEED_RAD_PER_SEC + 0.05,
-              name + " exceeded bring-up angular cap (got " + maxCmdOmegaRadPerSec + " rad/s)");
+              maxCmdOmegaRadPerSec <= 2.5 + 1e-3,
+              name
+                  + " exceeded literal 2.5 rad/s bring-up angular cap (got "
+                  + maxCmdOmegaRadPerSec
+                  + ")");
 
           Pose2d endPose = drive.getPose();
           double returnErrM = endPose.getTranslation().getDistance(startPose.getTranslation());
@@ -974,24 +998,126 @@ public class M3VisionAndAutoTest {
           assertEquals(0.0, stopped.omegaRadiansPerSecond, 1e-6);
         }
 
-        // FMS safety lockout: bring-up autos must not move when FMS is attached.
+        // FMS safety lockout: ALL THREE bring-up autos must refuse to move when FMS is attached.
         DriverStationSim.setFmsAttached(true);
         DriverStationSim.notifyNewData();
-        Command fmsBlocked = StudentAutoRoutines.createBringupForwardReturnAuto(drive);
-        drive.setPose(startPose);
-        fmsBlocked.initialize();
-        for (int i = 0; i < 40 && !fmsBlocked.isFinished(); i++) {
-          fmsBlocked.execute();
-          drive.periodic();
+        for (var fmsEntry : StudentAutoRoutines.createChassisBringupAutos(drive).entrySet()) {
+          String name = fmsEntry.getKey();
+          Command fmsBlocked = fmsEntry.getValue();
+          drive.setPose(startPose);
+          fmsBlocked.initialize();
+          double fmsMaxLin = 0.0;
+          double fmsMaxOmega = 0.0;
+          for (int i = 0; i < 40 && !fmsBlocked.isFinished(); i++) {
+            fmsBlocked.execute();
+            ChassisSpeeds cmdSpeeds = drive.getLastCommandedSpeeds();
+            fmsMaxLin =
+                Math.max(
+                    fmsMaxLin,
+                    Math.hypot(cmdSpeeds.vxMetersPerSecond, cmdSpeeds.vyMetersPerSecond));
+            fmsMaxOmega = Math.max(fmsMaxOmega, Math.abs(cmdSpeeds.omegaRadiansPerSecond));
+            drive.periodic();
+          }
+          fmsBlocked.end(!fmsBlocked.isFinished());
+          assertEquals(0.0, fmsMaxLin, 1e-6, name + " must command 0 m/s when FMS is attached");
+          assertEquals(0.0, fmsMaxOmega, 1e-6, name + " must command 0 rad/s when FMS is attached");
+          assertEquals(
+              0.0,
+              drive.getPose().getTranslation().getDistance(startPose.getTranslation()),
+              1e-4,
+              name + " must not translate when FMS is attached");
+          assertEquals(
+              0.0,
+              Math.abs(drive.getPose().getRotation().minus(startPose.getRotation()).getRadians()),
+              1e-4,
+              name + " must not rotate when FMS is attached");
         }
-        fmsBlocked.end(!fmsBlocked.isFinished());
-        assertEquals(
-            0.0,
-            drive.getPose().getTranslation().getDistance(startPose.getTranslation()),
-            1e-4,
-            "Bring-up auto must not move when FMS is attached");
       } finally {
         chassis3.close();
+      }
+
+      // Frozen-yaw (on-blocks) case: large un-closing heading error exercises DriveToPose's
+      // explicit 2.5 rad/s angular output clamp and confirms Box times out and stops cleanly.
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.notifyNewData();
+      FluxFig c3Fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+      SwerveConfig c3Cfg = SwerveConfig.fromFluxFig(c3Fig, "CHASSIS_3");
+      FieldFrame fullField =
+          new FieldFrame(
+              CoordinateSystem.WALL_BLUE_2026,
+              FieldProfile.FULL_FIELD,
+              FieldPositions.FIELD_LENGTH_METERS,
+              FieldPositions.FIELD_WIDTH_METERS,
+              0.0,
+              9.144,
+              0.0,
+              9.144);
+      GyroIO frozenGyro =
+          new GyroIO() {
+            @Override
+            public void updateInputs(GyroIOInputs inputs) {
+              inputs.connected = true;
+              inputs.yawPosition = Rotation2d.kZero;
+              inputs.yawVelocityRadPerSec = 0.0;
+              inputs.odometryYawTimestamps =
+                  new double[] {edu.wpi.first.wpilibj.Timer.getFPGATimestamp()};
+              inputs.odometryYawPositions = new Rotation2d[] {Rotation2d.kZero};
+            }
+          };
+      Drive frozenDrive =
+          new Drive(
+              c3Cfg,
+              frozenGyro,
+              new java.util.concurrent.locks.ReentrantLock(),
+              fullField,
+              new ModuleIOSim(c3Cfg),
+              new ModuleIOSim(c3Cfg),
+              new ModuleIOSim(c3Cfg),
+              new ModuleIOSim(c3Cfg));
+      try {
+        frozenDrive.setPose(new Pose2d(3.0, 3.0, Rotation2d.kZero));
+        Command fwd = StudentAutoRoutines.createBringupForwardReturnAuto(frozenDrive);
+        fwd.initialize();
+        int fwdLoops = 0;
+        for (; fwdLoops < 750 && !fwd.isFinished(); fwdLoops++) {
+          fwd.execute();
+          frozenDrive.periodic();
+        }
+        assertTrue(fwd.isFinished(), "Forward & Return must finish cleanly with frozen yaw");
+        fwd.end(false);
+
+        frozenDrive.setPose(new Pose2d(3.0, 3.0, Rotation2d.kZero));
+        Command box = StudentAutoRoutines.createBringupBoxAuto(frozenDrive);
+        box.initialize();
+        double frozenMaxOmega = 0.0;
+        double frozenMaxLin = 0.0;
+        int boxLoops = 0;
+        for (; boxLoops < 1_300 && !box.isFinished(); boxLoops++) {
+          box.execute();
+          ChassisSpeeds cs = frozenDrive.getLastCommandedSpeeds();
+          frozenMaxLin =
+              Math.max(frozenMaxLin, Math.hypot(cs.vxMetersPerSecond, cs.vyMetersPerSecond));
+          frozenMaxOmega = Math.max(frozenMaxOmega, Math.abs(cs.omegaRadiansPerSecond));
+          frozenDrive.periodic();
+        }
+        boolean boxFinished = box.isFinished();
+        box.end(!boxFinished);
+        assertTrue(
+            boxFinished && boxLoops > 750,
+            "Box auto with frozen yaw must end via per-leg timeouts past 15 s (loops="
+                + boxLoops
+                + ")");
+        assertTrue(
+            frozenMaxOmega >= 2.4 && frozenMaxOmega <= 2.5 + 1e-3,
+            "Frozen-yaw Box auto must saturate and clamp omega at 2.5 rad/s (got "
+                + frozenMaxOmega
+                + ")");
+        assertTrue(
+            frozenMaxLin <= 1.5 + 1e-3,
+            "Frozen-yaw Box auto must clamp linear speed at 1.5 m/s (got " + frozenMaxLin + ")");
+        assertEquals(0.0, frozenDrive.getLastCommandedSpeeds().omegaRadiansPerSecond, 1e-6);
+      } finally {
+        CommandScheduler.getInstance().unregisterSubsystem(frozenDrive);
       }
     } finally {
       CommandScheduler.getInstance().cancelAll();
