@@ -248,19 +248,67 @@ tasks.register('spotlessCheck') {
     }
 }
 
-// Task: forwardTo2027 — Lists the frc.lib.* files drifted from lib-sync-base for M5.3 forward-porting
+def resolveJavaExe = {
+    def home = System.getProperty("java.home")
+    def winExe = new File(home, "bin/java.exe")
+    if (winExe.exists()) return winExe.absolutePath
+    def posixExe = new File(home, "bin/java")
+    if (posixExe.exists()) return posixExe.absolutePath
+    return "java"
+}
+
+// Task: forwardTo2027 — Translates src/main/java (frc.lib + frc.robot) and src/test/java to WPILib 2027 in build/forwardTo2027/
 tasks.register('forwardTo2027') {
     group = 'flux'
-    description = 'Prints the deterministic frc.lib.* diff manifest from lib-sync-base for M5.3 forward-porting.'
+    description = 'Translates and stages src/main/java and src/test/java into build/forwardTo2027/ for M5.3 SystemCore regeneration.'
+    dependsOn 'compileJava'
     doLast {
-        def proc = new ProcessBuilder("git", "diff", "--stat", "lib-sync-base", "--", "src/main/java/frc/lib")
-            .directory(projectDir)
-            .inheritIO()
-            .start()
-        int rc = proc.waitFor()
-        if (rc != 0) {
-            throw new GradleException("forwardTo2027: git diff lib-sync-base failed (rc=${rc}); ensure lib-sync-base tag exists.")
+        def outRoot = file("$buildDir/forwardTo2027")
+        project.delete(outRoot)
+        def classpath = sourceSets.main.runtimeClasspath.asPath
+        def runTranslate = { File srcDir, File dstDir ->
+            def proc = new ProcessBuilder(
+                    resolveJavaExe(),
+                    "-cp", classpath,
+                    "frc.lib.util.BackTo2026Translator",
+                    "--forward",
+                    srcDir.absolutePath,
+                    dstDir.absolutePath)
+                .directory(projectDir)
+                .redirectErrorStream(true)
+                .start()
+            def out = proc.inputStream.text
+            int rc = proc.waitFor()
+            if (!out.isBlank()) {
+                println out.trim()
+            }
+            if (rc != 0) {
+                throw new GradleException("forwardTo2027 failed translating ${srcDir} (rc=${rc}):\n${out}")
+            }
         }
+
+        def mainOut = new File(outRoot, "src/main/java")
+        def testOut = new File(outRoot, "src/test/java")
+        runTranslate(file("src/main/java"), mainOut)
+        runTranslate(file("src/test/java"), testOut)
+
+        int mainCount = fileTree(mainOut).matching { include '**/*.java' }.files.size()
+        int testCount = fileTree(testOut).matching { include '**/*.java' }.files.size()
+        if (mainCount == 0) {
+            throw new GradleException("forwardTo2027 staged 0 main Java files in ${mainOut}")
+        }
+        println "ForwardTo2027: Staged ${mainCount} main + ${testCount} test = ${mainCount + testCount} Java files in ${outRoot.absolutePath}"
+
+        try {
+            def diffProc = new ProcessBuilder("git", "diff", "--stat", "lib-sync-base", "--", "src/main/java/frc/lib")
+                .directory(projectDir)
+                .redirectErrorStream(true)
+                .start()
+            def diffOut = diffProc.inputStream.text.trim()
+            if (diffProc.waitFor() == 0 && !diffOut.isEmpty()) {
+                println "ForwardTo2027 (frc.lib drift since lib-sync-base):\n${diffOut}"
+            }
+        } catch (Exception ignored) {}
     }
 }
 
@@ -269,15 +317,6 @@ tasks.register('backTo2026') {
     group = 'flux'
     description = 'No-op in Flux-RoboRIO-2027 (already translated to WPILib 2026 from Flux-SystemCore-2027).'
     dependsOn 'updateStudentDocs', 'compileJava'
-}
-
-def resolveJavaExe = {
-    def home = System.getProperty("java.home")
-    def winExe = new File(home, "bin/java.exe")
-    if (winExe.exists()) return winExe.absolutePath
-    def posixExe = new File(home, "bin/java")
-    if (posixExe.exists()) return posixExe.absolutePath
-    return "java"
 }
 
 def resolveFluxPkgMeta = { String platform, boolean enforceRequestedStable = false ->

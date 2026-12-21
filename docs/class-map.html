@@ -1676,12 +1676,13 @@
     "pkg": "frc.lib.util",
     "relPath": "src/main/java/frc/lib/util/BackTo2026Translator.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/util/BackTo2026Translator.java",
-    "lines": 657,
+    "lines": 691,
     "summary": "Deterministic source-to-source translator between WPILib 2027 SystemCore (`org.wpilib.*`, Phoenix 6 `26.70.x`, AdvantageKit `v27`, JDK 25) and WPILib 2026 roboRIO (`edu.wpi.first.*`, Phoenix 6 `26.1.x`, AdvantageKit `v26`, JDK 17) for the shared `frc.lib.*` core engine.",
     "methods": [
       "String translate2027To2026(String javaSource)",
       "String translate2026To2027(String javaSource)",
       "int translateDirectory2027To2026(Path sourceRoot, Path targetRoot)",
+      "int translateDirectory2026To2027(Path sourceRoot, Path targetRoot)",
       "void main(String[] args) throws IOException"
     ],
     "testedBy": [
@@ -1789,7 +1790,7 @@
     "id": "Tier1ArchitectureHygieneTest",
     "name": "Tier1ArchitectureHygieneTest.java",
     "relPath": "src/test/java/frc/simharness/Tier1ArchitectureHygieneTest.java",
-    "lines": 1332,
+    "lines": 1385,
     "summary": "Tier 1 Verification Gate: Zero SmartDashboard/Preferences, Zero Per-Loop ControlRequest Allocations, strict frc.lib vs. frc.robot separation for BackTo2026, and STUDENTS.md / STUDENT-CHANGELOG.md synchronization.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier1ArchitectureHygieneTest.java"
   },

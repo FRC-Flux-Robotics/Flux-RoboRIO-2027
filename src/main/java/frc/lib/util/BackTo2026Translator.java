@@ -616,19 +616,39 @@ public final class BackTo2026Translator {
    */
   public static int translateDirectory2027To2026(Path sourceRoot, Path targetRoot)
       throws IOException {
+    return translateDirectory(sourceRoot, targetRoot, false);
+  }
+
+  /**
+   * Recursively translates all {@code .java} files under {@code sourceRoot} from 2026 to 2027 and
+   * writes them to the matching relative paths under {@code targetRoot}.
+   *
+   * @return number of {@code .java} files translated and staged
+   */
+  public static int translateDirectory2026To2027(Path sourceRoot, Path targetRoot)
+      throws IOException {
+    return translateDirectory(sourceRoot, targetRoot, true);
+  }
+
+  private static int translateDirectory(Path sourceRoot, Path targetRoot, boolean forwardTo2027)
+      throws IOException {
     int count = 0;
     try (Stream<Path> walk = Files.walk(sourceRoot)) {
       List<Path> files =
-          walk.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java")).toList();
+          walk.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java"))
+              .sorted()
+              .toList();
       for (Path srcFile : files) {
         Path rel = sourceRoot.relativize(srcFile);
         Path dstFile = targetRoot.resolve(rel);
         Files.createDirectories(dstFile.getParent());
         String raw = Files.readString(srcFile, StandardCharsets.UTF_8);
-        String translated =
-            srcFile.getFileName().toString().equals("BackTo2026Translator.java")
-                ? raw
-                : translate2027To2026(raw);
+        String translated;
+        if (srcFile.getFileName().toString().equals("BackTo2026Translator.java")) {
+          translated = raw;
+        } else {
+          translated = forwardTo2027 ? translate2026To2027(raw) : translate2027To2026(raw);
+        }
         Files.writeString(dstFile, translated, StandardCharsets.UTF_8);
         count++;
       }
@@ -637,21 +657,35 @@ public final class BackTo2026Translator {
   }
 
   /**
-   * CLI entry point invoked by the {@code backTo2026} Gradle task: {@code BackTo2026Translator
-   * <sourceLibDir> <targetLibDir>}.
+   * CLI entry point invoked by the {@code backTo2026} and {@code forwardTo2027} Gradle tasks:
+   * {@code BackTo2026Translator [--forward|--reverse] <sourceDir> <targetDir>}.
    */
   public static void main(String[] args) throws IOException {
-    if (args.length < 2) {
+    boolean forwardTo2027 = false;
+    int pathOffset = 0;
+    if (args.length == 3) {
+      if ("--forward".equals(args[0]) || "--2026-to-2027".equals(args[0])) {
+        forwardTo2027 = true;
+        pathOffset = 1;
+      } else if ("--reverse".equals(args[0]) || "--2027-to-2026".equals(args[0])) {
+        forwardTo2027 = false;
+        pathOffset = 1;
+      } else {
+        throw new IllegalArgumentException(
+            "Unknown option '"
+                + args[0]
+                + "'. Usage: BackTo2026Translator [--forward|--reverse] <sourceDir> <targetDir>");
+      }
+    } else if (args.length != 2 || args[0].startsWith("-")) {
       throw new IllegalArgumentException(
-          "Usage: BackTo2026Translator <sourceLibDir> <targetLibDir>");
+          "Usage: BackTo2026Translator [--forward|--reverse] <sourceDir> <targetDir>");
     }
-    Path src = Path.of(args[0]);
-    Path dst = Path.of(args[1]);
-    int count = translateDirectory2027To2026(src, dst);
+
+    Path src = Path.of(args[pathOffset]);
+    Path dst = Path.of(args[pathOffset + 1]);
+    int count = translateDirectory(src, dst, forwardTo2027);
+    String prefix = forwardTo2027 ? "ForwardTo2027" : "BackTo2026";
     System.out.println(
-        "BackTo2026: Translated and staged "
-            + count
-            + " shared frc.lib.* classes to "
-            + dst.toAbsolutePath());
+        prefix + ": Translated and staged " + count + " Java classes to " + dst.toAbsolutePath());
   }
 }

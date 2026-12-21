@@ -544,6 +544,64 @@ public class Tier1ArchitectureHygieneTest {
   }
 
   @Test
+  public void testForwardTo2027DirectoryAndCliStaging(@TempDir Path tempDir) throws IOException {
+    Path stagedMain = tempDir.resolve("src/main/java");
+    Path stagedTest = tempDir.resolve("src/test/java");
+    int mainCount =
+        BackTo2026Translator.translateDirectory2026To2027(Paths.get("src/main/java"), stagedMain);
+    assertTrue(mainCount >= 64, "Expected at least 64 main Java files staged, got " + mainCount);
+
+    BackTo2026Translator.main(
+        new String[] {"--forward", "src/test/java", stagedTest.toAbsolutePath().toString()});
+    long testCount;
+    try (Stream<Path> walk = Files.walk(stagedTest)) {
+      testCount =
+          walk.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java")).count();
+    }
+    assertTrue(testCount >= 14, "Expected at least 14 test Java files staged, got " + testCount);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            BackTo2026Translator.main(
+                new String[] {"--bogus", "src/main/java", stagedMain.toString()}));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> BackTo2026Translator.main(new String[] {"--forward", "src/main/java"}));
+
+    Path roundTripMain = tempDir.resolve("roundtrip-main");
+    int roundTripCount =
+        BackTo2026Translator.translateDirectory2027To2026(stagedMain, roundTripMain);
+    assertEquals(mainCount, roundTripCount);
+
+    try (Stream<Path> walk = Files.walk(stagedMain)) {
+      List<Path> stagedFiles =
+          walk.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java")).toList();
+      assertEquals(mainCount, stagedFiles.size());
+      for (Path stagedFile : stagedFiles) {
+        Path rel = stagedMain.relativize(stagedFile);
+        String original =
+            Files.readString(Paths.get("src/main/java").resolve(rel), StandardCharsets.UTF_8);
+        String roundTripped = Files.readString(roundTripMain.resolve(rel), StandardCharsets.UTF_8);
+        assertEquals(original, roundTripped, "Directory round-trip mismatch for " + rel);
+        if (!stagedFile.getFileName().toString().equals("BackTo2026Translator.java")) {
+          String forward = Files.readString(stagedFile, StandardCharsets.UTF_8);
+          assertFalse(
+              forward.contains("import edu.wpi.first."),
+              "Staged 2027 file must not retain edu.wpi.first imports: " + rel);
+        }
+      }
+    }
+
+    String buildGradle = Files.readString(Paths.get("build.gradle"), StandardCharsets.UTF_8);
+    assertTrue(
+        buildGradle.contains("tasks.register('forwardTo2027')")
+            && buildGradle.contains("\"--forward\"")
+            && buildGradle.contains("buildDir/forwardTo2027"),
+        "build.gradle forwardTo2027 task must stage translated files into build/forwardTo2027");
+  }
+
+  @Test
   public void testBackTo2026LegacyNormalizationsAndIdempotence() {
     String legacy2027 =
         "import org.wpilib.vision.apriltag.Fields;\n"
