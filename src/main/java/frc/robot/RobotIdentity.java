@@ -73,6 +73,7 @@ public enum RobotIdentity {
 
   private static Map<String, RobotIdentity> buildHardwareSerialMap() {
     Map<String, RobotIdentity> map = new LinkedHashMap<>();
+    map.put("025CDDCC", CHASSIS_3);
     return Collections.unmodifiableMap(map);
   }
 

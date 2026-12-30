@@ -1,5 +1,10 @@
 # FLUX 10413 — Student Changelog (`STUDENT-CHANGELOG.md`)
 
+## 2026-12-30 — Register `CHASSIS_3` roboRIO 2.0 hardware serial (`HB-07`)
+* **🔧 What Changed:** Added `CHASSIS_3`'s physical roboRIO 2.0 serial `025CDDCC` to `HARDWARE_SERIAL_MAP` in [`RobotIdentity.java`](src/main/java/frc/robot/RobotIdentity.java) and added unit coverage in [`M4SafetyAndGuardsTest.java`](src/test/java/frc/simharness/M4SafetyAndGuardsTest.java).
+* **🎮 How It Affects Sim/Robot:** `CHASSIS_3` now resolves directly via `HAL_SERIAL_MAP` at boot even if `/home/lvuser/robot-identity.txt` is absent after a roboRIO re-image.
+* **🎯 What to Try Next:** Run `./gradlew test --tests '*M4SafetyAndGuardsTest.testHb07Chassis3HardwareSerialResolvesWithoutTagFile'` and check `Robot/IdentitySource` in AdvantageScope on `CHASSIS_3`.
+
 ## 2026-12-21 — Real `forwardTo2027` Source Staging Task (`SY-01`)
 * **🔧 What Changed:** Added `BackTo2026Translator.translateDirectory2026To2027(...)` and `--forward` / `--reverse` CLI flags in [`BackTo2026Translator.java`](src/main/java/frc/lib/util/BackTo2026Translator.java), wired the `forwardTo2027` Gradle task in [`build.gradle`](build.gradle) to stage translated `src/main/java` (`frc.lib` + `frc.robot`) and `src/test/java` into `build/forwardTo2027/` (with captured `lib-sync-base` drift output), and added directory/CLI round-trip coverage in [`Tier1ArchitectureHygieneTest.java`](src/test/java/frc/simharness/Tier1ArchitectureHygieneTest.java).
 * **🎮 How It Affects Sim/Robot:** Running `./gradlew forwardTo2027` now generates a clean, self-contained 2027 Java staging tree inside `build/forwardTo2027/` ready for `Flux-SystemCore-2027` regeneration (`M5.3`) without modifying any sibling repository or changing roboRIO robot behavior.

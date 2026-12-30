@@ -1209,6 +1209,24 @@ public class M4SafetyAndGuardsTest {
     }
   }
 
+  @Test
+  public void testHb07Chassis3HardwareSerialResolvesWithoutTagFile() {
+    assertEquals(
+        RobotIdentity.CHASSIS_3,
+        RobotIdentity.getHardwareSerialMap().get("025CDDCC"),
+        "HB-07: CHASSIS_3 roboRIO 2.0 serial must be registered in HARDWARE_SERIAL_MAP");
+
+    for (String serial : List.of("025CDDCC", "025cddcc", "0x025CDDCC")) {
+      RobotIdentity.DetectionResult res =
+          RobotIdentity.detectResult(
+              serial, "", null, null, null, null, RobotIdentity.getHardwareSerialMap());
+      assertEquals(RobotIdentity.CHASSIS_3, res.identity(), "Serial resolves CHASSIS_3: " + serial);
+      assertEquals("HAL_SERIAL_MAP", res.source(), "Resolves via HAL_SERIAL_MAP without tag file");
+      assertFalse(res.usedFallback(), "Hardware serial match must not count as fallback");
+      assertEquals("", res.warning(), "Hardware serial match emits no warning");
+    }
+  }
+
   private static Path copyConfigDir(Path src, Path dst) throws IOException {
     Files.createDirectories(dst);
     try (var stream = Files.list(src)) {
