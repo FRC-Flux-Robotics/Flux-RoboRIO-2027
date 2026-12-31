@@ -4,6 +4,7 @@ import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Translation2d;
 import frc.lib.drive.Drive;
+import frc.lib.drive.VirtualGeofence;
 import frc.lib.vision.Vision;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -42,6 +43,7 @@ public class PreMatchCalibrator {
   private double poseErrorMeters = 99.0;
   private double headingErrorDeg = 180.0;
   private int lastConsumedYawTrustedCount = 0;
+  private double lastCalibrationFrameSec = Double.NaN;
   private double lastHeadingConsistency = 0.0;
   private Pose2d lastSeededPose = null;
 
@@ -71,6 +73,7 @@ public class PreMatchCalibrator {
   /** Runs every loop during {@code disabledPeriodic()} to seed the gyro and audit start pose. */
   public void updateDisabled() {
     if (manualHeadingOverrideActive || !vision.isVisionEnabled()) {
+      window.clear();
       publishTelemetry();
       return;
     }
@@ -90,8 +93,17 @@ public class PreMatchCalibrator {
     }
     Optional<Pose2d> latestVision = vision.getLatestYawTrustedPose();
     int yawTrustedCount = vision.getYawTrustedObservationCount();
-    if (latestVision.isPresent() && yawTrustedCount > lastConsumedYawTrustedCount) {
+    if (latestVision.isEmpty()) {
+      window.clear();
+    } else if (yawTrustedCount > lastConsumedYawTrustedCount) {
       lastConsumedYawTrustedCount = yawTrustedCount;
+      double timestamp = vision.getLatestYawTrustedTimestampSec();
+      // Do not let one frame after a blackout refresh the median from the previous placement.
+      if (timestamp - lastCalibrationFrameSec > VirtualGeofence.MAX_TAG_AGE_SEC
+          || timestamp < lastCalibrationFrameSec) {
+        window.clear();
+      }
+      lastCalibrationFrameSec = timestamp;
       addObservation(latestVision.get());
     }
     publishTelemetry();
@@ -169,6 +181,22 @@ public class PreMatchCalibrator {
 
   public boolean isGyroSeeded() {
     return gyroSeeded;
+  }
+
+  /** A historical gyro seed alone says nothing about the robot's current placement. */
+  public Optional<Pose2d> getFreshStartPose(double nowSec) {
+    // A camera can deliver an older frame between disabledPeriodic and autonomousInit.
+    double latest = vision.getLatestYawTrustedTimestampSec();
+    return gyroSeeded
+            && !manualHeadingOverrideActive
+            && vision.isVisionEnabled()
+            && window.size() == REQUIRED_SAMPLES
+            && lastHeadingConsistency >= MIN_CIRCULAR_RESULTANT_LENGTH
+            && latest >= lastCalibrationFrameSec
+            && latest <= nowSec
+            && nowSec - lastCalibrationFrameSec <= VirtualGeofence.MAX_TAG_AGE_SEC
+        ? vision.getLatestYawTrustedPose()
+        : Optional.empty();
   }
 
   public boolean isReadyToPlay() {

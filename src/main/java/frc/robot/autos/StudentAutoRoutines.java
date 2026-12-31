@@ -6,9 +6,12 @@ import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Transform2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.wpilibj.DriverStation;
+import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
+import edu.wpi.first.wpilibj2.command.WrapperCommand;
 import frc.lib.commands.DriveToPose;
+import frc.lib.commands.PreMatchCalibrator;
 import frc.lib.drive.Drive;
 import frc.lib.util.FieldFrame;
 import frc.lib.util.FieldPositions;
@@ -300,16 +303,8 @@ public final class StudentAutoRoutines {
    */
   public static Command createCustomFieldMultiWaypointAuto(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
-    return Commands.defer(
-            () ->
-                createCustomFieldMultiWaypointAuto(
-                    drive,
-                    superstructure,
-                    shotCalculator,
-                    resolveDefaultCustomFieldWaypoints(drive.getFieldFrame()),
-                    CUSTOM_WAYPOINT_CRUISE_SPEED_MPS),
-            Set.of(drive, superstructure))
-        .withName(CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME);
+    return createCustomFieldMultiWaypointAuto(
+        drive, superstructure, shotCalculator, List.of(), CUSTOM_WAYPOINT_CRUISE_SPEED_MPS);
   }
 
   /**
@@ -323,41 +318,95 @@ public final class StudentAutoRoutines {
       ShotCalculator shotCalculator,
       List<Pose2d> waypoints,
       double cruiseSpeedMps) {
+    return createCustomFieldMultiWaypointAuto(
+        drive, superstructure, shotCalculator, waypoints, cruiseSpeedMps, null);
+  }
+
+  /** On hardware the caller must provide the active pre-match calibration. */
+  public static Command createCustomFieldMultiWaypointAuto(
+      Drive drive,
+      Superstructure superstructure,
+      ShotCalculator shotCalculator,
+      List<Pose2d> waypoints,
+      double cruiseSpeedMps,
+      PreMatchCalibrator calibration) {
+    List<Pose2d> route = waypoints == null ? List.of() : new ArrayList<>(waypoints);
+    return Commands.defer(
+            () ->
+                startCustomCircuit(
+                    drive,
+                    superstructure,
+                    shotCalculator,
+                    route.isEmpty()
+                        ? resolveDefaultCustomFieldWaypoints(drive.getFieldFrame())
+                        : route,
+                    cruiseSpeedMps,
+                    calibration),
+            Set.of(drive, superstructure))
+        .withName(CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME);
+  }
+
+  private static Command startCustomCircuit(
+      Drive drive,
+      Superstructure superstructure,
+      ShotCalculator shotCalculator,
+      List<Pose2d> safeWaypoints,
+      double cruiseSpeedMps,
+      PreMatchCalibrator calibration) {
     double clampedCruiseMps = MathUtil.clamp(cruiseSpeedMps, 1.5, 2.5);
-    List<Pose2d> safeWaypoints =
-        (waypoints != null && !waypoints.isEmpty())
-            ? List.copyOf(waypoints)
-            : resolveDefaultCustomFieldWaypoints(drive.getFieldFrame());
-
-    Command follower = createWaypointCruiseCommand(drive, safeWaypoints, clampedCruiseMps);
-    Command guardedCircuit =
-        SafeAutoBuilder.wrap(
-            follower,
-            () -> safeWaypoints,
-            clampedCruiseMps,
-            drive::getPose,
-            drive::getChassisSpeeds,
-            drive::stopOutputs,
-            SafeAutoBuilder.Limits.DEFAULT,
-            drive::getLoopPeriodSeconds,
-            drive::getFieldFrame,
-            drive::wasGeofenceBlockedLastCommand,
-            drive::getLastGeofenceBlockReason);
-
-    return Commands.sequence(
+    Runnable stop =
+        () -> {
+          drive.stopOutputs();
+          superstructure.requestState(State.IDLE);
+        };
+    stop.run();
+    Pose2d measured = drive.getPose();
+    boolean placeSim =
+        calibration == null
+            && RobotBase.isSimulation()
+            && measured.getTranslation().getNorm() == 0.0
+            && drive.getLastVisionSightTimestampSec() < 0.0;
+    Pose2d start = placeSim ? safeWaypoints.get(0) : measured;
+    var follower = new WaypointCruise(drive, safeWaypoints, clampedCruiseMps);
+    if (!follower.acceptsStart(start, calibration)) {
+      return Commands.none();
+    }
+    boolean[] simPlaced = {!placeSim};
+    Command circuit =
+        Commands.sequence(
             Commands.runOnce(
                 () -> {
-                  drive.setPose(safeWaypoints.get(0));
+                  if (placeSim) {
+                    drive.setPose(start);
+                    simPlaced[0] = true;
+                  }
                   prepShortRangeFromTable(superstructure, shotCalculator);
                 },
                 drive,
                 superstructure),
             createAimAndShootHubCommand(drive, superstructure, shotCalculator, 1.8),
             Commands.runOnce(() -> superstructure.requestState(State.INTAKING), superstructure),
-            guardedCircuit,
-            createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.2),
-            Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure))
-        .withName(CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME);
+            follower,
+            createAimAndShootHubCommand(drive, superstructure, shotCalculator, 2.2));
+    // An interrupted child counts as finished in a sequence. Guard the sequence itself so a
+    // cancelled follower cannot advance to the final shot.
+    Command guardedCircuit =
+        SafeAutoBuilder.wrap(
+            circuit,
+            () -> safeWaypoints,
+            clampedCruiseMps,
+            () -> simPlaced[0] ? drive.getPose() : start,
+            drive::getChassisSpeeds,
+            drive::stopOutputs,
+            SafeAutoBuilder.Limits.DEFAULT,
+            drive::getLoopPeriodSeconds,
+            drive::getFieldFrame,
+            () -> drive.wasGeofenceBlockedLastCommand() || follower.timedOut(),
+            () ->
+                drive.wasGeofenceBlockedLastCommand()
+                    ? drive.getLastGeofenceBlockReason()
+                    : "Waypoint timed out");
+    return guardedCircuit.finallyDo(stop);
   }
 
   /** Resolves safe interior waypoints for either a full/half field or bounded custom/shop arena. */
@@ -387,79 +436,20 @@ public final class StudentAutoRoutines {
     return resolved;
   }
 
-  private static Command createWaypointCruiseCommand(
-      Drive drive, List<Pose2d> waypoints, double cruiseSpeedMps) {
-    final int[] targetIdx = {1};
-    final int[] loops = {0};
-    final int maxLoopsPerLeg = 140;
-    return new Command() {
-      {
-        addRequirements(drive);
-      }
-
-      @Override
-      public void initialize() {
-        targetIdx[0] = (waypoints.size() > 1) ? 1 : 0;
-        loops[0] = 0;
-      }
-
-      @Override
-      public void execute() {
-        loops[0]++;
-        if (targetIdx[0] >= waypoints.size()) {
-          drive.stopOutputs();
-          return;
-        }
-        Pose2d current = drive.getPose();
-        Pose2d goal = waypoints.get(targetIdx[0]);
-        double dx = goal.getX() - current.getX();
-        double dy = goal.getY() - current.getY();
-        double dist = Math.hypot(dx, dy);
-        double headingErrRad =
-            MathUtil.angleModulus(goal.getRotation().minus(current.getRotation()).getRadians());
-        if (dist <= 0.14 && Math.abs(headingErrRad) <= Math.toRadians(8.0)) {
-          targetIdx[0]++;
-          loops[0] = 0;
-          if (targetIdx[0] >= waypoints.size()) {
-            drive.stopOutputs();
-            return;
-          }
-          goal = waypoints.get(targetIdx[0]);
-          dx = goal.getX() - current.getX();
-          dy = goal.getY() - current.getY();
-          dist = Math.hypot(dx, dy);
-          headingErrRad =
-              MathUtil.angleModulus(goal.getRotation().minus(current.getRotation()).getRadians());
-        }
-        double speed =
-            MathUtil.clamp(
-                dist * 2.8, 0.35, Math.min(cruiseSpeedMps, drive.getMaxLinearSpeedMps()));
-        double vxField = (dist > 1e-4) ? (dx / dist) * speed : 0.0;
-        double vyField = (dist > 1e-4) ? (dy / dist) * speed : 0.0;
-        double maxOmega = drive.getMaxAngularSpeedRadPerSec();
-        double omega = MathUtil.clamp(headingErrRad * 4.5, -maxOmega, maxOmega);
-        drive.runVelocity(
-            ChassisSpeeds.fromFieldRelativeSpeeds(vxField, vyField, omega, current.getRotation()));
-      }
-
-      @Override
-      public boolean isFinished() {
-        return targetIdx[0] >= waypoints.size() || loops[0] >= maxLoopsPerLeg;
-      }
-
-      @Override
-      public void end(boolean interrupted) {
-        drive.stopOutputs();
-      }
-    };
-  }
-
   /**
    * Returns all named 2026 autonomous routines registered for {@code Auto/Chooser} and {@code
    * ./gradlew renderAuto -Pauto="<name>"}.
    */
   public static Map<String, Command> createNamedAutos(
       Drive drive, Superstructure superstructure, ShotCalculator shotCalculator) {
+    return createNamedAutos(drive, superstructure, shotCalculator, null);
+  }
+
+  public static Map<String, Command> createNamedAutos(
+      Drive drive,
+      Superstructure superstructure,
+      ShotCalculator shotCalculator,
+      PreMatchCalibrator calibration) {
     Map<String, Command> autos = new LinkedHashMap<>();
     autos.put(
         DEFAULT_STUDENT_AUTO_NAME, createStudentDefaultAuto(drive, superstructure, shotCalculator));
@@ -481,7 +471,13 @@ public final class StudentAutoRoutines {
         createExampleSquareCircleAndShootAuto(drive, superstructure, shotCalculator));
     autos.put(
         CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME,
-        createCustomFieldMultiWaypointAuto(drive, superstructure, shotCalculator));
+        createCustomFieldMultiWaypointAuto(
+            drive,
+            superstructure,
+            shotCalculator,
+            List.of(),
+            CUSTOM_WAYPOINT_CRUISE_SPEED_MPS,
+            calibration));
     return autos;
   }
 
@@ -503,20 +499,21 @@ public final class StudentAutoRoutines {
   public static Command createBringupForwardReturnAuto(Drive drive) {
     double dtSec = drive.getLoopPeriodSeconds();
     Pose2d[] origin = {Pose2d.kZero};
-    return Commands.sequence(
+    return guardBringupAgainstFms(
+        Commands.sequence(
             Commands.runOnce(() -> origin[0] = drive.getPose(), drive),
             driveFromOrigin(drive, origin, 2.0, 0.0, 0.0, 4.5),
             waitLoopSeconds(0.5, dtSec),
-            driveFromOrigin(drive, origin, 0.0, 0.0, 0.0, 4.5))
-        .onlyIf(() -> !DriverStation.isFMSAttached())
-        .finallyDo(drive::stopOutputs)
-        .withName(BRINGUP_FORWARD_RETURN_AUTO_NAME);
+            driveFromOrigin(drive, origin, 0.0, 0.0, 0.0, 4.5)),
+        drive,
+        BRINGUP_FORWARD_RETURN_AUTO_NAME);
   }
 
   /** Traces a closed 1.5 m x 1.5 m box to robot-left with four 90 deg CCW turns back to origin. */
   public static Command createBringupBoxAuto(Drive drive) {
     Pose2d[] origin = {Pose2d.kZero};
-    return Commands.sequence(
+    return guardBringupAgainstFms(
+        Commands.sequence(
             Commands.runOnce(() -> origin[0] = drive.getPose(), drive),
             driveFromOrigin(drive, origin, 1.5, 0.0, 0.0, 3.5),
             driveFromOrigin(drive, origin, 1.5, 0.0, 90.0, 2.5),
@@ -525,10 +522,9 @@ public final class StudentAutoRoutines {
             driveFromOrigin(drive, origin, 0.0, 1.5, 180.0, 3.5),
             driveFromOrigin(drive, origin, 0.0, 1.5, -90.0, 2.5),
             driveFromOrigin(drive, origin, 0.0, 0.0, -90.0, 3.5),
-            driveFromOrigin(drive, origin, 0.0, 0.0, 0.0, 2.5))
-        .onlyIf(() -> !DriverStation.isFMSAttached())
-        .finallyDo(drive::stopOutputs)
-        .withName(BRINGUP_BOX_AUTO_NAME);
+            driveFromOrigin(drive, origin, 0.0, 0.0, 0.0, 2.5)),
+        drive,
+        BRINGUP_BOX_AUTO_NAME);
   }
 
   /** Strafes +1.5 m left, completes a full 360 deg CCW spin in three 120 deg steps, and returns. */
@@ -536,7 +532,8 @@ public final class StudentAutoRoutines {
     double dtSec = drive.getLoopPeriodSeconds();
     Pose2d[] origin = {Pose2d.kZero};
     // Three +120 deg legs avoid continuous-angle +/-180 deg branch-cut ambiguity on a 360 deg spin.
-    return Commands.sequence(
+    return guardBringupAgainstFms(
+        Commands.sequence(
             Commands.runOnce(() -> origin[0] = drive.getPose(), drive),
             driveFromOrigin(drive, origin, 0.0, 1.5, 0.0, 3.5),
             waitLoopSeconds(0.25, dtSec),
@@ -544,10 +541,59 @@ public final class StudentAutoRoutines {
             driveFromOrigin(drive, origin, 0.0, 1.5, -120.0, 2.5),
             driveFromOrigin(drive, origin, 0.0, 1.5, 0.0, 2.5),
             waitLoopSeconds(0.25, dtSec),
-            driveFromOrigin(drive, origin, 0.0, 0.0, 0.0, 3.5))
-        .onlyIf(() -> !DriverStation.isFMSAttached())
-        .finallyDo(drive::stopOutputs)
-        .withName(BRINGUP_STRAFE_SPIN_AUTO_NAME);
+            driveFromOrigin(drive, origin, 0.0, 0.0, 0.0, 3.5)),
+        drive,
+        BRINGUP_STRAFE_SPIN_AUTO_NAME);
+  }
+
+  /**
+   * Stops bring-up motion before inner {@code execute()} on the first FMS-attached tick and latches
+   * until the next {@code initialize()} so a brief disconnect cannot resume motion mid-auto
+   * (RR-09).
+   */
+  private static Command guardBringupAgainstFms(Command routine, Drive drive, String name) {
+    boolean[] fmsBlocked = {false};
+    boolean[] innerInitialized = {false};
+    return new WrapperCommand(routine) {
+      @Override
+      public void initialize() {
+        fmsBlocked[0] = DriverStation.isFMSAttached();
+        innerInitialized[0] = false;
+        if (fmsBlocked[0]) {
+          drive.stopOutputs();
+          return;
+        }
+        innerInitialized[0] = true;
+        super.initialize();
+      }
+
+      @Override
+      public void execute() {
+        if (fmsBlocked[0]) {
+          return;
+        }
+        if (DriverStation.isFMSAttached()) {
+          fmsBlocked[0] = true;
+          drive.stopOutputs();
+          return;
+        }
+        super.execute();
+      }
+
+      @Override
+      public boolean isFinished() {
+        return fmsBlocked[0] || DriverStation.isFMSAttached() || super.isFinished();
+      }
+
+      @Override
+      public void end(boolean interrupted) {
+        if (innerInitialized[0]) {
+          innerInitialized[0] = false;
+          super.end(interrupted || fmsBlocked[0]);
+        }
+        drive.stopOutputs();
+      }
+    }.withName(name);
   }
 
   private static Command driveFromOrigin(

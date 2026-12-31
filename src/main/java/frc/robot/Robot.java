@@ -1,6 +1,8 @@
 package frc.robot;
 
 import com.ctre.phoenix6.SignalLogger;
+import edu.wpi.first.util.datalog.DataLogReader;
+import edu.wpi.first.util.datalog.DataLogRecord;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Filesystem;
 import edu.wpi.first.wpilibj.RobotBase;
@@ -10,6 +12,8 @@ import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.livewindow.LiveWindow;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.CommandScheduler;
+import frc.lib.drive.CarpetSlipSim;
+import frc.lib.drive.SwerveConfig;
 import frc.lib.fluxfig.FluxContracts;
 import frc.lib.fluxfig.FluxFig;
 import frc.lib.util.LogFileManager;
@@ -78,6 +82,9 @@ public class Robot extends LoggedRobot {
   /** Monotonic 250 ms pacing interval for {@code /tmp/flux-robot-state} heartbeat writes. */
   public static final double ROBOT_STATE_HEARTBEAT_INTERVAL_SEC = 0.25;
 
+  /** Backoff interval after a failed heartbeat write so I/O errors do not retry every 20 ms. */
+  public static final double ROBOT_STATE_HEARTBEAT_FAILURE_BACKOFF_SEC = 1.0;
+
   private static boolean loggerStarted = false;
 
   private final BootContext bootContext;
@@ -97,9 +104,12 @@ public class Robot extends LoggedRobot {
   private String bootTimestampIso = "";
   private boolean lastHeartbeatEnabled = false;
   private boolean lastHeartbeatFms = false;
-  private double lastHeartbeatFpgaSec = Double.NEGATIVE_INFINITY;
+  private double lastHeartbeatAttemptFpgaSec = Double.NEGATIVE_INFINITY;
   private Boolean lastJoystickWarningSilenced = null;
   private boolean heartbeatWarned = false;
+  private boolean lastHeartbeatOk = false;
+  private int heartbeatFailureCount = 0;
+  private String lastHeartbeatError = "";
 
   public Robot() {
     this(DEFAULT_ROBOT_STATE_FILE);
@@ -141,7 +151,7 @@ public class Robot extends LoggedRobot {
     RobotIdentity.DetectionResult idResult = RobotIdentity.getLastDetectionResult();
     if (deployDirOverride != null && !idResult.hasInvalidTag() && idResult.usedFallback()) {
       Path overrideTag = deployDirOverride.resolve(FluxContracts.ROBOT_IDENTITY_FILENAME);
-      if (Files.exists(overrideTag)) {
+      if (!Files.notExists(overrideTag, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
         idResult = RobotIdentity.detectResult("", "", null, null, null, overrideTag, Map.of());
         detected = idResult.identity();
       }
@@ -204,6 +214,51 @@ public class Robot extends LoggedRobot {
   private static boolean shouldWriteSimWpilog() {
     String prop = System.getProperty("flux.simWriteWpilog", "true");
     return !"false".equalsIgnoreCase(prop.trim());
+  }
+
+  /**
+   * Reads header metadata from a {@code .wpilog} file to determine whether it was recorded in
+   * {@link Mode#SIM} (so replay attaches {@link CarpetSlipSim} only for simulated recordings, never
+   * for real-robot logs).
+   */
+  public static boolean wasReplayLogRecordedInSim(Path replayPath) {
+    if (replayPath == null || !Files.isRegularFile(replayPath)) {
+      return false;
+    }
+    try {
+      DataLogReader reader = new DataLogReader(replayPath.toString());
+      if (!reader.isValid()) {
+        return false;
+      }
+      int realMetaId = -1;
+      int metaId = -1;
+      String metaVal = null;
+      int scanned = 0;
+      for (DataLogRecord rec : reader) {
+        if (++scanned > 2048) {
+          break;
+        }
+        if (rec.isStart()) {
+          String name = rec.getStartData().name;
+          if ("/RealMetadata/RobotMode".equals(name)) {
+            realMetaId = rec.getStartData().entry;
+          } else if ("/Metadata/RobotMode".equals(name)) {
+            metaId = rec.getStartData().entry;
+          }
+        } else if (!rec.isControl()) {
+          int entry = rec.getEntry();
+          if (entry == realMetaId) {
+            return "SIM".equalsIgnoreCase(rec.getString().trim());
+          }
+          if (entry == metaId) {
+            metaVal = rec.getString().trim();
+          }
+        }
+      }
+      return "SIM".equalsIgnoreCase(metaVal);
+    } catch (IOException | RuntimeException ex) {
+      return false;
+    }
   }
 
   private static Path deriveDefaultReplayOutputPath(Path replayInput) {
@@ -310,6 +365,17 @@ public class Robot extends LoggedRobot {
     if (bootValid) {
       robotContainer = new RobotContainer(identity, configDir, bootConfig, mode);
       robotContainer.getDrive().setLoopPeriodSeconds(getPeriod());
+      if (mode == Mode.REPLAY && wasReplayLogRecordedInSim(replayLogPath)) {
+        // Attach CarpetSlipSim only when replaying a SIM recording so Drive/Setpoints match SIM
+        // without altering replay of real-robot logs (RS-24).
+        SwerveConfig swerveConfig =
+            SwerveConfig.fromFluxFig(bootConfig, bootConfig.getActiveProfile());
+        robotContainer
+            .getDrive()
+            .setCarpetSlipSim(
+                CarpetSlipSim.fromSwerveConfig(
+                    swerveConfig, RobotIoFactory.DEFAULT_SIM_CARPET_COF));
+      }
     } else {
       robotContainer = null;
       DriverStation.reportError(bootErrorSummary, false);
@@ -356,14 +422,21 @@ public class Robot extends LoggedRobot {
   public void writeRobotStateHeartbeat(boolean force, double fpgaTimestampSec, long wallEpochMs) {
     boolean enabled = DriverStation.isEnabled();
     boolean fms = DriverStation.isFMSAttached();
-    double elapsedFpgaSec = fpgaTimestampSec - lastHeartbeatFpgaSec;
+    double elapsedFpgaSec = fpgaTimestampSec - lastHeartbeatAttemptFpgaSec;
+    double intervalSec =
+        (heartbeatFailureCount > 0 && !lastHeartbeatOk)
+            ? ROBOT_STATE_HEARTBEAT_FAILURE_BACKOFF_SEC
+            : ROBOT_STATE_HEARTBEAT_INTERVAL_SEC;
     if (!force
         && enabled == lastHeartbeatEnabled
         && fms == lastHeartbeatFms
         && elapsedFpgaSec >= 0.0
-        && elapsedFpgaSec < ROBOT_STATE_HEARTBEAT_INTERVAL_SEC) {
+        && elapsedFpgaSec < intervalSec) {
       return;
     }
+    lastHeartbeatAttemptFpgaSec = fpgaTimestampSec;
+    lastHeartbeatEnabled = enabled;
+    lastHeartbeatFms = fms;
     try {
       LogFileManager.writeRobotStateFile(
           robotStateFile,
@@ -372,15 +445,40 @@ public class Robot extends LoggedRobot {
           wallEpochMs,
           (identity != null && !bootContext.invalidIdentityTag()) ? identity.name() : "UNKNOWN",
           ProcessHandle.current().pid());
-      lastHeartbeatEnabled = enabled;
-      lastHeartbeatFms = fms;
-      lastHeartbeatFpgaSec = fpgaTimestampSec;
+      lastHeartbeatOk = true;
+      lastHeartbeatError = "";
     } catch (IOException ex) {
-      if (!heartbeatWarned) {
+      heartbeatFailureCount++;
+      lastHeartbeatOk = false;
+      String errSummary =
+          ex.getClass().getSimpleName()
+              + ": "
+              + (ex.getMessage() != null ? ex.getMessage() : "(no message)");
+      if (!heartbeatWarned || !errSummary.equals(lastHeartbeatError)) {
         heartbeatWarned = true;
+        lastHeartbeatError = errSummary;
+        Path parent = robotStateFile.getParent();
+        String parentInfo =
+            (parent != null)
+                ? " (parent="
+                    + parent
+                    + " dir="
+                    + Files.isDirectory(parent)
+                    + " link="
+                    + Files.isSymbolicLink(parent)
+                    + " writable="
+                    + Files.isWritable(parent)
+                    + ")"
+                : "";
         DriverStation.reportWarning(
-            "Robot: failed to write heartbeat " + robotStateFile + ": " + ex.getMessage(), false);
+            "Robot: failed to write heartbeat " + robotStateFile + parentInfo + ": " + errSummary,
+            false);
       }
+    }
+    if (loggerStarted) {
+      Logger.recordOutput("Robot/HeartbeatOk", lastHeartbeatOk);
+      Logger.recordOutput("Robot/HeartbeatFailureCount", heartbeatFailureCount);
+      Logger.recordOutput("Robot/HeartbeatLastError", lastHeartbeatError);
     }
   }
 
@@ -455,8 +553,12 @@ public class Robot extends LoggedRobot {
       robotContainer.disabledPeriodic();
     }
     if (mode != Mode.REPLAY && activeLogDir != null) {
-      LogFileManager.pruneIfNeeded(
-          activeLogDir, logRetentionCapBytes, preBootLogNames, Timer.getFPGATimestamp());
+      try {
+        LogFileManager.pruneIfNeeded(
+            activeLogDir, logRetentionCapBytes, preBootLogNames, Timer.getFPGATimestamp());
+      } catch (RuntimeException ex) {
+        DriverStation.reportWarning("Robot: periodic log prune failed: " + ex.getMessage(), false);
+      }
     }
   }
 
@@ -567,6 +669,18 @@ public class Robot extends LoggedRobot {
 
   public Path getRobotStateFile() {
     return robotStateFile;
+  }
+
+  public boolean isLastHeartbeatOk() {
+    return lastHeartbeatOk;
+  }
+
+  public int getHeartbeatFailureCount() {
+    return heartbeatFailureCount;
+  }
+
+  public String getLastHeartbeatError() {
+    return lastHeartbeatError;
   }
 
   private String formatBootErrorSummary() {

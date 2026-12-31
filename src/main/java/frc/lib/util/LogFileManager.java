@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
 
 /**
  * OS-agnostic AdvantageKit &amp; CTRE log storage manager ({@code /U/logs} -&gt; operating
@@ -282,7 +283,9 @@ public final class LogFileManager {
       String configChannel,
       String configPreset)
       throws IOException {
-    Files.createDirectories(logDir);
+    if (logDir != null && !Files.isDirectory(logDir)) {
+      Files.createDirectories(logDir);
+    }
     Path metaFile = logDir.resolve(FluxContracts.RUN_META_FILENAME);
     String safeRobotId = (robotId != null && !robotId.isBlank()) ? robotId.trim() : "UNKNOWN";
     String safeProfile = (profile != null && !profile.isBlank()) ? profile.trim() : safeRobotId;
@@ -343,7 +346,7 @@ public final class LogFileManager {
       long pid)
       throws IOException {
     Path parent = stateFile.getParent();
-    if (parent != null) {
+    if (parent != null && !Files.isDirectory(parent)) {
       Files.createDirectories(parent);
     }
     String state = fmsAttached ? "FMS" : (enabled ? "ENABLED" : "DISABLED");
@@ -357,16 +360,25 @@ public final class LogFileManager {
 
   private static void writeStringAtomically(Path target, String content) throws IOException {
     Path parent = target.getParent();
-    Path tmpFile =
-        (parent != null)
-            ? parent.resolve("." + target.getFileName() + ".tmp")
-            : Path.of("." + target.getFileName() + ".tmp");
-    Files.writeString(tmpFile, content, StandardCharsets.UTF_8);
+    String tmpName = "." + target.getFileName() + "." + ProcessHandle.current().pid() + ".tmp";
+    Path tmpFile = (parent != null) ? parent.resolve(tmpName) : Path.of(tmpName);
+    boolean moved = false;
     try {
-      Files.move(
-          tmpFile, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-    } catch (AtomicMoveNotSupportedException e) {
-      Files.move(tmpFile, target, StandardCopyOption.REPLACE_EXISTING);
+      Files.writeString(tmpFile, content, StandardCharsets.UTF_8);
+      try {
+        Files.move(
+            tmpFile, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+      } catch (AtomicMoveNotSupportedException e) {
+        Files.move(tmpFile, target, StandardCopyOption.REPLACE_EXISTING);
+      }
+      moved = true;
+    } finally {
+      if (!moved) {
+        try {
+          Files.deleteIfExists(tmpFile);
+        } catch (IOException ignored) {
+        }
+      }
     }
   }
 
@@ -452,8 +464,13 @@ public final class LogFileManager {
     if (!tryAdvancePruneTimer(nowSec)) {
       return false;
     }
-    cleanOldLogs(logDir, maxBytes, activeLogFile);
-    return true;
+    try {
+      cleanOldLogs(logDir, maxBytes, activeLogFile);
+      return true;
+    } catch (RuntimeException ex) {
+      DriverStation.reportWarning("LogFileManager: prune failed: " + ex.getMessage(), false);
+      return false;
+    }
   }
 
   /**
@@ -482,38 +499,45 @@ public final class LogFileManager {
     if (!tryAdvancePruneTimer(nowSec)) {
       return false;
     }
-    if (!logDir.exists()) {
-      return false;
-    }
-    List<File> logFiles = new ArrayList<>();
-    collectLogFiles(logDir, logFiles);
-    if (logFiles.isEmpty()) {
-      return true;
-    }
-
-    Set<String> preBoot = (preBootLogNames != null) ? preBootLogNames : Set.of();
-    Set<String> protectedKeys = new HashSet<>();
-    for (File f : logFiles) {
-      if (f.getName().endsWith(".wpilog")) {
-        String key = pathKey(f);
-        if (!preBoot.contains(key)) {
-          protectedKeys.add(key);
-        }
-      }
-    }
-    if (protectedKeys.isEmpty()) {
-      LongSupplier clock =
-          (wallClockEpochMsSupplier != null) ? wallClockEpochMsSupplier : System::currentTimeMillis;
-      if (clock.getAsLong() < MIN_VALID_RTC_EPOCH_MS) {
+    try {
+      if (!logDir.exists()) {
         return false;
       }
-      File newest = findNewestWpilogInList(logFiles);
-      if (newest != null) {
-        protectedKeys.add(pathKey(newest));
+      List<File> logFiles = new ArrayList<>();
+      collectLogFiles(logDir, logFiles);
+      if (logFiles.isEmpty()) {
+        return true;
       }
+
+      Set<String> preBoot = (preBootLogNames != null) ? preBootLogNames : Set.of();
+      Set<String> protectedKeys = new HashSet<>();
+      for (File f : logFiles) {
+        if (f.getName().endsWith(".wpilog")) {
+          String key = pathKey(f);
+          if (!preBoot.contains(key)) {
+            protectedKeys.add(key);
+          }
+        }
+      }
+      if (protectedKeys.isEmpty()) {
+        LongSupplier clock =
+            (wallClockEpochMsSupplier != null)
+                ? wallClockEpochMsSupplier
+                : System::currentTimeMillis;
+        if (clock.getAsLong() < MIN_VALID_RTC_EPOCH_MS) {
+          return false;
+        }
+        File newest = findNewestWpilogInList(logFiles);
+        if (newest != null) {
+          protectedKeys.add(pathKey(newest));
+        }
+      }
+      pruneCollectedLogs(logDir, logFiles, maxBytes, null, protectedKeys);
+      return true;
+    } catch (RuntimeException ex) {
+      DriverStation.reportWarning("LogFileManager: prune failed: " + ex.getMessage(), false);
+      return false;
     }
-    pruneCollectedLogs(logDir, logFiles, maxBytes, null, protectedKeys);
-    return true;
   }
 
   private static boolean tryAdvancePruneTimer(double nowSec) {
@@ -527,30 +551,65 @@ public final class LogFileManager {
     return true;
   }
 
+  private record LogFileSnapshot(File file, long lastModifiedMs, long lengthBytes, String key) {}
+
+  /**
+   * Reads each file's modified timestamp once before sorting so live mtime updates or RTC jumps
+   * mid-sweep cannot violate TimSort's comparator contract (LC-28).
+   */
+  public static List<File> snapshotAndSortByModified(
+      List<File> files, ToLongFunction<File> modifiedTimeMs) {
+    List<LogFileSnapshot> snapshots = snapshotSortedEntries(files, modifiedTimeMs);
+    List<File> sorted = new ArrayList<>(snapshots.size());
+    for (LogFileSnapshot entry : snapshots) {
+      sorted.add(entry.file());
+    }
+    return sorted;
+  }
+
+  private static List<LogFileSnapshot> snapshotSortedEntries(
+      List<File> files, ToLongFunction<File> modifiedTimeMs) {
+    if (files == null || files.isEmpty()) {
+      return List.of();
+    }
+    ToLongFunction<File> reader = (modifiedTimeMs != null) ? modifiedTimeMs : File::lastModified;
+    List<LogFileSnapshot> snapshots = new ArrayList<>(files.size());
+    for (File f : files) {
+      if (f != null) {
+        snapshots.add(
+            new LogFileSnapshot(f, reader.applyAsLong(f), Math.max(0L, f.length()), pathKey(f)));
+      }
+    }
+    snapshots.sort(
+        Comparator.comparingLong(LogFileSnapshot::lastModifiedMs)
+            .thenComparing(LogFileSnapshot::key));
+    return snapshots;
+  }
+
   private static void pruneCollectedLogs(
       File logDir, List<File> logFiles, long maxBytes, Path activePath, Set<String> protectedKeys) {
     if (logFiles.isEmpty()) {
       return;
     }
-    logFiles.sort(Comparator.comparingLong(File::lastModified));
+    List<LogFileSnapshot> entries = snapshotSortedEntries(logFiles, File::lastModified);
     long totalSize = 0;
-    for (File f : logFiles) {
-      totalSize += f.length();
+    for (LogFileSnapshot entry : entries) {
+      totalSize += entry.lengthBytes();
     }
 
     int i = 0;
-    while (totalSize > maxBytes && i < logFiles.size()) {
-      File target = logFiles.get(i);
+    while (totalSize > maxBytes && i < entries.size()) {
+      LogFileSnapshot entry = entries.get(i);
+      File target = entry.file();
       if ((activePath != null && isSameLogFile(target, activePath))
           || (protectedKeys != null
               && !protectedKeys.isEmpty()
-              && protectedKeys.contains(pathKey(target)))) {
+              && protectedKeys.contains(entry.key()))) {
         i++;
         continue;
       }
-      long fileSize = target.length();
       if (target.delete()) {
-        totalSize -= fileSize;
+        totalSize -= entry.lengthBytes();
       }
       i++;
     }

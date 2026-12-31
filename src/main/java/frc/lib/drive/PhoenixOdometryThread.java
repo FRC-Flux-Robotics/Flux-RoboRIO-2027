@@ -46,6 +46,7 @@ public final class PhoenixOdometryThread {
   private final List<Queue<Double>> signalQueues = new ArrayList<>();
   private final List<Queue<Double>> timestampQueues = new ArrayList<>();
   private volatile BaseStatusSignal[] cachedSignals = new BaseStatusSignal[0];
+  private volatile DoubleSupplier[] cachedSuppliers = new DoubleSupplier[0];
   private double[] sampleScratch = new double[0];
   private volatile double odometryFrequencyHz = ODOMETRY_FREQUENCY_HZ;
   private final AtomicBoolean threadStarted = new AtomicBoolean(false);
@@ -151,8 +152,16 @@ public final class PhoenixOdometryThread {
       allSignals.add(position);
       allSignals.add(velocity);
       cachedSignals = allSignals.toArray(new BaseStatusSignal[0]);
-      signalSuppliers.add(() ->
-          BaseStatusSignal.getLatencyCompensatedValue(position, velocity).in(Units.Rotations));
+      double rotationsPerUnit = resolveRotationsPerNativeUnit(position);
+      if (Double.isFinite(rotationsPerUnit) && rotationsPerUnit > 0.0) {
+        final double scale = rotationsPerUnit;
+        signalSuppliers.add(
+            () -> BaseStatusSignal.getLatencyCompensatedValueAsDouble(position, velocity) * scale);
+      } else {
+        signalSuppliers.add(() ->
+            BaseStatusSignal.getLatencyCompensatedValue(position, velocity).in(Units.Rotations));
+      }
+      cachedSuppliers = signalSuppliers.toArray(new DoubleSupplier[0]);
       signalQueues.add(queue);
     } finally {
       ODOMETRY_LOCK.unlock();
@@ -161,12 +170,47 @@ public final class PhoenixOdometryThread {
     return queue;
   }
 
+  /**
+   * Resolves the native-to-rotations multiplier once at registration time so the 250 Hz sampler can
+   * call allocation-free {@link BaseStatusSignal#getLatencyCompensatedValueAsDouble}.
+   */
+  public static double resolveRotationsPerNativeUnit(StatusSignal<Angle> position) {
+    if (position == null) {
+      return Double.NaN;
+    }
+    try {
+      String unit = position.getUnits();
+      if (unit != null) {
+        String norm = unit.trim().toLowerCase(Locale.ROOT);
+        if ("rotations".equals(norm) || "rotation".equals(norm) || "rot".equals(norm)) {
+          return 1.0;
+        }
+        if ("deg".equals(norm) || "degree".equals(norm) || "degrees".equals(norm)) {
+          return 1.0 / 360.0;
+        }
+        if ("rad".equals(norm) || "radian".equals(norm) || "radians".equals(norm)) {
+          return 1.0 / (2.0 * Math.PI);
+        }
+      }
+      Angle sample = position.getValue();
+      if (sample != null && sample.unit() != null) {
+        double scale = sample.unit().of(1.0).in(Units.Rotations);
+        if (Double.isFinite(scale) && scale > 0.0) {
+          return scale;
+        }
+      }
+    } catch (RuntimeException ignored) {
+    }
+    return Double.NaN;
+  }
+
   /** Registers an arbitrary double supplier (for simulation or fallback IMU) at 250 Hz. */
   public Queue<Double> registerGenericSignal(DoubleSupplier supplier) {
     Queue<Double> queue = new ArrayBlockingQueue<>(32);
     ODOMETRY_LOCK.lock();
     try {
       signalSuppliers.add(supplier);
+      cachedSuppliers = signalSuppliers.toArray(new DoubleSupplier[0]);
       signalQueues.add(queue);
     } finally {
       ODOMETRY_LOCK.unlock();
@@ -198,7 +242,7 @@ public final class PhoenixOdometryThread {
       ODOMETRY_LOCK.lock();
       try {
         signals = cachedSignals;
-        suppliers = signalSuppliers.toArray(new DoubleSupplier[0]);
+        suppliers = cachedSuppliers;
       } finally {
         ODOMETRY_LOCK.unlock();
       }
@@ -289,6 +333,7 @@ public final class PhoenixOdometryThread {
               }
             }
           }
+          cachedSuppliers = signalSuppliers.toArray(new DoubleSupplier[0]);
         }
         if (consumerSignals != null) {
           for (BaseStatusSignal sig : consumerSignals) {
@@ -314,6 +359,7 @@ public final class PhoenixOdometryThread {
         signalQueues.clear();
         timestampQueues.clear();
         cachedSignals = new BaseStatusSignal[0];
+        cachedSuppliers = new DoubleSupplier[0];
         odometryFrequencyHz = ODOMETRY_FREQUENCY_HZ;
       } finally {
         ODOMETRY_LOCK.unlock();

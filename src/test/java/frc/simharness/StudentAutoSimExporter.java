@@ -13,6 +13,7 @@ import frc.lib.util.SafeAutoBuilder;
 import frc.robot.RobotContainer;
 import frc.robot.Superstructure;
 import frc.robot.Superstructure.State;
+import frc.robot.autos.StudentAutoRoutines;
 import frc.robot.util.ShotCalculator;
 import frc.robot.util.ShotCalculator.ShotSolution;
 import java.io.IOException;
@@ -115,7 +116,10 @@ public final class StudentAutoSimExporter {
     SafeAutoBuilder.clearLastDiagnostic();
     try {
       container.resetMechanismEncoders();
-      drive.setPose(new Pose2d(3.10, 4.05, Rotation2d.kZero));
+      drive.setPose(
+          StudentAutoRoutines.CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME.equals(routineName)
+              ? StudentAutoRoutines.resolveDefaultCustomFieldWaypoints(drive.getFieldFrame()).get(0)
+              : new Pose2d(3.10, 4.05, Rotation2d.kZero));
       superstructure.requestState(State.IDLE);
 
       double[] pickupTimes = new double[INITIAL_WING_BALLS.length];

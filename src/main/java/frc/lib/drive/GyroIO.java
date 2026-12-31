@@ -18,6 +18,7 @@ public interface GyroIO {
     public double pitchRad = 0.0;
     public double supplyVoltageV = 12.0;
     public boolean usingOnboardFallback = false;
+    public boolean logOdometryTimestamps = true;
     public double[] odometryYawTimestamps = new double[0];
     public Rotation2d[] odometryYawPositions = new Rotation2d[0];
 
@@ -30,7 +31,9 @@ public interface GyroIO {
       table.put("PitchRad", pitchRad);
       table.put("SupplyVoltageV", supplyVoltageV);
       table.put("UsingOnboardFallback", usingOnboardFallback);
-      table.put("OdometryYawTimestamps", odometryYawTimestamps);
+      if (logOdometryTimestamps) {
+        table.put("OdometryYawTimestamps", odometryYawTimestamps);
+      }
       double[] yawRads = new double[odometryYawPositions.length];
       for (int i = 0; i < odometryYawPositions.length; i++) {
         yawRads[i] = odometryYawPositions[i].getRadians();

@@ -799,7 +799,17 @@ public class Tier3CtreSimHardwareTest {
               + hardwareDrive.getPose().getX()
               + ")");
 
-      // Verify ModuleIOTalonFX and GyroIOPigeon2 populate replayable odometry timestamps
+      // Verify ModuleIOTalonFX and GyroIOPigeon2 unit scaling and replayable odometry timestamps
+      assertEquals(
+          1.0,
+          PhoenixOdometryThread.resolveRotationsPerNativeUnit(modFl.getDriveTalon().getPosition()),
+          1e-9,
+          "TalonFX drive position must stay in native rotations (scale=1.0)");
+      assertEquals(
+          1.0 / 360.0,
+          PhoenixOdometryThread.resolveRotationsPerNativeUnit(gyroIo.getPigeon().getYaw()),
+          1e-9,
+          "Pigeon2 yaw must convert native degrees to rotations (scale=1/360)");
       PhoenixOdometryThread.getInstance().sampleOnce(12.345);
       ModuleIOInputs modInputs = new ModuleIOInputs();
       GyroIOInputs gyroInputs = new GyroIOInputs();

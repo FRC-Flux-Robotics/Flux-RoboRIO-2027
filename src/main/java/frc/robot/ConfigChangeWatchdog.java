@@ -26,7 +26,11 @@ import org.littletonrobotics.junction.Logger;
  */
 public class ConfigChangeWatchdog {
 
-  public static final int CONFIG_DISK_POLL_INTERVAL_LOOPS = 25;
+  public static final int CONFIG_DISK_POLL_INTERVAL_LOOPS = 100;
+
+  /** Required real-superstructure mechanism rows when ghost mode is disabled ({@code RR-08}). */
+  public static final List<String> REQUIRED_REAL_MECHANISMS =
+      List.of("Intake", "Tilter", "Indexer", "Feeder", "Shooter", "Hood");
 
   private static final java.util.concurrent.atomic.AtomicInteger bootFallbackErrorCount =
       new java.util.concurrent.atomic.AtomicInteger();
@@ -142,6 +146,37 @@ public class ConfigChangeWatchdog {
         errors.add(msg);
       }
     }
+    boolean simMissingMechs = false;
+    if (config.hasParameter("simulateMissingMechanisms")) {
+      try {
+        simMissingMechs =
+            "true".equalsIgnoreCase(config.getString("simulateMissingMechanisms").trim());
+      } catch (RuntimeException ignored) {
+        simMissingMechs = false;
+      }
+    }
+    boolean ghostSuperstructure =
+        simMissingMechs || safeId == RobotIdentity.CORAL || safeId == RobotIdentity.CHASSIS_3;
+    if (!ghostSuperstructure) {
+      String activeProfile =
+          (config.getActiveProfile() != null && !config.getActiveProfile().isBlank())
+              ? config.getActiveProfile()
+              : safeId.name();
+      String mechProfile = (safeId == RobotIdentity.FUEL) ? activeProfile : "FUEL";
+      for (String mech : REQUIRED_REAL_MECHANISMS) {
+        if (!config.hasMechanismSpec(mechProfile, mech)) {
+          String msg =
+              "mechanisms.csv [robot "
+                  + mechProfile
+                  + "]: missing required real mechanism row '"
+                  + mech
+                  + "'";
+          if (!errors.contains(msg)) {
+            errors.add(msg);
+          }
+        }
+      }
+    }
     if (errors.isEmpty()) {
       String profile =
           (config.getActiveProfile() != null && !config.getActiveProfile().isBlank())
@@ -171,7 +206,7 @@ public class ConfigChangeWatchdog {
 
   /**
    * Throttled disabled-mode poll: avoids synchronous disk scans when {@code allowDiskPoll} is false
-   * (such as {@code disabledInit()}), checking the config directory every 25 loops off-FMS.
+   * (such as {@code disabledInit()}), checking the config directory every 100 loops off-FMS.
    */
   public void pollDisabled(boolean fmsAttached, boolean allowDiskPoll) {
     if (!fmsAttached && allowDiskPoll) {

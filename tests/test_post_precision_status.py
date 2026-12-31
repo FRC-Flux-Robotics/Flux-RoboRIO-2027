@@ -148,6 +148,54 @@ class TestPostPrecisionStatus(unittest.TestCase):
                     else:
                         os.environ[k] = v
 
+    def test_git_resolved_env_quotes_gh_repo_shell_metacharacters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = os.getcwd()
+            gh_pwn_marker = pathlib.Path(tmp) / "gh_repo_pwned"
+            malicious_repo = f"FRC-Flux-Robotics/Flux-RoboRIO-2027$(touch {gh_pwn_marker});'`id`'"
+            prev_env = {
+                k: os.environ.get(k) for k in ("BRANCH_NAME", "COMMIT_SHA", "GH_REPO", "GITHUB_TOKEN")
+            }
+            try:
+                os.chdir(tmp)
+                pathlib.Path("build").mkdir()
+                pathlib.Path("build/gradle-exit-code.txt").write_text("0\n", encoding="utf-8")
+                scorecard = {
+                    "entries": [
+                        {"id": f"t{i}", "tier": i, "measured": 1.0, "passed": True}
+                        for i in range(1, 6)
+                    ]
+                }
+                pathlib.Path("build/precision-scorecard.json").write_text(
+                    json.dumps(scorecard), encoding="utf-8"
+                )
+                os.environ["BRANCH_NAME"] = "main"
+                os.environ["COMMIT_SHA"] = "abcdef123456"
+                os.environ["GH_REPO"] = malicious_repo
+                os.environ["GITHUB_TOKEN"] = ""
+                pps.main()
+
+                proc = subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        'set -euo pipefail; source build/git-resolved.env; printf "%s\\n" "$GH_REPO"',
+                    ],
+                    cwd=tmp,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertFalse(gh_pwn_marker.exists())
+                self.assertEqual(proc.stdout.rstrip("\n"), malicious_repo)
+            finally:
+                os.chdir(cwd)
+                for k, v in prev_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -413,13 +413,51 @@ tasks.register('validateFluxFigConfigs') {
             }
         }
         def requiredCorners = ["FL", "FR", "BL", "BR"] as Set
-        ["FUEL", "CORAL", "CHASSIS_3", "COMP_2027", "PRACTICE_2027"].each { robotId ->
+        def fleetRobots = ["FUEL", "CORAL", "CHASSIS_3", "COMP_2027", "PRACTICE_2027"]
+        fleetRobots.each { robotId ->
             def missing = requiredCorners - cornersByRobot[robotId]
             if (!missing.isEmpty()) {
                 throw new GradleException(
                     "validateFluxFigConfigs: swerve_modules.csv is missing corner row(s) ${missing} for robot ${robotId}"
                 )
             }
+        }
+        int mechRobotCol = -1
+        int mechNameCol = -1
+        def mechsByRobot = [:].withDefault { [] as Set }
+        mechFile.readLines("UTF-8").eachWithIndex { line, idx ->
+            def trimmed = line.trim()
+            if (idx == 0) {
+                def header = trimmed.replaceFirst(/^\uFEFF/, "").split(",", -1).collect { it.trim() }
+                mechRobotCol = header.indexOf("robot")
+                mechNameCol = header.indexOf("mechanism")
+                if (mechRobotCol < 0 || mechNameCol < 0) {
+                    throw new GradleException(
+                        "validateFluxFigConfigs: mechanisms.csv is missing required 'robot' or 'mechanism' header column"
+                    )
+                }
+                return
+            }
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return
+            def cols = trimmed.split(",", -1)
+            if (cols.length > Math.max(mechRobotCol, mechNameCol)) {
+                mechsByRobot[cols[mechRobotCol].trim().toUpperCase(java.util.Locale.ROOT)] << cols[mechNameCol].trim()
+            }
+        }
+        fleetRobots.each { robotId ->
+            if (!mechsByRobot[robotId].contains("SwerveDriveFL")) {
+                throw new GradleException(
+                    "validateFluxFigConfigs: mechanisms.csv is missing required 'SwerveDriveFL' row for robot ${robotId}"
+                )
+            }
+        }
+        // RR-08: require all 6 real FUEL mechanism rows (ghost profiles CORAL/CHASSIS_3 need SwerveDriveFL only).
+        def requiredFuelMechs = ["Intake", "Tilter", "Indexer", "Feeder", "Shooter", "Hood"]
+        def missingFuelMechs = requiredFuelMechs.findAll { !mechsByRobot["FUEL"].contains(it) }
+        if (!missingFuelMechs.isEmpty()) {
+            throw new GradleException(
+                "validateFluxFigConfigs: mechanisms.csv is missing required FUEL mechanism row(s) ${missingFuelMechs}"
+            )
         }
     }
 }
@@ -684,7 +722,7 @@ wpi.java.configureTestTasks(tasks.named('verifyWpilog').get())
 // Task: verifyReplay — Executes full Robot Mode.REPLAY (WPILOGReader + setUseTiming(false)) in an isolated JVM
 tasks.register('verifyReplay', Test) {
     group = 'flux'
-    description = 'Runs deterministic AdvantageKit Mode.REPLAY on a real recorded .wpilog and verifies < 1 cm pose fidelity.'
+    description = 'Runs deterministic AdvantageKit Mode.REPLAY on a recorded .wpilog and verifies ConfigSHA256, <= 1e-6 m pose fidelity, and deterministic RealOutputs parity.'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
@@ -695,6 +733,14 @@ tasks.register('verifyReplay', Test) {
     def requestedIdentity = System.getProperty('flux.robotIdentity') ?: project.findProperty('robotIdentity')
     if (requestedIdentity != null && !requestedIdentity.toString().isBlank()) {
         systemProperty 'flux.robotIdentity', requestedIdentity.toString().trim()
+    }
+    def requestedMaxErr = System.getProperty('flux.replayMaxErrM') ?: project.findProperty('replayMaxErrM')
+    if (requestedMaxErr != null && !requestedMaxErr.toString().isBlank()) {
+        systemProperty 'flux.replayMaxErrM', requestedMaxErr.toString().trim()
+    }
+    def allowStaleCfg = System.getProperty('flux.replayAllowStaleConfig') ?: project.findProperty('replayAllowStaleConfig')
+    if (allowStaleCfg != null && !allowStaleCfg.toString().isBlank()) {
+        systemProperty 'flux.replayAllowStaleConfig', allowStaleCfg.toString().trim()
     }
     filter {
         includeTestsMatching "frc.simharness.DesktopReplayVerificationTest.*"

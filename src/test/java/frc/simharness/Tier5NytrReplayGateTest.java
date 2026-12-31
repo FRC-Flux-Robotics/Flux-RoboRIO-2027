@@ -49,6 +49,9 @@ class Tier5NytrReplayGateTest {
       Paths.get("src/test/resources/replay/roborio-2027-sim-drive.wpilog");
   static final Path CHASSIS3_REPLAY_FIXTURE =
       Paths.get("src/test/resources/replay/roborio-2027-chassis3-sim-drive.wpilog");
+  static final double DEFAULT_MAX_POSE_ERR_M = 1e-6;
+  // Pre-v7 committed fixtures recorded on 2026-12-05 prior to CHASSIS_3 CAN IDs (87ad3d87).
+  static final String LEGACY_FIXTURE_CONFIG_SHA = "42f83510";
 
   @BeforeAll
   static void initHal() {
@@ -73,11 +76,74 @@ class Tier5NytrReplayGateTest {
     return DEFAULT_REPLAY_FIXTURE;
   }
 
+  static boolean isCommittedLegacyFixture(Path fixturePath) {
+    if (fixturePath == null) {
+      return false;
+    }
+    Path norm = fixturePath.toAbsolutePath().normalize();
+    return norm.equals(DEFAULT_REPLAY_FIXTURE.toAbsolutePath().normalize())
+        || norm.equals(CHASSIS3_REPLAY_FIXTURE.toAbsolutePath().normalize());
+  }
+
+  static double resolveMaxPoseErrMeters() {
+    String raw = System.getProperty("flux.replayMaxErrM");
+    if (raw != null && !raw.isBlank()) {
+      double parsed = Double.parseDouble(raw.trim());
+      if (!Double.isFinite(parsed) || parsed <= 0.0) {
+        throw new IllegalArgumentException(
+            "flux.replayMaxErrM must be positive and finite (got '" + raw + "')");
+      }
+      return parsed;
+    }
+    return DEFAULT_MAX_POSE_ERR_M;
+  }
+
+  static boolean isAllowStaleConfigOverride() {
+    return "true".equalsIgnoreCase(System.getProperty("flux.replayAllowStaleConfig", "").trim());
+  }
+
+  /**
+   * Enforces {@code ConfigSHA256} parity between a recorded replay log and the active {@link
+   * FluxFig} tree (QT-25), allowing only the two committed legacy fixtures pinned strictly to
+   * {@link #LEGACY_FIXTURE_CONFIG_SHA} unless {@code -Dflux.replayAllowStaleConfig=true} is set.
+   *
+   * @return {@code true} when validated against the pinned legacy {@code 42f83510} baseline.
+   */
+  static boolean assertConfigShaMatchesOrPinnedLegacy(
+      String loggedSha,
+      String currentSha,
+      boolean committedLegacyFixture,
+      boolean allowStaleOverride,
+      String fixtureLabel) {
+    String normLogged = (loggedSha != null) ? loggedSha.trim() : "";
+    String normCurrent = (currentSha != null) ? currentSha.trim() : "";
+    assertFalse(
+        normLogged.isEmpty(),
+        "QT-25: replay log '" + fixtureLabel + "' is missing ConfigSHA256 metadata");
+    if (normLogged.equalsIgnoreCase(normCurrent)) {
+      return false;
+    }
+    if (committedLegacyFixture && normLogged.equalsIgnoreCase(LEGACY_FIXTURE_CONFIG_SHA)) {
+      return true;
+    }
+    if (allowStaleOverride) {
+      return false;
+    }
+    throw new AssertionError(
+        "QT-25: replay log '"
+            + fixtureLabel
+            + "' ConfigSHA256="
+            + normLogged
+            + " does not match active FluxFig ConfigSHA256="
+            + normCurrent
+            + " (pass -Dflux.replayAllowStaleConfig=true only for intentional cross-config"
+            + " inspection)");
+  }
+
   @Test
   void testDeterministicWpilogReaderReplayMatchesRecordedDrivePoseWithin1Cm() throws Exception {
     Path fixturePath = resolveReplayFixture();
-    double maxAllowedErrM = hasExplicitReplayFixtureOverride() ? 0.010 : 1e-6;
-    verifyFixtureReplay(fixturePath, maxAllowedErrM);
+    verifyFixtureReplay(fixturePath, resolveMaxPoseErrMeters());
   }
 
   @Test
@@ -85,7 +151,7 @@ class Tier5NytrReplayGateTest {
     if (hasExplicitReplayFixtureOverride()) {
       return;
     }
-    verifyFixtureReplay(CHASSIS3_REPLAY_FIXTURE, 1e-6);
+    verifyFixtureReplay(CHASSIS3_REPLAY_FIXTURE, resolveMaxPoseErrMeters());
   }
 
   private static void verifyFixtureReplay(Path fixturePath, double maxAllowedTranslationErrM)
@@ -96,6 +162,21 @@ class Tier5NytrReplayGateTest {
             + fixturePath.toAbsolutePath());
 
     FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    DesktopWpilogTelemetryTest.WpilogScan inScan =
+        DesktopWpilogTelemetryTest.scanWpilogEntries(fixturePath);
+    String loggedConfigSha = inScan.stringValues().get("/RealMetadata/ConfigSHA256");
+    if (loggedConfigSha == null) {
+      loggedConfigSha = inScan.stringValues().get("/Metadata/ConfigSHA256");
+    }
+    if (loggedConfigSha == null) {
+      loggedConfigSha = inScan.stringValues().get("/RealOutputs/FluxFig/BootConfigSHA256");
+    }
+    assertConfigShaMatchesOrPinnedLegacy(
+        loggedConfigSha,
+        fig.getConfigSha256(),
+        isCommittedLegacyFixture(fixturePath),
+        isAllowStaleConfigOverride(),
+        fixturePath.getFileName().toString());
     FluxWpiLogCodec.ParsedLog rawLog = FluxWpiLogCodec.read(fixturePath);
     String loggedProfile = "FUEL";
     List<FluxWpiLogCodec.StringSample> idMeta =

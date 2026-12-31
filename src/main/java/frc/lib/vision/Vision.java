@@ -103,6 +103,7 @@ public class Vision extends SubsystemBase {
   private double lastTagSightTimestampSec = 0.0;
   private Pose2d latestAcceptedPose = null;
   private Pose2d latestYawTrustedPose = null;
+  private double latestYawTrustedTimestampSec = Double.NaN;
 
   public Vision(
       VisionConsumer consumer,
@@ -325,6 +326,7 @@ public class Vision extends SubsystemBase {
                 && !(obs.type() == ObservationType.PHOTONVISION && obs.tagCount() <= 1);
         if (trustYaw && !degradedConsensus) {
           latestYawTrustedPose = pose2d;
+          latestYawTrustedTimestampSec = obsTs;
           yawTrustedObservationCount++;
         }
         double angularStdDev =
@@ -535,6 +537,11 @@ public class Vision extends SubsystemBase {
    */
   public Optional<Pose2d> getLatestYawTrustedPose() {
     return Optional.ofNullable(latestYawTrustedPose);
+  }
+
+  /** Capture time paired with the yaw-trusted pose, not a newer translation-only observation. */
+  public double getLatestYawTrustedTimestampSec() {
+    return latestYawTrustedPose == null ? Double.NaN : latestYawTrustedTimestampSec;
   }
 
   public int getYawTrustedObservationCount() {

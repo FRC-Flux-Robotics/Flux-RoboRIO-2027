@@ -17,12 +17,15 @@ import edu.wpi.first.math.geometry.Rotation3d;
 import edu.wpi.first.math.geometry.Transform3d;
 import edu.wpi.first.math.geometry.Translation3d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
+import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.wpilibj.Timer;
 import edu.wpi.first.wpilibj.simulation.DriverStationSim;
+import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.Commands;
 import frc.lib.commands.DriveToPose;
+import frc.lib.commands.PreMatchCalibrator;
 import frc.lib.drive.CarpetSlipSim;
 import frc.lib.drive.Drive;
 import frc.lib.drive.GyroIO;
@@ -381,6 +384,248 @@ public class M3VisionAndAutoTest {
       DriverStationSim.setAllianceStationId(
           savedStation != null ? savedStation : AllianceStationID.Blue1);
       DriverStationSim.notifyNewData();
+    }
+  }
+
+  @Test
+  public void testCustomRouteChooserChecksPlacementAtEnable() {
+    AllianceStationID saved = DriverStationSim.getAllianceStationId();
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.setEnabled(false);
+    DriverStationSim.setAutonomous(true);
+    DriverStationSim.setFmsAttached(false);
+    DriverStationSim.notifyNewData();
+    RobotContainer c =
+        new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    var nt = NetworkTableInstance.getDefault();
+    try (var selected = nt.getStringTopic("/SmartDashboard/Auto/Chooser/selected").publish()) {
+      SmartDashboard.updateValues();
+      selected.set(StudentAutoRoutines.CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME);
+      nt.flushLocal();
+      SmartDashboard.updateValues();
+      c.getAutoChooser().periodic();
+      Command route = c.getAutonomousCommand();
+      assertEquals(StudentAutoRoutines.CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME, route.getName());
+      Drive drive = c.getDrive();
+      Vision vision = c.getVision();
+      for (int i = 0; i < vision.getCameraCount(); i++) {
+        ((VisionIOSim) vision.getCameraIo(i)).setVisibleTagSimulation(2, 2.0, 0.0);
+      }
+      drive.setPose(new Pose2d(3.10, 4.05, Rotation2d.kZero));
+      assertCustomStartBlocked(c, route, "calibration");
+      for (var station : List.of(AllianceStationID.Blue1, AllianceStationID.Red1)) {
+        DriverStationSim.setAllianceStationId(station);
+        DriverStationSim.notifyNewData();
+        Pose2d expected =
+            drive.getFieldFrame().forAlliance(new Pose2d(3.10, 4.05, Rotation2d.kZero));
+        for (double offset : new double[] {0.49, 0.50, 0.51, 0.60}) {
+          Pose2d measured =
+              new Pose2d(expected.getX() + offset, expected.getY(), expected.getRotation());
+          drive.setPose(measured);
+          for (int n = 0; n < PreMatchCalibrator.REQUIRED_SAMPLES; n++) {
+            // Keep the simulated camera at the fixture location throughout the median window.
+            drive.setPose(measured);
+            vision.periodic();
+            c.getPreMatchCalibrator().updateDisabled();
+          }
+          assertTrue(
+              c.getPreMatchCalibrator()
+                  .getFreshStartPose(Vision.currentTimestampSec())
+                  .isPresent());
+          assertTrue(
+              c.getPreMatchCalibrator()
+                  .getFreshStartPose(vision.getLatestYawTrustedTimestampSec() + 0.51)
+                  .isEmpty());
+          assertEquals(measured, drive.getPose());
+          DriverStationSim.setEnabled(true);
+          DriverStationSim.notifyNewData();
+          if (offset > 0.50) {
+            assertCustomStartBlocked(c, route, "Start pose error");
+            // A stale median at the mark must not override a fresh, displaced measurement.
+            drive.setPose(expected);
+            assertCustomStartBlocked(c, route, "Start pose error");
+          } else {
+            route.initialize();
+            assertEquals("Running", SafeAutoBuilder.getLastStatus());
+            assertEquals(measured, drive.getPose());
+            assertEquals(Superstructure.State.PREPPING_SHOT, c.getSuperstructure().getState());
+            route.end(true);
+            assertEquals(Superstructure.State.IDLE, c.getSuperstructure().getState());
+            drive.setPose(
+                new Pose2d(expected.getX() + 0.60, expected.getY(), expected.getRotation()));
+            assertCustomStartBlocked(c, route, "Start pose error");
+          }
+          DriverStationSim.setEnabled(false);
+          DriverStationSim.notifyNewData();
+        }
+      }
+      c.getPreMatchCalibrator().onManualHeadingReset();
+      assertCustomStartBlocked(c, route, "calibration");
+    } finally {
+      c.close();
+      DriverStationSim.setAllianceStationId(saved == null ? AllianceStationID.Blue1 : saved);
+      DriverStationSim.notifyNewData();
+    }
+  }
+
+  private static void assertCustomStartBlocked(RobotContainer c, Command route, String reason) {
+    Drive drive = c.getDrive();
+    Pose2d before = drive.getPose();
+    SafeAutoBuilder.clearLastDiagnostic();
+    route.initialize();
+    assertEquals(before, drive.getPose());
+    assertEquals(Superstructure.State.IDLE, c.getSuperstructure().getState());
+    assertTrue(route.isFinished());
+    route.end(false);
+    assertTrue(SafeAutoBuilder.getLastStatus().startsWith("BLOCKED:"));
+    assertTrue(
+        SafeAutoBuilder.getLastCancelReason().contains(reason),
+        SafeAutoBuilder.getLastCancelReason());
+    assertCustomStopped(c);
+  }
+
+  private static void assertCustomStopped(RobotContainer c) {
+    var speeds = c.getDrive().getLastCommandedSpeeds();
+    assertEquals(0.0, Math.hypot(speeds.vxMetersPerSecond, speeds.vyMetersPerSecond));
+    assertEquals(0.0, speeds.omegaRadiansPerSecond);
+    assertEquals(Superstructure.State.IDLE, c.getSuperstructure().getState());
+    assertEquals(0.0, c.getFeeder().getTargetVelocity());
+    assertEquals(0.0, c.getShooter().getTargetVelocity());
+  }
+
+  @Test
+  public void testCustomRouteBlackoutRequiresFreshCalibrationWindow() {
+    DriverStationSim.setEnabled(false);
+    DriverStationSim.notifyNewData();
+    var c = new RobotContainer(RobotIdentity.CHASSIS_3, Paths.get("src/main/deploy/configs"), true);
+    try {
+      class Camera implements VisionIO {
+        double timestamp = 10;
+        double x = 3.1;
+        int tags = 2;
+
+        @Override
+        public void updateInputs(VisionIOInputs inputs) {
+          inputs.connected = true;
+          inputs.poseObservations =
+              new PoseObservation[] {
+                new PoseObservation(
+                    timestamp,
+                    new Pose3d(x, 4.05, 0, new Rotation3d()),
+                    0.01,
+                    tags,
+                    1.0,
+                    ObservationType.PHOTONVISION)
+              };
+        }
+      }
+      var cam = new Camera();
+      var spec = c.getFluxFig().getCamerasForRobot("FUEL").get(0);
+      Vision vision =
+          new Vision(
+              (p, t, s, trusted) -> {}, new FaultSupervisor(1), new CameraSpec[] {spec}, cam);
+      var cal = new PreMatchCalibrator(c.getDrive(), vision);
+      for (int i = 0; i < PreMatchCalibrator.REQUIRED_SAMPLES; i++) {
+        cam.timestamp += 0.02;
+        vision.periodicAtTimestamp(cam.timestamp);
+        cal.updateDisabled();
+      }
+      assertTrue(cal.getFreshStartPose(cam.timestamp).isPresent());
+      cam.tags = 1;
+      cam.timestamp += 0.6;
+      vision.periodicAtTimestamp(cam.timestamp);
+      cal.updateDisabled();
+      assertTrue(
+          cal.getFreshStartPose(cam.timestamp).isEmpty(), "Single tag cannot refresh a stale seed");
+      cam.tags = 2;
+      cam.x = 3.70;
+      for (int i = 1; i <= PreMatchCalibrator.REQUIRED_SAMPLES; i++) {
+        cam.timestamp += 0.02;
+        vision.periodicAtTimestamp(cam.timestamp);
+        cal.updateDisabled();
+        assertEquals(
+            i == PreMatchCalibrator.REQUIRED_SAMPLES,
+            cal.getFreshStartPose(cam.timestamp).isPresent());
+      }
+      assertEquals(3.70, c.getDrive().getPose().getX(), 1e-6);
+      double enableTime = cam.timestamp + 0.02;
+      cam.timestamp -= 0.80;
+      cam.x = 3.10;
+      vision.periodicAtTimestamp(enableTime);
+      assertEquals(cam.timestamp, vision.getLatestYawTrustedTimestampSec(), 1e-6);
+      assertTrue(
+          cal.getFreshStartPose(enableTime).isEmpty(), "Late frame after the last disabled update");
+    } finally {
+      c.close();
+    }
+  }
+
+  @Test
+  public void testCustomRouteStallCannotStartFinalShot() {
+    DriverStationSim.setFmsAttached(false);
+    DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
+    DriverStationSim.notifyNewData();
+    RobotContainer c =
+        new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    try {
+      var route =
+          StudentAutoRoutines.createCustomFieldMultiWaypointAuto(
+              c.getDrive(), c.getSuperstructure(), c.getShotCalculator());
+      route.initialize();
+      assertEquals("Running", SafeAutoBuilder.getLastStatus());
+      assertTrue(c.getDrive().getPose().getX() > FieldPositions.HALF_FIELD_LENGTH_METERS);
+      boolean intake = false;
+      for (int n = 0; n < 500 && !route.isFinished(); n++) {
+        route.execute(); // The chassis never advances to the second waypoint.
+        var state = c.getSuperstructure().getState();
+        intake |= state == Superstructure.State.INTAKING;
+        assertFalse(intake && state == Superstructure.State.SHOOTING);
+      }
+      assertTrue(intake && route.isFinished());
+      route.end(false);
+      assertTrue(SafeAutoBuilder.getLastCancelReason().contains("timed out"));
+      assertCustomStopped(c);
+    } finally {
+      c.close();
+      DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+      DriverStationSim.notifyNewData();
+    }
+  }
+
+  @Test
+  public void testCustomRouteRejectsBoundsAndStopsOnGeofence() {
+    RobotContainer c =
+        new RobotContainer(RobotIdentity.FUEL, Paths.get("src/main/deploy/configs"), true);
+    try {
+      Drive drive = c.getDrive();
+      Pose2d start = new Pose2d(3.1, 4.05, Rotation2d.kZero);
+      drive.setPose(start);
+      var bad =
+          StudentAutoRoutines.createCustomFieldMultiWaypointAuto(
+              drive,
+              c.getSuperstructure(),
+              c.getShotCalculator(),
+              List.of(start, Pose2d.kZero),
+              2.0);
+      assertCustomStartBlocked(c, bad, "bounds");
+      FieldPositions.setFieldProfile(FieldProfile.SHOP_5X3);
+      drive.setPose(Pose2d.kZero);
+      var route =
+          StudentAutoRoutines.createCustomFieldMultiWaypointAuto(
+              drive, c.getSuperstructure(), c.getShotCalculator());
+      route.initialize();
+      assertEquals("Running", SafeAutoBuilder.getLastStatus());
+      int loops = 0;
+      while (!route.isFinished() && loops++ < 500) route.execute();
+      assertTrue(route.isFinished());
+      route.end(false);
+      assertTrue(
+          SafeAutoBuilder.getLastStatus().startsWith("CANCELLED:"),
+          SafeAutoBuilder.getLastStatus());
+      assertTrue(loops < 100, "Geofence refusal must not advance to a later aim");
+      assertCustomStopped(c);
+    } finally {
+      c.close();
     }
   }
 
@@ -1127,5 +1372,151 @@ public class M3VisionAndAutoTest {
       DriverStationSim.setEnabled(false);
       DriverStationSim.notifyNewData();
     }
+  }
+
+  @Test
+  public void testBringupAutosStopOnMidRunFmsAttachAndNeverResume() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+    java.util.function.Supplier<FieldFrame> fullField =
+        () ->
+            FieldFrame.fromFluxFig(FluxFig.load(Paths.get("src/main/deploy/configs"), "CHASSIS_3"));
+    Drive drive =
+        new Drive(
+            cfg,
+            new GyroIO() {
+              @Override
+              public void updateInputs(GyroIOInputs inputs) {
+                inputs.connected = true;
+                inputs.yawPosition = Rotation2d.kZero;
+                inputs.yawVelocityRadPerSec = 0.0;
+                inputs.odometryYawTimestamps =
+                    new double[] {edu.wpi.first.wpilibj.Timer.getFPGATimestamp()};
+                inputs.odometryYawPositions = new Rotation2d[] {Rotation2d.kZero};
+              }
+            },
+            new java.util.concurrent.locks.ReentrantLock(),
+            fullField,
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg),
+            new ModuleIOSim(cfg));
+    try {
+      List<java.util.function.Supplier<Command>> factories =
+          List.of(
+              () -> StudentAutoRoutines.createBringupForwardReturnAuto(drive),
+              () -> StudentAutoRoutines.createBringupBoxAuto(drive),
+              () -> StudentAutoRoutines.createBringupStrafeSpinAuto(drive));
+      for (java.util.function.Supplier<Command> factory : factories) {
+        CommandScheduler.getInstance().cancelAll();
+        drive.setPose(new Pose2d(3.0, 3.0, Rotation2d.kZero));
+        DriverStationSim.setFmsAttached(false);
+        DriverStationSim.setAutonomous(true);
+        DriverStationSim.setEnabled(true);
+        DriverStationSim.notifyNewData();
+
+        Command cmd = factory.get();
+        CommandScheduler.getInstance().schedule(cmd);
+        int nonzeroBefore = 0;
+        for (int i = 0; i < 20; i++) {
+          CommandScheduler.getInstance().run();
+          ChassisSpeeds cs = drive.getLastCommandedSpeeds();
+          if (Math.hypot(cs.vxMetersPerSecond, cs.vyMetersPerSecond) > 1e-6
+              || Math.abs(cs.omegaRadiansPerSecond) > 1e-6) {
+            nonzeroBefore++;
+          }
+        }
+        assertTrue(nonzeroBefore > 0, cmd.getName() + " must move before FMS attaches");
+
+        DriverStationSim.setFmsAttached(true);
+        DriverStationSim.notifyNewData();
+        int nonzeroDuringFms = 0;
+        for (int i = 0; i < 30; i++) {
+          CommandScheduler.getInstance().run();
+          ChassisSpeeds cs = drive.getLastCommandedSpeeds();
+          if (Math.hypot(cs.vxMetersPerSecond, cs.vyMetersPerSecond) > 1e-6
+              || Math.abs(cs.omegaRadiansPerSecond) > 1e-6) {
+            nonzeroDuringFms++;
+          }
+        }
+        assertEquals(0, nonzeroDuringFms, cmd.getName() + " must emit 0 motion once FMS attaches");
+        assertFalse(
+            CommandScheduler.getInstance().isScheduled(cmd),
+            cmd.getName() + " must deschedule on FMS attach");
+
+        DriverStationSim.setFmsAttached(false);
+        DriverStationSim.notifyNewData();
+        int nonzeroAfterDisconnect = 0;
+        for (int i = 0; i < 10; i++) {
+          CommandScheduler.getInstance().run();
+          ChassisSpeeds cs = drive.getLastCommandedSpeeds();
+          if (Math.hypot(cs.vxMetersPerSecond, cs.vyMetersPerSecond) > 1e-6
+              || Math.abs(cs.omegaRadiansPerSecond) > 1e-6) {
+            nonzeroAfterDisconnect++;
+          }
+        }
+        assertEquals(
+            0, nonzeroAfterDisconnect, cmd.getName() + " must never resume after FMS disconnect");
+      }
+    } finally {
+      CommandScheduler.getInstance().cancelAll();
+      CommandScheduler.getInstance().unregisterSubsystem(drive);
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+    }
+  }
+
+  @Test
+  public void testAutoCancelsBeyondMaxPositionError() throws Exception {
+    SafeAutoBuilder.clearLastDiagnostic();
+    List<Pose2d> path =
+        List.of(new Pose2d(2.0, 2.0, Rotation2d.kZero), new Pose2d(6.0, 2.0, Rotation2d.kZero));
+    SafeAutoBuilder.Limits tightLimits =
+        new SafeAutoBuilder.Limits(4.8, 0.01, 0.50, 0.25, 0.25, 10.0, 0.5, 5);
+    Pose2d[] livePose = {new Pose2d(2.0, 2.0, Rotation2d.kZero)};
+    int[] innerCalls = {0};
+    int[] stopCalls = {0};
+    FieldFrame fullField =
+        FieldFrame.fromFluxFig(FluxFig.load(Paths.get("src/main/deploy/configs"), "CHASSIS_3"));
+
+    Command wrapped =
+        SafeAutoBuilder.wrap(
+            Commands.run(() -> innerCalls[0]++),
+            () -> path,
+            1.5,
+            () -> livePose[0],
+            () -> new ChassisSpeeds(0.0, 0.0, 0.0),
+            () -> stopCalls[0]++,
+            tightLimits,
+            () -> 0.020,
+            () -> fullField,
+            () -> false,
+            () -> "");
+
+    wrapped.initialize();
+    assertFalse(wrapped.isFinished(), "Valid start must not cancel during initialize");
+
+    // Midpoint between sparse waypoints lies on the polyline segment and must not false-cancel.
+    livePose[0] = new Pose2d(4.0, 2.005, Rotation2d.kZero);
+    wrapped.execute();
+    assertFalse(wrapped.isFinished(), "Pose 5 mm off segment midpoint must stay running");
+    assertEquals(1, innerCalls[0], "Inner command runs while within maxPositionErrorM");
+    assertEquals(0, stopCalls[0], "No stop call while within maxPositionErrorM");
+
+    // Pushing 5.5 m off path must cancel before emitting another inner execute cycle.
+    livePose[0] = new Pose2d(4.0, 7.5, Rotation2d.kZero);
+    wrapped.execute();
+    assertTrue(wrapped.isFinished(), "LC-26: pose 5.5 m off path must cancel wrapped auto");
+    assertEquals(1, innerCalls[0], "LC-26: inner command must not execute on cancelled tick");
+    assertTrue(stopCalls[0] >= 1, "LC-26: stopAction must run on position-error cancel");
+    assertTrue(
+        SafeAutoBuilder.getLastStatus().startsWith("CANCELLED: Position error"),
+        "Unexpected Auto/Status: " + SafeAutoBuilder.getLastStatus());
+    assertTrue(
+        SafeAutoBuilder.getLastCancelReason().contains("Position error"),
+        "Unexpected Auto/CancelReason: " + SafeAutoBuilder.getLastCancelReason());
+    wrapped.end(false);
   }
 }

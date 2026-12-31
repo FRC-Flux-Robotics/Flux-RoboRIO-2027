@@ -180,6 +180,9 @@ public class Drive extends SubsystemBase {
     }
     this.config = config;
     this.gyroIo = gyroIo;
+    // Drive.periodic() indexes all odometry samples by Module0 timestamps; skip duplicate gyro
+    // copy.
+    this.gyroInputs.logOdometryTimestamps = false;
     this.odometryLock = (odometryLock != null) ? odometryLock : NO_OP_LOCK;
     this.fieldFrameSupplier =
         (fieldFrameSupplier != null) ? fieldFrameSupplier : FieldPositions::getActiveFrame;

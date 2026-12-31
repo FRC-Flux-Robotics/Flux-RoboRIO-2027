@@ -484,6 +484,27 @@ public class Tier2DeterministicSolversTest {
             logDir, "FUEL", "FUEL", fig.getConfigSha256(), "2026-B01", 20);
     assertTrue(Files.exists(metaFile));
 
+    Path symRoot = Files.createTempDirectory("flux-runmeta-sym-");
+    try {
+      Path realLogs = Files.createDirectories(symRoot.resolve("volatile/logs"));
+      Path hop = Files.createSymbolicLink(symRoot.resolve("hop"), Path.of("volatile/logs"));
+      Path linkLogs = Files.createSymbolicLink(symRoot.resolve("logs"), hop);
+      Path symMeta =
+          LogFileManager.writeRunMetaJson(linkLogs, "CHASSIS_3", "CHASSIS_3", "87ad3d87", "", 20);
+      assertTrue(Files.isRegularFile(symMeta));
+      assertTrue(Files.isRegularFile(realLogs.resolve("run-meta.json")));
+    } finally {
+      try (var walk = Files.walk(symRoot)) {
+        walk.sorted(java.util.Comparator.reverseOrder())
+            .forEach(p -> {
+              try {
+                Files.deleteIfExists(p);
+              } catch (java.io.IOException ignored) {
+              }
+            });
+      }
+    }
+
     PrecisionReporter.recordLowerIsBetter(
         2,
         "tier2_battery_rint_est_err_mohm",
@@ -5076,6 +5097,162 @@ public class Tier2DeterministicSolversTest {
   }
 
   @Test
+  public void testPruneSortWithChangingFileTimes() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-lc28-");
+    try {
+      List<java.io.File> files = new ArrayList<>();
+      for (int i = 0; i < 64; i++) {
+        files.add(tmpDir.resolve(String.format("akit_%03d.wpilog", i)).toFile());
+      }
+      java.util.concurrent.atomic.AtomicInteger reads =
+          new java.util.concurrent.atomic.AtomicInteger();
+      List<java.io.File> sorted =
+          LogFileManager.snapshotAndSortByModified(
+              files, f -> (reads.getAndIncrement() % 2 == 0) ? 10L : 20L);
+      assertEquals(64, sorted.size());
+      assertEquals(64, reads.get(), "Each file mtime must be sampled once before sorting (LC-28)");
+
+      // Also exercise pruneIfNeeded on 48 real files while a background thread flips mtimes.
+      Path liveDir = Files.createDirectories(tmpDir.resolve("live"));
+      Set<String> preBoot = new java.util.HashSet<>();
+      Path active = liveDir.resolve("akit_active.wpilog");
+      Files.write(active, new byte[4096]);
+      List<java.io.File> oldFiles = new ArrayList<>();
+      for (int i = 0; i < 48; i++) {
+        Path p = liveDir.resolve(String.format("old_%03d.wpilog", i));
+        Files.write(p, new byte[4096]);
+        p.toFile().setLastModified(1_770_000_000_000L + i * 1000L);
+        oldFiles.add(p.toFile());
+        preBoot.add(p.toAbsolutePath().normalize().toString());
+      }
+      java.util.concurrent.atomic.AtomicBoolean running =
+          new java.util.concurrent.atomic.AtomicBoolean(true);
+      Thread mutator =
+          new Thread(() -> {
+            long t = 1_770_000_000_000L;
+            while (running.get()) {
+              for (java.io.File f : oldFiles) {
+                f.setLastModified(t);
+                t = (t == 1_770_000_000_000L) ? 1_770_000_999_000L : 1_770_000_000_000L;
+              }
+            }
+          });
+      mutator.start();
+      try {
+        for (int sweep = 0; sweep < 25; sweep++) {
+          LogFileManager.resetPruneTimerForTest();
+          LogFileManager.pruneIfNeeded(liveDir.toFile(), 64_000L, preBoot, 100.0 + sweep * 100.0);
+        }
+      } finally {
+        running.set(false);
+        mutator.join(2000L);
+      }
+      assertTrue(Files.exists(active), "Post-boot active log must stay protected during churn");
+    } finally {
+      LogFileManager.resetPruneTimerForTest();
+      deleteTree(tmpDir);
+    }
+  }
+
+  @Test
+  public void testPowerProtectionLoopReplayMatchesRealWithConnectedGaugeAndSimVoltage() {
+    FluxFig fig = FluxFig.load(Paths.get("src/main/deploy/configs"), "CHASSIS_3");
+    RobotContainer c =
+        new RobotContainer(
+            RobotIdentity.CHASSIS_3, Paths.get("src/main/deploy/configs"), fig, Robot.Mode.REPLAY);
+    try {
+      // R4: connected CAN gauge (11.5 V) must not mask a 7.0 V roboRIO voltage in Mode.REPLAY.
+      double expectedRealV =
+          PowerProtectionLoop.selectEffectiveBatteryVoltage(false, true, 7.0, 12.6);
+      assertEquals(7.0, expectedRealV, 1e-6);
+
+      PowerProtectionLoop replayWithGauge = new PowerProtectionLoop();
+      replayWithGauge.getRioInputs().rioBatteryVoltageV = 7.0;
+      BatteryMonitor connectedGauge =
+          new BatteryMonitor(
+              new BatteryIO() {
+                @Override
+                public void updateInputs(BatteryIOInputs inputs) {
+                  inputs.connected = true;
+                  inputs.voltageVolts = 11.5;
+                  inputs.internalResistanceMilliOhms = 18.0;
+                }
+              },
+              fig);
+      FaultSupervisor supGauge = FaultSupervisor.fromFluxFig(fig, 1);
+      for (int i = 0; i < 30; i++) {
+        replayWithGauge.update(
+            c.getDrive(),
+            c.getSuperstructure(),
+            connectedGauge,
+            new VirtualBatterySim(12.6, 0.018),
+            supGauge,
+            Robot.Mode.REPLAY,
+            true);
+      }
+      double scaleWithGauge = c.getDrive().getBrownoutDemandScale();
+      assertEquals(7.0, replayWithGauge.getLastEffectiveBatteryVoltageV(), 1e-6);
+
+      // RS-24: when the gauge is absent with the same R_int, replay voltage and demand scale match.
+      PowerProtectionLoop replayNoGauge = new PowerProtectionLoop();
+      replayNoGauge.getRioInputs().rioBatteryVoltageV = 7.0;
+      BatteryMonitor disconnected =
+          new BatteryMonitor(
+              new BatteryIO() {
+                @Override
+                public void updateInputs(BatteryIOInputs inputs) {
+                  inputs.connected = false;
+                }
+              },
+              fig);
+      FaultSupervisor supDirect = FaultSupervisor.fromFluxFig(fig, 1);
+      for (int i = 0; i < 30; i++) {
+        supDirect.updateBatteryProtection(7.0, 18.0, c.getDrive().getLoopPeriodSeconds());
+      }
+      c.getDrive().applyBatteryProtection(supDirect);
+      double scaleDirect = c.getDrive().getBrownoutDemandScale();
+      assertEquals(scaleDirect, scaleWithGauge, 1e-6);
+      assertTrue(scaleWithGauge < 1.0, "7.0 V replay must derate drive even with 11.5 V gauge");
+
+      replayNoGauge.update(
+          c.getDrive(),
+          c.getSuperstructure(),
+          disconnected,
+          new VirtualBatterySim(12.6, 0.018),
+          FaultSupervisor.fromFluxFig(fig, 1),
+          Robot.Mode.REPLAY,
+          true);
+      assertEquals(7.0, replayNoGauge.getLastEffectiveBatteryVoltageV(), 1e-6);
+
+      // RS-24: SIM records VirtualBatterySim terminal voltage and REPLAY restores it over 12.0 V.
+      PowerProtectionLoop.RioPowerInputs recorded = new PowerProtectionLoop.RioPowerInputs();
+      recorded.rioBatteryVoltageV = 12.0;
+      recorded.simBatteryVoltageV = 12.42;
+      org.littletonrobotics.junction.LogTable table =
+          new org.littletonrobotics.junction.LogTable(0L);
+      recorded.toLog(table);
+      PowerProtectionLoop replaySim = new PowerProtectionLoop();
+      replaySim.getRioInputs().fromLog(table);
+      replaySim.update(
+          c.getDrive(),
+          c.getSuperstructure(),
+          disconnected,
+          new VirtualBatterySim(11.1, 0.02),
+          FaultSupervisor.fromFluxFig(fig, 1),
+          Robot.Mode.REPLAY,
+          true);
+      assertEquals(12.42, replaySim.getLastEffectiveBatteryVoltageV(), 1e-6);
+      assertFalse(Robot.wasReplayLogRecordedInSim(null));
+      assertFalse(Robot.wasReplayLogRecordedInSim(Paths.get("build/does-not-exist.wpilog")));
+      assertTrue(
+          Robot.wasReplayLogRecordedInSim(Tier5NytrReplayGateTest.CHASSIS3_REPLAY_FIXTURE),
+          "CHASSIS_3 replay fixture must be detected as SIM-recorded");
+    } finally {
+      c.close();
+    }
+  }
+
+  @Test
   public void testRunVelocityDesaturatesToRuntimeSpeedCap() {
     FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
     SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
@@ -8183,6 +8360,109 @@ public class Tier2DeterministicSolversTest {
       org.littletonrobotics.junction.Logger.end();
       System.exit(0);
     }
+  }
+
+  @Test
+  public void testRobotHeartbeatBacksOffOnFailureCleansPidTempAndRecovers() throws Exception {
+    Path tmpDir = Files.createTempDirectory("flux-hb-backoff-test");
+    Path blockingFileAsParent = Files.writeString(tmpDir.resolve("not-a-dir"), "x");
+    Path failingHb = blockingFileAsParent.resolve("flux-robot-state");
+    try (Robot robot = new Robot(failingHb)) {
+      DriverStationSim.setFmsAttached(false);
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+
+      long wallMs = 1_798_732_000_000L;
+      robot.writeRobotStateHeartbeat(true, 10.0, wallMs);
+      assertEquals(1, robot.getHeartbeatFailureCount(), "Initial failure counted");
+      assertFalse(robot.isLastHeartbeatOk(), "Heartbeat marked not OK on failure");
+      assertFalse(robot.getLastHeartbeatError().isBlank(), "Last error includes exception info");
+
+      // Inside 1.0 s failure backoff: must NOT retry every 20 ms or 250 ms
+      robot.writeRobotStateHeartbeat(false, 10.02, wallMs + 20L);
+      robot.writeRobotStateHeartbeat(false, 10.30, wallMs + 300L);
+      robot.writeRobotStateHeartbeat(false, 10.99, wallMs + 990L);
+      assertEquals(1, robot.getHeartbeatFailureCount(), "Failing heartbeat backs off for 1.0 s");
+
+      // Enabled edge triggers once immediately, then backs off again instead of retrying every 20ms
+      DriverStationSim.setEnabled(true);
+      DriverStationSim.notifyNewData();
+      robot.writeRobotStateHeartbeat(false, 10.995, wallMs + 995L);
+      assertEquals(2, robot.getHeartbeatFailureCount(), "State transition retries immediately");
+      robot.writeRobotStateHeartbeat(false, 11.02, wallMs + 1020L);
+      assertEquals(
+          2,
+          robot.getHeartbeatFailureCount(),
+          "Repeated failure after edge still respects backoff");
+
+      // After 1.0 s from last attempt: retries once more
+      robot.writeRobotStateHeartbeat(false, 12.00, wallMs + 2000L);
+      assertEquals(3, robot.getHeartbeatFailureCount(), "Retries once 1.0 s backoff elapses");
+    } finally {
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+      deleteTree(tmpDir);
+    }
+
+    // PID-scoped temp file bypasses stale fixed-name .flux-robot-state.tmp and cleans up on error
+    Path okDir = Files.createTempDirectory("flux-hb-pidtmp-test");
+    try {
+      Path staleLegacyTmp = Files.createDirectory(okDir.resolve(".flux-robot-state.tmp"));
+      assertTrue(Files.isDirectory(staleLegacyTmp), "Legacy fixed temp path blocked as directory");
+      Path hb = okDir.resolve("flux-robot-state");
+      try (Robot robot = new Robot(hb)) {
+        robot.writeRobotStateHeartbeat(true, 1.0, 1_798_732_000_000L);
+        assertTrue(robot.isLastHeartbeatOk(), "PID-scoped temp bypasses stale legacy .tmp");
+        assertTrue(Files.readString(hb).contains("STATE=DISABLED"), "Heartbeat content valid");
+      }
+      // Target blocked as non-empty directory forces move failure; PID-scoped temp must be deleted
+      Path blockedTarget = Files.createDirectory(okDir.resolve("blocked-hb"));
+      Files.writeString(blockedTarget.resolve("keep"), "1");
+      assertThrows(
+          Exception.class,
+          () ->
+              frc.lib.util.LogFileManager.writeRobotStateFile(
+                  blockedTarget, false, false, 1_798_732_000_000L, "CHASSIS_3", 123L));
+      long leftoverPidTmps;
+      try (var s = Files.list(okDir)) {
+        leftoverPidTmps =
+            s.filter(p -> p.getFileName().toString().startsWith(".blocked-hb.")).count();
+      }
+      assertEquals(0L, leftoverPidTmps, "Failed atomic move must delete PID-scoped temp file");
+    } finally {
+      deleteTree(okDir);
+    }
+  }
+
+  @Test
+  public void testDuplicateOdometryTimestampsOmittedForNonZeroModulesAndGyro() {
+    frc.lib.drive.ModuleIO.ModuleIOInputs m0 = new frc.lib.drive.ModuleIO.ModuleIOInputs();
+    frc.lib.drive.ModuleIO.ModuleIOInputs m1 = new frc.lib.drive.ModuleIO.ModuleIOInputs();
+    m0.odometryTimestamps = new double[] {1.0, 1.004};
+    m1.odometryTimestamps = new double[] {1.0, 1.004};
+    m0.logOdometryTimestamps = true;
+    m1.logOdometryTimestamps = false;
+    org.littletonrobotics.junction.LogTable t0 = new org.littletonrobotics.junction.LogTable(0);
+    org.littletonrobotics.junction.LogTable t1 = new org.littletonrobotics.junction.LogTable(0);
+    m0.toLog(t0);
+    m1.toLog(t1);
+    assertEquals(2, t0.get("OdometryTimestamps", new double[0]).length, "Module0 logs timestamps");
+    assertEquals(0, t1.get("OdometryTimestamps", new double[0]).length, "Module1 omits timestamps");
+
+    frc.lib.drive.GyroIO.GyroIOInputs g = new frc.lib.drive.GyroIO.GyroIOInputs();
+    g.odometryYawTimestamps = new double[] {1.0, 1.004};
+    g.logOdometryTimestamps = false;
+    org.littletonrobotics.junction.LogTable tg = new org.littletonrobotics.junction.LogTable(0);
+    g.toLog(tg);
+    assertEquals(0, tg.get("OdometryYawTimestamps", new double[0]).length, "Gyro omits timestamps");
+
+    // Legacy logs with timestamps still replay cleanly via fromLog
+    org.littletonrobotics.junction.LogTable legacy = new org.littletonrobotics.junction.LogTable(0);
+    legacy.put("OdometryTimestamps", new double[] {2.0, 2.004});
+    frc.lib.drive.ModuleIO.ModuleIOInputs replayed = new frc.lib.drive.ModuleIO.ModuleIOInputs();
+    replayed.logOdometryTimestamps = false;
+    replayed.fromLog(legacy);
+    assertEquals(2, replayed.odometryTimestamps.length, "Legacy replay restores timestamps");
   }
 
   private static void deleteTree(Path root) {

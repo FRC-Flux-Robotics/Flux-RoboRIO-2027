@@ -97,6 +97,16 @@ public final class SafeAutoBuilder {
     return LAST_CANCEL_REASON.get();
   }
 
+  /** Records a rejected start before any command in the route can run. */
+  public static void reportBlockedStart(String reason) {
+    LAST_CANCEL_REASON.set(reason);
+    LAST_STATUS.set("BLOCKED: " + reason);
+    DriverStation.reportWarning("[SafeAuto] " + reason, false);
+    Logger.recordOutput("Auto/PreflightPassed", false);
+    Logger.recordOutput("Auto/CancelReason", reason);
+    Logger.recordOutput("Auto/Status", "BLOCKED: " + reason);
+  }
+
   private record PathRotationStop(double waypointPos, Rotation2d rotation) {}
 
   private record PathEventStop(double waypointPos, String commandName) {}
@@ -182,7 +192,7 @@ public final class SafeAutoBuilder {
           String.format(
               Locale.US,
               "Start pose error %.2f m exceeds limit %.2f m (robot at (%.2f, %.2f), path expects"
-                  + " (%.2f, %.2f) — call drive.setPose(...) first)",
+                  + " (%.2f, %.2f) — verify placement)",
               startErrM,
               effectiveLimits.maxStartErrorM(),
               currentRobotPose.getX(),
@@ -372,6 +382,7 @@ public final class SafeAutoBuilder {
       private boolean innerInitialized = false;
       private double prevSpeed = 0.0;
       private int collisionCycles = 0;
+      private List<Pose2d> cachedPathPoses = List.of();
 
       {
         addRequirements(safeInner.getRequirements().toArray(new Subsystem[0]));
@@ -383,22 +394,22 @@ public final class SafeAutoBuilder {
         innerInitialized = false;
         prevSpeed = 0.0;
         collisionCycles = 0;
+        cachedPathPoses = List.of();
         LAST_CANCEL_REASON.set("");
+        List<Pose2d> rawPoses = safePosesSupplier.get();
         PreflightReport report =
             auditPath(
-                safePosesSupplier.get(),
+                rawPoses,
                 safePoseSupplier.get(),
                 pathMaxVelMps,
                 safeLimits,
                 safeFrameSupplier.get());
         if (!report.passed()) {
           cancelled = true;
-          LAST_CANCEL_REASON.set(report.statusMessage());
-          LAST_STATUS.set("BLOCKED: " + report.statusMessage());
-          DriverStation.reportWarning("[SafeAuto] " + report.statusMessage(), false);
-          Logger.recordOutput("Auto/Status", "BLOCKED: " + report.statusMessage());
+          reportBlockedStart(report.statusMessage());
           return;
         }
+        cachedPathPoses = List.copyOf(rawPoses);
         LAST_STATUS.set("Running");
         Logger.recordOutput("Auto/Status", "Running");
         safeInner.initialize();
@@ -409,6 +420,28 @@ public final class SafeAutoBuilder {
       public void execute() {
         if (cancelled) {
           return;
+        }
+        double maxPosErrM = safeLimits.maxPositionErrorM();
+        if (!cachedPathPoses.isEmpty() && Double.isFinite(maxPosErrM) && maxPosErrM > 0.0) {
+          Pose2d currentPose = safePoseSupplier.get();
+          double posErrM =
+              (currentPose != null)
+                  ? distanceToPolylineMeters(currentPose.getTranslation(), cachedPathPoses)
+                  : Double.POSITIVE_INFINITY;
+          Logger.recordOutput("Auto/PositionErrorM", posErrM);
+          if (!Double.isFinite(posErrM) || posErrM > maxPosErrM) {
+            String reason =
+                String.format(
+                    Locale.US, "Position error %.2f m exceeds limit %.2f m", posErrM, maxPosErrM);
+            cancelled = true;
+            LAST_CANCEL_REASON.set(reason);
+            LAST_STATUS.set("CANCELLED: " + reason);
+            DriverStation.reportWarning("[SafeAuto] " + reason, false);
+            Logger.recordOutput("Auto/CancelReason", reason);
+            Logger.recordOutput("Auto/Status", "CANCELLED: " + reason);
+            safeStopAction.run();
+            return;
+          }
         }
         safeInner.execute();
 
@@ -483,6 +516,57 @@ public final class SafeAutoBuilder {
         }
       }
     };
+  }
+
+  /**
+   * Computes the zero-allocation Euclidean distance (meters) from {@code point} to the polyline
+   * defined by {@code poses} (or {@code Double.POSITIVE_INFINITY} for null/non-finite points).
+   */
+  public static double distanceToPolylineMeters(Translation2d point, List<Pose2d> poses) {
+    if (poses == null || poses.isEmpty()) {
+      return 0.0;
+    }
+    if (point == null || !Double.isFinite(point.getX()) || !Double.isFinite(point.getY())) {
+      return Double.POSITIVE_INFINITY;
+    }
+    double px = point.getX();
+    double py = point.getY();
+    if (poses.size() == 1) {
+      Pose2d only = poses.get(0);
+      return (only != null)
+          ? Math.hypot(px - only.getX(), py - only.getY())
+          : Double.POSITIVE_INFINITY;
+    }
+    double minDistSq = Double.POSITIVE_INFINITY;
+    for (int i = 0; i + 1 < poses.size(); i++) {
+      Pose2d a = poses.get(i);
+      Pose2d b = poses.get(i + 1);
+      if (a == null || b == null) {
+        continue;
+      }
+      double ax = a.getX();
+      double ay = a.getY();
+      double dx = b.getX() - ax;
+      double dy = b.getY() - ay;
+      double lenSq = dx * dx + dy * dy;
+      double cx;
+      double cy;
+      if (lenSq <= 1e-18) {
+        cx = ax;
+        cy = ay;
+      } else {
+        double t = MathUtil.clamp(((px - ax) * dx + (py - ay) * dy) / lenSq, 0.0, 1.0);
+        cx = ax + t * dx;
+        cy = ay + t * dy;
+      }
+      double ex = px - cx;
+      double ey = py - cy;
+      double distSq = ex * ex + ey * ey;
+      if (distSq < minDistSq) {
+        minDistSq = distSq;
+      }
+    }
+    return Math.sqrt(minDistSq);
   }
 
   /**

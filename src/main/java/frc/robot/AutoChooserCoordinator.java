@@ -82,7 +82,10 @@ public final class AutoChooserCoordinator {
     if (hardware.cameraCount() > 0) {
       var namedAutos =
           StudentAutoRoutines.createNamedAutos(
-              drive, hardware.superstructure(), hardware.shotCalculator());
+              drive,
+              hardware.superstructure(),
+              hardware.shotCalculator(),
+              hardware.preMatchCalibrator());
       for (var entry : namedAutos.entrySet()) {
         autoChooser.addOption(entry.getKey(), entry.getValue());
       }

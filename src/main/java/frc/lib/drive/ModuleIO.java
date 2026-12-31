@@ -29,6 +29,7 @@ public interface ModuleIO {
     public double turnStatorCurrentAmps = 0.0;
     public double turnSupplyCurrentAmps = 0.0;
 
+    public boolean logOdometryTimestamps = true;
     public double[] odometryTimestamps = new double[0];
     public double[] odometryDrivePositionsRad = new double[0];
     public Rotation2d[] odometryTurnPositions = new Rotation2d[0];
@@ -52,7 +53,9 @@ public interface ModuleIO {
       table.put("TurnStatorCurrentAmps", turnStatorCurrentAmps);
       table.put("TurnSupplyCurrentAmps", turnSupplyCurrentAmps);
 
-      table.put("OdometryTimestamps", odometryTimestamps);
+      if (logOdometryTimestamps) {
+        table.put("OdometryTimestamps", odometryTimestamps);
+      }
       table.put("OdometryDrivePositionsRad", odometryDrivePositionsRad);
       double[] turnRads = new double[odometryTurnPositions.length];
       for (int i = 0; i < odometryTurnPositions.length; i++) {

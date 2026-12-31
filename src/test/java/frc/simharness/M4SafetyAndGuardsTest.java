@@ -1039,25 +1039,54 @@ public class M4SafetyAndGuardsTest {
         () -> SwerveConfig.fromFluxFig(FluxFig.load(missingBrCfg, "CHASSIS_3"), "CHASSIS_3"),
         "Deleted CHASSIS_3,BR row must throw instead of falling back to COMP_2027");
 
+    // R10: mutate by column index and verify both true/false valid baselines reject typos.
+    for (String baseline : List.of("true", "false")) {
+      String driveBase =
+          replaceSwerveCsvCell(baseSwerve, "CHASSIS_3", "FR", "invertDrive", baseline, false);
+      Path validDriveCfg =
+          copyConfigDir(srcCfg, tmpDir.resolve("valid-drive-" + baseline + "/configs"));
+      Files.writeString(
+          validDriveCfg.resolve("swerve_modules.csv"), driveBase, StandardCharsets.UTF_8);
+      SwerveConfig.fromFluxFig(FluxFig.load(validDriveCfg, "CHASSIS_3"), "CHASSIS_3");
+
+      String badDrive =
+          replaceSwerveCsvCell(driveBase, "CHASSIS_3", "FR", "invertDrive", "maybe", true);
+      Path badDriveDir =
+          copyConfigDir(srcCfg, tmpDir.resolve("bad-drive-" + baseline + "/configs"));
+      Files.writeString(
+          badDriveDir.resolve("swerve_modules.csv"), badDrive, StandardCharsets.UTF_8);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> SwerveConfig.fromFluxFig(FluxFig.load(badDriveDir, "CHASSIS_3"), "CHASSIS_3"),
+          "invertDrive=maybe must throw from valid baseline " + baseline);
+
+      String turnBase =
+          replaceSwerveCsvCell(baseSwerve, "CHASSIS_3", "FL", "invertTurn", baseline, false);
+      Path validTurnCfg =
+          copyConfigDir(srcCfg, tmpDir.resolve("valid-turn-" + baseline + "/configs"));
+      Files.writeString(
+          validTurnCfg.resolve("swerve_modules.csv"), turnBase, StandardCharsets.UTF_8);
+      SwerveConfig.fromFluxFig(FluxFig.load(validTurnCfg, "CHASSIS_3"), "CHASSIS_3");
+
+      String badTurn =
+          replaceSwerveCsvCell(turnBase, "CHASSIS_3", "FL", "invertTurn", "ture", true);
+      Path badTurnDir = copyConfigDir(srcCfg, tmpDir.resolve("bad-turn-" + baseline + "/configs"));
+      Files.writeString(badTurnDir.resolve("swerve_modules.csv"), badTurn, StandardCharsets.UTF_8);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> SwerveConfig.fromFluxFig(FluxFig.load(badTurnDir, "CHASSIS_3"), "CHASSIS_3"),
+          "invertTurn=ture must throw from valid baseline " + baseline);
+    }
     Path badBoolCfg = copyConfigDir(srcCfg, tmpDir.resolve("bad-bool/configs"));
     Files.writeString(
         badBoolCfg.resolve("swerve_modules.csv"),
-        baseSwerve.replaceFirst("(?m)^(CHASSIS_3,FR,[^,]+,[^,]+,[^,]+,[^,]+,)true,", "$1maybe,"),
+        replaceSwerveCsvCell(baseSwerve, "CHASSIS_3", "FR", "invertDrive", "maybe", true),
         StandardCharsets.UTF_8);
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> SwerveConfig.fromFluxFig(FluxFig.load(badBoolCfg, "CHASSIS_3"), "CHASSIS_3"),
-        "invertDrive=maybe must throw instead of silently parsing as false");
-
     Path badTurnBoolCfg = copyConfigDir(srcCfg, tmpDir.resolve("bad-turn-bool/configs"));
     Files.writeString(
         badTurnBoolCfg.resolve("swerve_modules.csv"),
-        baseSwerve.replaceFirst("(?m)^(CHASSIS_3,FL,.*,)false$", "$1ture"),
+        replaceSwerveCsvCell(baseSwerve, "CHASSIS_3", "FL", "invertTurn", "ture", true),
         StandardCharsets.UTF_8);
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> SwerveConfig.fromFluxFig(FluxFig.load(badTurnBoolCfg, "CHASSIS_3"), "CHASSIS_3"),
-        "invertTurn=ture must throw instead of silently parsing as false");
 
     Path badOffsetCfg = copyConfigDir(srcCfg, tmpDir.resolve("bad-offset/configs"));
     Files.writeString(
@@ -1103,6 +1132,7 @@ public class M4SafetyAndGuardsTest {
         List.of(
             missingBrCfg.getParent(),
             badBoolCfg.getParent(),
+            badTurnBoolCfg.getParent(),
             badOffsetCfg.getParent(),
             allMissingCfg.getParent(),
             badSpeedCfg.getParent(),
@@ -1155,6 +1185,41 @@ public class M4SafetyAndGuardsTest {
   }
 
   @Test
+  public void testDamagedIdentityCannotYieldToDeployOrLegacyTags(@TempDir Path tmpDir)
+      throws Exception {
+    Path saved = tmpDir.resolve("saved");
+    Path deploy = Files.writeString(tmpDir.resolve("deploy"), "FUEL");
+    Map<String, RobotIdentity> known = Map.of("ABCD", RobotIdentity.CORAL);
+    assertEquals(
+        "DEPLOY_TAG",
+        RobotIdentity.detectResult("", "CORAL", null, saved, null, deploy, known).source());
+    Files.writeString(saved, "\uFEFFCHASSIS_3\r\n");
+    assertEquals(
+        RobotIdentity.CHASSIS_3,
+        RobotIdentity.detectResult("", "", null, saved, null, deploy, known).identity());
+    for (byte[] damaged :
+        List.of(
+            new byte[0],
+            " \n".getBytes(StandardCharsets.UTF_8),
+            new byte[] {(byte) 0xff},
+            "F\0UEL".getBytes(StandardCharsets.UTF_8))) {
+      Files.write(saved, damaged);
+      var result = RobotIdentity.detectResult("", "CORAL", null, saved, null, deploy, known);
+      assertTrue(result.hasInvalidTag(), result.toString());
+      assertTrue(result.warning().contains(saved.toString()));
+      assertTrue(
+          RobotIdentity.detectResult("", "FUEL", null, null, saved, null, known).hasInvalidTag());
+      assertEquals(
+          "HAL_SERIAL_MAP",
+          RobotIdentity.detectResult("ABCD", "", null, saved, null, deploy, known).source());
+    }
+    Files.delete(saved);
+    Files.createDirectory(saved);
+    assertTrue(
+        RobotIdentity.detectResult("", "CORAL", null, saved, null, deploy, known).hasInvalidTag());
+  }
+
+  @Test
   public void testRr04RobotIdentityMatchesFluxContractsAndRejectsInvalidTagFile(
       @TempDir Path tmpDir) throws Exception {
     List<String> enumNames = Arrays.stream(RobotIdentity.values()).map(Enum::name).toList();
@@ -1178,10 +1243,7 @@ public class M4SafetyAndGuardsTest {
 
     Path badTagDeploy = tmpDir.resolve("bad-tag-deploy");
     copyConfigDir(Paths.get("src/main/deploy/configs"), badTagDeploy.resolve("configs"));
-    Files.writeString(
-        badTagDeploy.resolve(FluxContracts.ROBOT_IDENTITY_FILENAME),
-        "FEUL\n",
-        StandardCharsets.UTF_8);
+    Path tag = badTagDeploy.resolve(FluxContracts.ROBOT_IDENTITY_FILENAME);
     String prevId = System.getProperty("flux.robotIdentity");
     String prevLogDir = System.getProperty("flux.logDir");
     String prevWriteLog = System.getProperty("flux.simWriteWpilog");
@@ -1192,15 +1254,32 @@ public class M4SafetyAndGuardsTest {
     DriverStationSim.setFmsAttached(false);
     DriverStationSim.notifyNewData();
     try {
-      Path hb = tmpDir.resolve("hb-bad-tag.state");
-      try (Robot robot = new Robot(badTagDeploy, hb, null, null)) {
-        assertFalse(robot.isBootConfigValid(), "Invalid identity tag must block robot boot");
-        robot.robotInit();
-        assertNull(robot.getRobotContainer(), "Invalid identity tag must hold safe no-drive");
-        String hbText = Files.readString(hb, StandardCharsets.UTF_8);
-        assertTrue(
-            hbText.contains("ROBOT_ID=UNKNOWN"),
-            "Invalid identity tag must publish ROBOT_ID=UNKNOWN, not CHASSIS_3: " + hbText);
+      for (byte[] bytes :
+          List.of(
+              "FEUL\n".getBytes(StandardCharsets.UTF_8), new byte[0], new byte[] {(byte) 0xff})) {
+        Files.write(tag, bytes);
+        Path hb = tmpDir.resolve("hb-bad-tag.state");
+        try (Robot robot = new Robot(badTagDeploy, hb, null, null)) {
+          assertFalse(robot.isBootConfigValid(), "Invalid identity tag must block robot boot");
+          robot.robotInit();
+          assertNull(robot.getRobotContainer(), "Invalid identity tag must hold safe no-drive");
+          String hbText = Files.readString(hb, StandardCharsets.UTF_8);
+          assertTrue(
+              hbText.contains("ROBOT_ID=UNKNOWN"),
+              "Invalid identity tag must publish ROBOT_ID=UNKNOWN, not CHASSIS_3: " + hbText);
+          assertTrue(hbText.contains("STATE=DISABLED"));
+          DriverStationSim.setEnabled(true);
+          DriverStationSim.notifyNewData();
+          robot.writeRobotStateHeartbeat(true, 1.0, 1234L);
+          String enabled = Files.readString(hb);
+          assertTrue(
+              enabled.contains("STATE=ENABLED")
+                  && enabled.contains("ENABLED=true")
+                  && enabled.contains("ROBOT_ID=UNKNOWN"),
+              enabled);
+          DriverStationSim.setEnabled(false);
+          DriverStationSim.notifyNewData();
+        }
       }
     } finally {
       restoreProperty("flux.robotIdentity", prevId);
@@ -1225,6 +1304,170 @@ public class M4SafetyAndGuardsTest {
       assertFalse(res.usedFallback(), "Hardware serial match must not count as fallback");
       assertEquals("", res.warning(), "Hardware serial match emits no warning");
     }
+  }
+
+  @Test
+  public void testRr08MissingFuelMechanismRowBlocksBootAndKeepsHeartbeat(@TempDir Path tmpDir)
+      throws Exception {
+    Path srcCfg = Paths.get("src/main/deploy/configs");
+    String baseMechs = Files.readString(srcCfg.resolve("mechanisms.csv"), StandardCharsets.UTF_8);
+    String prevId = System.getProperty("flux.robotIdentity");
+    String prevLogDir = System.getProperty("flux.logDir");
+    String prevWriteLog = System.getProperty("flux.simWriteWpilog");
+    System.setProperty("flux.logDir", tmpDir.resolve("logs").toString());
+    System.setProperty("flux.simWriteWpilog", "false");
+    DriverStationSim.setEnabled(false);
+    DriverStationSim.setFmsAttached(false);
+    DriverStationSim.notifyNewData();
+    try {
+      for (String mech : ConfigChangeWatchdog.REQUIRED_REAL_MECHANISMS) {
+        String mutated = baseMechs.replaceFirst("(?m)^FUEL," + mech + ",.*\\R?", "");
+        assertFalse(mutated.equals(baseMechs), "Expected FUEL," + mech + " row to be removed");
+        Path cfgDir = copyConfigDir(srcCfg, tmpDir.resolve("missing-" + mech + "/configs"));
+        Files.writeString(cfgDir.resolve("mechanisms.csv"), mutated, StandardCharsets.UTF_8);
+
+        System.setProperty("flux.robotIdentity", "FUEL");
+        Path hb = tmpDir.resolve("hb-missing-" + mech + ".state");
+        try (Robot robot = new Robot(cfgDir.getParent(), hb, null, null)) {
+          assertFalse(
+              robot.isBootConfigValid(), "RR-08: missing FUEL," + mech + " must block boot");
+          assertTrue(
+              robot.getBootValidationErrors().stream().anyMatch(e -> e.contains(mech)),
+              "RR-08: error must cite missing mechanism "
+                  + mech
+                  + ": "
+                  + robot.getBootValidationErrors());
+          robot.robotInit();
+          assertNull(robot.getRobotContainer(), "RR-08: must hold safe no-drive (null container)");
+          robot.disabledInit();
+          robot.robotPeriodic();
+          String hbText = Files.readString(hb, StandardCharsets.UTF_8);
+          assertTrue(
+              hbText.contains("STATE=DISABLED") && hbText.contains("ROBOT_ID=FUEL"),
+              "RR-08: recovery DISABLED heartbeat must stay alive: " + hbText);
+        }
+
+        // Ghost profiles (CHASSIS_3, CORAL) must remain valid without the real FUEL row.
+        for (RobotIdentity ghostId : List.of(RobotIdentity.CHASSIS_3, RobotIdentity.CORAL)) {
+          FluxFig ghostCfg = FluxFig.load(cfgDir, ghostId.name());
+          assertTrue(
+              ConfigChangeWatchdog.validateBootConfig(ghostCfg, ghostId).isEmpty(),
+              "RR-08: ghost profile " + ghostId + " must stay valid without FUEL," + mech);
+        }
+      }
+    } finally {
+      restoreProperty("flux.robotIdentity", prevId);
+      restoreProperty("flux.logDir", prevLogDir);
+      restoreProperty("flux.simWriteWpilog", prevWriteLog);
+    }
+  }
+
+  @Test
+  public void testQt27Chassis3ConfigIdentityOutputAndElasticTopics() throws Exception {
+    Path srcCfg = Paths.get("src/main/deploy/configs");
+    FluxFig cfg = FluxFig.load(srcCfg, "CHASSIS_3");
+    SwerveConfig swerve = SwerveConfig.fromFluxFig(cfg, "CHASSIS_3");
+    // Pins committed CHASSIS_3 config values (not physical wheel direction).
+    assertEquals(12, swerve.pigeonId(), "QT-27: CHASSIS_3 pigeonId must stay pinned at 12");
+    Map<String, Boolean> expectedDriveInv =
+        Map.of("FL", false, "FR", true, "BL", false, "BR", true);
+    Map<String, Boolean> expectedTurnInv =
+        Map.of("FL", false, "FR", false, "BL", false, "BR", false);
+    assertEquals(4, swerve.corners().length, "CHASSIS_3 must have 4 swerve corners");
+    for (SwerveConfig.CornerConfig corner : swerve.corners()) {
+      String name = corner.name().toUpperCase(Locale.ROOT);
+      assertEquals(
+          expectedDriveInv.get(name),
+          corner.invertDrive(),
+          "QT-27: CHASSIS_3 " + name + " invertDrive");
+      assertEquals(
+          expectedTurnInv.get(name),
+          corner.invertTurn(),
+          "QT-27: CHASSIS_3 " + name + " invertTurn");
+    }
+
+    String robotSrc =
+        Files.readString(Paths.get("src/main/java/frc/robot/Robot.java"), StandardCharsets.UTF_8);
+    assertTrue(
+        java.util.regex.Pattern.compile("Logger\\.recordOutput\\(\\s*\"Robot/Identity\"\\s*,")
+            .matcher(robotSrc)
+            .find(),
+        "QT-27: Robot.java must publish Robot/Identity via Logger.recordOutput");
+
+    String elasticJson =
+        Files.readString(Paths.get("elastic-competition.json"), StandardCharsets.UTF_8);
+    java.util.Set<String> topics = new java.util.LinkedHashSet<>();
+    java.util.regex.Matcher m =
+        java.util.regex.Pattern.compile("\"topic\"\\s*:\\s*\"([^\"]+)\"").matcher(elasticJson);
+    while (m.find()) {
+      topics.add(m.group(1));
+    }
+    Set<String> expectedTopics =
+        Set.of(
+            "/AdvantageKit/RealOutputs/Drive/Pose",
+            "/AdvantageKit/RealOutputs/PreMatch/ReadyToPlay",
+            "/AdvantageKit/RealOutputs/PreMatch/GyroSeeded",
+            "/SmartDashboard/Auto/Chooser",
+            "/AdvantageKit/Battery/VoltageVolts",
+            "/AdvantageKit/RealOutputs/Battery/Name",
+            "/AdvantageKit/RealOutputs/Battery/Healthy",
+            "/AdvantageKit/RealOutputs/Superstructure/State",
+            "/AdvantageKit/RealOutputs/Superstructure/ReadyToFire",
+            "/AdvantageKit/RealOutputs/Drive/ActiveStatorLimitAmps",
+            "/FMSInfo",
+            "/SmartDashboard/Vision/Enabled",
+            "/AdvantageKit/RealOutputs/Auto/Status");
+    assertEquals(expectedTopics, topics, "QT-27: elastic-competition.json topic bindings drifted");
+  }
+
+  private static String replaceSwerveCsvCell(
+      String csv,
+      String robot,
+      String corner,
+      String columnName,
+      String newValue,
+      boolean requireChange) {
+    String[] lines = csv.split("\n", -1);
+    assertTrue(lines.length > 1, "swerve_modules.csv must have header and rows");
+    String[] header = lines[0].replace("\r", "").replaceFirst("^\uFEFF", "").split(",", -1);
+    int robotCol = -1;
+    int cornerCol = -1;
+    int targetCol = -1;
+    for (int i = 0; i < header.length; i++) {
+      String col = header[i].trim();
+      if ("robot".equals(col)) robotCol = i;
+      if ("corner".equals(col)) cornerCol = i;
+      if (columnName.equals(col)) targetCol = i;
+    }
+    assertTrue(
+        robotCol >= 0 && cornerCol >= 0 && targetCol >= 0,
+        "Missing CSV header column(s) in swerve_modules.csv for " + columnName);
+    boolean found = false;
+    for (int i = 1; i < lines.length; i++) {
+      boolean hasCr = lines[i].endsWith("\r");
+      String bare = hasCr ? lines[i].substring(0, lines[i].length() - 1) : lines[i];
+      if (bare.isBlank() || bare.trim().startsWith("#")) continue;
+      String[] cols = bare.split(",", -1);
+      if (cols.length > Math.max(targetCol, Math.max(robotCol, cornerCol))
+          && robot.equalsIgnoreCase(cols[robotCol].trim())
+          && corner.equalsIgnoreCase(cols[cornerCol].trim())) {
+        if (requireChange) {
+          assertFalse(
+              newValue.equals(cols[targetCol]),
+              "Expected CSV mutation to change " + robot + "," + corner + "." + columnName);
+        }
+        cols[targetCol] = newValue;
+        lines[i] = String.join(",", cols) + (hasCr ? "\r" : "");
+        found = true;
+        break;
+      }
+    }
+    assertTrue(found, "Row not found in swerve_modules.csv: " + robot + "," + corner);
+    String result = String.join("\n", lines);
+    if (requireChange) {
+      assertFalse(result.equals(csv), "CSV fixture did not mutate for " + columnName);
+    }
+    return result;
   }
 
   private static Path copyConfigDir(Path src, Path dst) throws IOException {

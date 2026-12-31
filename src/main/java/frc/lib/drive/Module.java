@@ -27,6 +27,8 @@ public class Module {
     this.io = io;
     this.logKey = "Drive/Module" + index;
     this.wheelRadiusMeters = wheelRadiusMeters;
+    // Drive.periodic() reads timestamps from Module0 only; avoid duplicating 250 Hz arrays 4x.
+    this.inputs.logOdometryTimestamps = (index == 0);
   }
 
   /**

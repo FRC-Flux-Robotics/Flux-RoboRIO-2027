@@ -5,8 +5,10 @@ import edu.wpi.first.wpilibj.Filesystem;
 import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj.RobotController;
 import frc.lib.fluxfig.FluxContracts;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
@@ -39,7 +41,7 @@ public enum RobotIdentity {
   /** Resolution source token recorded whenever {@link #DEFAULT_FALLBACK} is used. */
   public static final String DEFAULT_FALLBACK_SOURCE = "DEFAULT_CHASSIS_3";
 
-  /** Resolution source token recorded when a non-blank identity tag file holds an unknown token. */
+  /** A present but unreadable, empty or unrecognized tag blocks lower-priority identities. */
   public static final String INVALID_TAG_SOURCE = "INVALID_IDENTITY_TAG";
 
   /** Immutable identity detection result returned by {@link #detectResult()}. */
@@ -328,14 +330,31 @@ public enum RobotIdentity {
   }
 
   private static DetectionResult resolveExactTagFile(Path tagPath, String sourceLabel) {
-    String raw = readCleanText(tagPath);
-    if (raw.isEmpty()) {
-      return null;
+    String raw;
+    try {
+      // Only a genuinely absent tag allows a lower-priority CAN map. A dangling link is damage.
+      if (tagPath == null || Files.notExists(tagPath, LinkOption.NOFOLLOW_LINKS)) {
+        return null;
+      }
+      if (!Files.isRegularFile(tagPath)) {
+        return invalidTag(tagPath, "<not a regular file>");
+      }
+      raw = Files.readString(tagPath, StandardCharsets.UTF_8);
+    } catch (IOException | SecurityException ex) {
+      return invalidTag(tagPath, "<unreadable: " + ex.getClass().getSimpleName() + ">");
+    }
+    raw = (raw.startsWith("\uFEFF") ? raw.substring(1) : raw).strip();
+    if (raw.isEmpty() || raw.chars().anyMatch(Character::isISOControl)) {
+      return invalidTag(tagPath, "<empty or damaged>");
     }
     Optional<RobotIdentity> exact = matchSingleToken(raw.toUpperCase(Locale.ROOT));
     if (exact.isPresent()) {
       return new DetectionResult(exact.get(), sourceLabel, "");
     }
+    return invalidTag(tagPath, raw);
+  }
+
+  private static DetectionResult invalidTag(Path tagPath, String raw) {
     String warning =
         "RobotIdentity: invalid identity token '"
             + raw

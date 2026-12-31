@@ -20,15 +20,18 @@ public class PowerProtectionLoop {
   /** Replayable AdvantageKit inputs capturing roboRIO bus voltage for {@link Robot.Mode#REPLAY}. */
   public static class RioPowerInputs implements LoggableInputs {
     public double rioBatteryVoltageV = 12.0;
+    public double simBatteryVoltageV = Double.NaN;
 
     @Override
     public void toLog(LogTable table) {
       table.put("BatteryVoltageV", rioBatteryVoltageV);
+      table.put("SimBatteryVoltageV", simBatteryVoltageV);
     }
 
     @Override
     public void fromLog(LogTable table) {
       rioBatteryVoltageV = table.get("BatteryVoltageV", rioBatteryVoltageV);
+      simBatteryVoltageV = table.get("SimBatteryVoltageV", simBatteryVoltageV);
     }
   }
 
@@ -51,15 +54,26 @@ public class PowerProtectionLoop {
       boolean ghostSuperstructureActive) {
     batteryMonitor.periodic();
 
+    boolean forceSimIo = (robotMode == Robot.Mode.SIM);
+    boolean useSimVoltage = forceSimIo || !RobotBase.isReal();
     if (robotMode != Robot.Mode.REPLAY) {
       rioInputs.rioBatteryVoltageV = RobotController.getBatteryVoltage();
+      double mechSupplyAmps =
+          (forceSimIo || ghostSuperstructureActive)
+              ? superstructure.getTotalMechanismSupplyCurrentAmps()
+              : 0.0;
+      double simVBat = virtualBatterySim.update(drive.getTotalSupplyCurrentAmps(), mechSupplyAmps);
+      rioInputs.simBatteryVoltageV = useSimVoltage ? simVBat : Double.NaN;
     }
     Logger.processInputs("Power/RoboRio", rioInputs);
 
     double effectiveVBat;
     if (robotMode == Robot.Mode.REPLAY) {
-      if (batteryMonitor.isConnected()) {
-        effectiveVBat = batteryMonitor.getVoltageVolts();
+      // Match REAL/SIM selection: never substitute the inline CAN gauge voltage in replay because
+      // REAL drives FaultSupervisor from roboRIO bus voltage (RS-24 / R4); SIM replays the logged
+      // VirtualBatterySim terminal voltage instead of RobotController's default.
+      if (Double.isFinite(rioInputs.simBatteryVoltageV) && rioInputs.simBatteryVoltageV > 0.0) {
+        effectiveVBat = rioInputs.simBatteryVoltageV;
       } else {
         effectiveVBat =
             (Double.isFinite(rioInputs.rioBatteryVoltageV) && rioInputs.rioBatteryVoltageV > 0.0)
@@ -67,15 +81,12 @@ public class PowerProtectionLoop {
                 : RobotController.getBatteryVoltage();
       }
     } else {
-      boolean forceSimIo = (robotMode == Robot.Mode.SIM);
-      double mechSupplyAmps =
-          (forceSimIo || ghostSuperstructureActive)
-              ? superstructure.getTotalMechanismSupplyCurrentAmps()
-              : 0.0;
-      double simVBat = virtualBatterySim.update(drive.getTotalSupplyCurrentAmps(), mechSupplyAmps);
       effectiveVBat =
           selectEffectiveBatteryVoltage(
-              forceSimIo, RobotBase.isReal(), rioInputs.rioBatteryVoltageV, simVBat);
+              forceSimIo,
+              RobotBase.isReal(),
+              rioInputs.rioBatteryVoltageV,
+              rioInputs.simBatteryVoltageV);
     }
 
     double effectiveRintMohm =
