@@ -124,7 +124,10 @@ public class RobotContainer {
             () -> updateShootOnTheMove(true),
             this::createSafeHoodHomingCommand,
             this::createPitSystemCheckCommand);
-    OperatorBindings.configure(this, driverController, operatorController, hardware);
+    Logger.recordOutput("Robot/MotionAllowedAtBoot", !hardware.drive().isInhibited());
+    if (!hardware.drive().isInhibited()) {
+      OperatorBindings.configure(this, driverController, operatorController, hardware);
+    }
 
     configWatchdog.recordBootTelemetry();
     Logger.recordOutput("FluxFig/Modified", false);
@@ -295,11 +298,11 @@ public class RobotContainer {
   }
 
   public Command getAutonomousCommand() {
-    return autoCoordinator.getAutonomousCommand();
+    return !hardware.drive().isInhibited() ? autoCoordinator.getAutonomousCommand() : null;
   }
 
   public Command getSelectedPitTestCommand() {
-    return autoCoordinator.getSelectedPitTestCommand();
+    return !hardware.drive().isInhibited() ? autoCoordinator.getSelectedPitTestCommand() : null;
   }
 
   public Command resolveAutonomousCommand(String s) {

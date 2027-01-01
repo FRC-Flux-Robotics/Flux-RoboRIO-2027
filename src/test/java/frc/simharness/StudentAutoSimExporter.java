@@ -117,9 +117,16 @@ public final class StudentAutoSimExporter {
     try {
       container.resetMechanismEncoders();
       drive.setPose(
-          StudentAutoRoutines.CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME.equals(routineName)
-              ? StudentAutoRoutines.resolveDefaultCustomFieldWaypoints(drive.getFieldFrame()).get(0)
-              : new Pose2d(3.10, 4.05, Rotation2d.kZero));
+          switch (routineName) {
+            case StudentAutoRoutines.CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME ->
+                StudentAutoRoutines.resolveDefaultCustomFieldWaypoints(drive.getFieldFrame())
+                    .get(0);
+            case StudentAutoRoutines.LEFT_TO_DEPOT_AUTO_NAME ->
+                drive.getPathStartingPose("Left to Depot").orElseThrow();
+            case StudentAutoRoutines.RIGHT_TO_DEPOT_AUTO_NAME ->
+                drive.getPathStartingPose("Right to Depot").orElseThrow();
+            default -> drive.getFieldFrame().forAlliance(new Pose2d(3.10, 4.05, Rotation2d.kZero));
+          });
       superstructure.requestState(State.IDLE);
 
       double[] pickupTimes = new double[INITIAL_WING_BALLS.length];

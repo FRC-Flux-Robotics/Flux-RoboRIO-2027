@@ -125,6 +125,7 @@ public final class RobotIoFactory {
     PreMatchCalibrator preMatchCalibrator = new PreMatchCalibrator(drive, vision);
 
     boolean useRealMechanisms = robotMode == Robot.Mode.REAL && !ghostSuperstructureActive;
+    List<MechanismIOTalonFX> realMotors = new ArrayList<>();
     if (useRealMechanisms) {
       PhoenixUtil.beginCanInitBudget();
     }
@@ -159,7 +160,13 @@ public final class RobotIoFactory {
     VelocityMechanism intake =
         new VelocityMechanism(
             createMechanismIo(
-                intakeSpec, robotMode, useRealMechanisms, false, loopPeriodSec, virtualBatterySim),
+                intakeSpec,
+                robotMode,
+                useRealMechanisms,
+                false,
+                loopPeriodSec,
+                virtualBatterySim,
+                realMotors),
             intakeSpec);
 
     MechanismSpec tilterSpec =
@@ -189,7 +196,13 @@ public final class RobotIoFactory {
     PositionMechanism tilter =
         new PositionMechanism(
             createMechanismIo(
-                tilterSpec, robotMode, useRealMechanisms, false, loopPeriodSec, virtualBatterySim),
+                tilterSpec,
+                robotMode,
+                useRealMechanisms,
+                false,
+                loopPeriodSec,
+                virtualBatterySim,
+                realMotors),
             tilterSpec);
 
     MechanismSpec indexerSpec =
@@ -219,7 +232,13 @@ public final class RobotIoFactory {
     VelocityMechanism indexer =
         new VelocityMechanism(
             createMechanismIo(
-                indexerSpec, robotMode, useRealMechanisms, false, loopPeriodSec, virtualBatterySim),
+                indexerSpec,
+                robotMode,
+                useRealMechanisms,
+                false,
+                loopPeriodSec,
+                virtualBatterySim,
+                realMotors),
             indexerSpec);
 
     MechanismSpec feederSpec =
@@ -249,7 +268,13 @@ public final class RobotIoFactory {
     VelocityMechanism feeder =
         new VelocityMechanism(
             createMechanismIo(
-                feederSpec, robotMode, useRealMechanisms, false, loopPeriodSec, virtualBatterySim),
+                feederSpec,
+                robotMode,
+                useRealMechanisms,
+                false,
+                loopPeriodSec,
+                virtualBatterySim,
+                realMotors),
             feederSpec);
 
     MechanismSpec shooterSpec =
@@ -279,7 +304,13 @@ public final class RobotIoFactory {
     VelocityMechanism shooter =
         new VelocityMechanism(
             createMechanismIo(
-                shooterSpec, robotMode, useRealMechanisms, true, loopPeriodSec, virtualBatterySim),
+                shooterSpec,
+                robotMode,
+                useRealMechanisms,
+                true,
+                loopPeriodSec,
+                virtualBatterySim,
+                realMotors),
             shooterSpec,
             Superstructure.SHOOTER_TOLERANCE_RPS);
 
@@ -310,7 +341,13 @@ public final class RobotIoFactory {
     PositionMechanism hood =
         new PositionMechanism(
             createMechanismIo(
-                hoodSpec, robotMode, useRealMechanisms, false, loopPeriodSec, virtualBatterySim),
+                hoodSpec,
+                robotMode,
+                useRealMechanisms,
+                false,
+                loopPeriodSec,
+                virtualBatterySim,
+                realMotors),
             hoodSpec,
             Superstructure.HOOD_TOLERANCE_ROT);
 
@@ -329,6 +366,15 @@ public final class RobotIoFactory {
     PiecewiseSensitivity rotationSensitivity =
         new PiecewiseSensitivity(0.09, 0.60, 0.10, 0.50, rotScale);
 
+    closeables.addAll(realMotors);
+    if (drive.isInhibited() || realMotors.stream().anyMatch(MechanismIOTalonFX::isInhibited)) {
+      drive.inhibitOutputs();
+      realMotors.forEach(MechanismIOTalonFX::inhibitOutputs);
+      DriverStation.reportError(
+          "Motion blocked: critical motor or sensor configuration failed. Repair and restart while"
+              + " disabled.",
+          false);
+    }
     return new WiredHardware(
         ghostSuperstructureActive,
         faultSupervisor,
@@ -454,7 +500,8 @@ public final class RobotIoFactory {
       boolean useRealHardware,
       boolean coastNeutral,
       double loopPeriodSec,
-      VirtualBatterySim virtualBatterySim) {
+      VirtualBatterySim virtualBatterySim,
+      List<MechanismIOTalonFX> realMotors) {
     if (robotMode == Robot.Mode.REPLAY) {
       return new MechanismIO() {};
     }
@@ -463,11 +510,13 @@ public final class RobotIoFactory {
       sim.setLoopPeriodSeconds(loopPeriodSec);
       return sim;
     }
-    if (coastNeutral) {
-      return new MechanismIOTalonFX(
-          spec, spec.followerMotorId(), spec.invertFollower(), NeutralModeValue.Coast);
-    }
-    return new MechanismIOTalonFX(spec);
+    MechanismIOTalonFX motor =
+        coastNeutral
+            ? new MechanismIOTalonFX(
+                spec, spec.followerMotorId(), spec.invertFollower(), NeutralModeValue.Coast)
+            : new MechanismIOTalonFX(spec);
+    realMotors.add(motor);
+    return motor;
   }
 
   private static ShotCalculator createShotCalculator(FluxFig fig, boolean ghostMode) {

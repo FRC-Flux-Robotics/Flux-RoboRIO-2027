@@ -1371,8 +1371,7 @@ public class M4SafetyAndGuardsTest {
     assertEquals(12, swerve.pigeonId(), "QT-27: CHASSIS_3 pigeonId must stay pinned at 12");
     Map<String, Boolean> expectedDriveInv =
         Map.of("FL", false, "FR", true, "BL", false, "BR", true);
-    Map<String, Boolean> expectedTurnInv =
-        Map.of("FL", false, "FR", false, "BL", false, "BR", false);
+    Map<String, Boolean> expectedTurnInv = Map.of("FL", false, "FR", false, "BL", true, "BR", true);
     assertEquals(4, swerve.corners().length, "CHASSIS_3 must have 4 swerve corners");
     for (SwerveConfig.CornerConfig corner : swerve.corners()) {
       String name = corner.name().toUpperCase(Locale.ROOT);

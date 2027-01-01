@@ -14,6 +14,7 @@ import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.Subsystem;
+import edu.wpi.first.wpilibj2.command.WrapperCommand;
 import frc.lib.util.FieldPositions.CoordinateSystem;
 import frc.lib.util.FieldPositions.FieldProfile;
 import java.nio.charset.StandardCharsets;
@@ -50,6 +51,7 @@ public final class SafeAutoBuilder {
    */
   public static final double PATH_FIELD_INSET_MARGIN_METERS = -0.20;
 
+  private static final double END_TOLERANCE_METERS = 0.18;
   private static final String DETERMINISTIC_FOLLOWER_PROP = "flux.deterministicPathFollower";
   private static final AtomicReference<Boolean> DETERMINISTIC_FOLLOWER_OVERRIDE =
       new AtomicReference<>(null);
@@ -107,6 +109,51 @@ public final class SafeAutoBuilder {
     Logger.recordOutput("Auto/Status", "BLOCKED: " + reason);
   }
 
+  /** A parent can check this specific leg before a shot and distinguish failure from arrival. */
+  public abstract static class GuardedPath extends Command {
+    private double arrivalDeadlineSec = Double.POSITIVE_INFINITY;
+    private DoubleSupplier fallbackDeadlineSec = () -> Double.POSITIVE_INFINITY;
+
+    public abstract boolean acceptsStart(Pose2d start);
+
+    public abstract boolean failed();
+
+    /** Require measured progress and arrival before this loop-counted deadline. */
+    public final GuardedPath requireArrivalWithin(double seconds) {
+      if (!Double.isFinite(seconds) || seconds <= 0.0) {
+        throw new IllegalArgumentException("Invalid path timeout");
+      }
+      arrivalDeadlineSec = seconds;
+      return this;
+    }
+
+    final boolean requiresArrival() {
+      return Double.isFinite(arrivalDeadlineSec);
+    }
+
+    final int deadlineLoops(double periodSec) {
+      double seconds = Math.min(arrivalDeadlineSec, fallbackDeadlineSec.getAsDouble());
+      return Double.isFinite(seconds)
+          ? Math.max(1, (int) Math.ceil(seconds / periodSec))
+          : Integer.MAX_VALUE;
+    }
+
+    /** WPILib treats failure as completion too. Never initialize the next action on failure. */
+    public final Command andThenOnSuccess(Command next) {
+      return new WrapperCommand(andThen(next.unless(this::failed))) {
+        @Override
+        public boolean isFinished() {
+          return failed() || super.isFinished();
+        }
+
+        @Override
+        public void end(boolean interrupted) {
+          super.end(interrupted || failed());
+        }
+      };
+    }
+  }
+
   private record PathRotationStop(double waypointPos, Rotation2d rotation) {}
 
   private record PathEventStop(double waypointPos, String commandName) {}
@@ -146,6 +193,7 @@ public final class SafeAutoBuilder {
     if (currentRobotPose == null
         || !Double.isFinite(currentRobotPose.getX())
         || !Double.isFinite(currentRobotPose.getY())
+        || !Double.isFinite(currentRobotPose.getRotation().getRadians())
         || !Double.isFinite(pathMaxVelMps)) {
       String msg = "Non-finite robot pose or path velocity";
       LAST_CANCEL_REASON.set(msg);
@@ -184,6 +232,9 @@ public final class SafeAutoBuilder {
     }
 
     Pose2d expectedStart = pathPoses.get(0);
+    if (expectedStart == null) {
+      return new PreflightReport(false, Double.POSITIVE_INFINITY, false, "Missing path start");
+    }
     double startErrM =
         currentRobotPose.getTranslation().getDistance(expectedStart.getTranslation());
     Logger.recordOutput("Auto/StartErrorM", startErrM);
@@ -348,7 +399,7 @@ public final class SafeAutoBuilder {
    * Full dynamic-pose / {@link FieldFrame}-injected safety wrapper that cancels loudly when the
    * active {@link frc.lib.drive.VirtualGeofence} stops motion instead of silently finishing.
    */
-  public static Command wrap(
+  public static GuardedPath wrap(
       Command innerCommand,
       Supplier<List<Pose2d>> pathPosesSupplier,
       double pathMaxVelMps,
@@ -377,8 +428,11 @@ public final class SafeAutoBuilder {
     Supplier<String> safeGeofenceReasonSupplier =
         (geofenceBlockReasonSupplier != null) ? geofenceBlockReasonSupplier : () -> "";
 
-    return new Command() {
+    return new GuardedPath() {
       private boolean cancelled = false;
+      private int remainingLoops;
+      private int nextWaypoint;
+      private boolean arrived;
       private boolean innerInitialized = false;
       private double prevSpeed = 0.0;
       private int collisionCycles = 0;
@@ -389,24 +443,47 @@ public final class SafeAutoBuilder {
       }
 
       @Override
+      public boolean acceptsStart(Pose2d start) {
+        return acceptsStart(start, safePosesSupplier.get());
+      }
+
+      private boolean acceptsStart(Pose2d start, List<Pose2d> poses) {
+        PreflightReport report =
+            auditPath(poses, start, pathMaxVelMps, safeLimits, safeFrameSupplier.get());
+        if (!report.passed()) {
+          reportBlockedStart(report.statusMessage());
+        }
+        return report.passed();
+      }
+
+      @Override
+      public boolean failed() {
+        return cancelled;
+      }
+
+      private void abort(String reason) {
+        cancelled = true;
+        LAST_CANCEL_REASON.set(reason);
+        LAST_STATUS.set("CANCELLED: " + reason);
+        DriverStation.reportWarning("[SafeAuto] " + reason, false);
+        Logger.recordOutput("Auto/CancelReason", reason);
+        Logger.recordOutput("Auto/Status", "CANCELLED: " + reason);
+        safeStopAction.run();
+      }
+
+      @Override
       public void initialize() {
-        cancelled = false;
         innerInitialized = false;
         prevSpeed = 0.0;
         collisionCycles = 0;
-        cachedPathPoses = List.of();
+        remainingLoops = deadlineLoops(Math.max(0.002, safeDtSupplier.getAsDouble()));
+        nextWaypoint = 0;
+        arrived = false;
         LAST_CANCEL_REASON.set("");
         List<Pose2d> rawPoses = safePosesSupplier.get();
-        PreflightReport report =
-            auditPath(
-                rawPoses,
-                safePoseSupplier.get(),
-                pathMaxVelMps,
-                safeLimits,
-                safeFrameSupplier.get());
-        if (!report.passed()) {
-          cancelled = true;
-          reportBlockedStart(report.statusMessage());
+        cancelled = !acceptsStart(safePoseSupplier.get(), rawPoses);
+        if (cancelled) {
+          safeStopAction.run();
           return;
         }
         cachedPathPoses = List.copyOf(rawPoses);
@@ -433,14 +510,19 @@ public final class SafeAutoBuilder {
             String reason =
                 String.format(
                     Locale.US, "Position error %.2f m exceeds limit %.2f m", posErrM, maxPosErrM);
-            cancelled = true;
-            LAST_CANCEL_REASON.set(reason);
-            LAST_STATUS.set("CANCELLED: " + reason);
-            DriverStation.reportWarning("[SafeAuto] " + reason, false);
-            Logger.recordOutput("Auto/CancelReason", reason);
-            Logger.recordOutput("Auto/Status", "CANCELLED: " + reason);
-            safeStopAction.run();
+            abort(reason);
             return;
+          }
+          // The Hub loop ends just 5 cm from its start. Endpoint proximity alone would let a
+          // stationary robot pass. Check measured progress through the corridor in path order.
+          if (requiresArrival()) {
+            while (nextWaypoint < cachedPathPoses.size()
+                && currentPose
+                        .getTranslation()
+                        .getDistance(cachedPathPoses.get(nextWaypoint).getTranslation())
+                    <= maxPosErrM) {
+              nextWaypoint++;
+            }
           }
         }
         safeInner.execute();
@@ -451,12 +533,7 @@ public final class SafeAutoBuilder {
               (rawReason != null && !rawReason.isBlank())
                   ? rawReason
                   : "VirtualGeofence blocked drive command";
-          cancelled = true;
-          LAST_CANCEL_REASON.set(reason);
-          LAST_STATUS.set("CANCELLED: " + reason);
-          DriverStation.reportWarning("[SafeAuto] " + reason, false);
-          Logger.recordOutput("Auto/Status", "CANCELLED: " + reason);
-          safeStopAction.run();
+          abort(reason);
           return;
         }
 
@@ -467,11 +544,7 @@ public final class SafeAutoBuilder {
         Logger.recordOutput("Auto/CurrentSpeedMps", speed);
 
         if (speed > allowedSpeed) {
-          cancelled = true;
-          LAST_CANCEL_REASON.set("Speed overshoot");
-          LAST_STATUS.set("CANCELLED: Speed overshoot");
-          Logger.recordOutput("Auto/Status", "CANCELLED: Speed overshoot");
-          safeStopAction.run();
+          abort("Speed overshoot");
           return;
         }
 
@@ -485,17 +558,27 @@ public final class SafeAutoBuilder {
         }
         prevSpeed = speed;
         if (collisionCycles >= safeLimits.collisionCyclesRequired()) {
-          cancelled = true;
-          LAST_CANCEL_REASON.set("Collision detected");
-          LAST_STATUS.set("CANCELLED: Collision detected");
-          Logger.recordOutput("Auto/Status", "CANCELLED: Collision detected");
-          safeStopAction.run();
+          abort("Collision detected");
+        } else if (requiresArrival() && safeInner.isFinished()) {
+          // Native PathPlanner completion is timer-based, not a measurement of arrival.
+          Pose2d end = cachedPathPoses.get(cachedPathPoses.size() - 1);
+          double distance =
+              safePoseSupplier.get().getTranslation().getDistance(end.getTranslation());
+          if (!(distance < END_TOLERANCE_METERS)) {
+            abort("Path ended short of goal");
+          } else if (nextWaypoint < cachedPathPoses.size()) {
+            abort("Path ended without reaching all waypoints");
+          } else {
+            arrived = true;
+          }
+        } else if (--remainingLoops <= 0 && !safeInner.isFinished()) {
+          abort("Path timed out");
         }
       }
 
       @Override
       public boolean isFinished() {
-        return cancelled || safeInner.isFinished();
+        return cancelled || (requiresArrival() ? arrived : safeInner.isFinished());
       }
 
       @Override
@@ -508,6 +591,7 @@ public final class SafeAutoBuilder {
           safeStopAction.run();
         } else {
           if (interrupted) {
+            cancelled = true;
             safeStopAction.run();
           }
           String status = interrupted ? "Interrupted" : "Done";
@@ -661,7 +745,7 @@ public final class SafeAutoBuilder {
         () -> "");
   }
 
-  public static Command followPathCommand(
+  public static GuardedPath followPathCommand(
       String pathName,
       Subsystem driveSubsystem,
       DoubleSupplier loopPeriodSecSupplier,
@@ -673,6 +757,12 @@ public final class SafeAutoBuilder {
       Supplier<FieldFrame> fieldFrameSupplier,
       BooleanSupplier geofenceBlockedSupplier,
       Supplier<String> geofenceBlockReasonSupplier) {
+    Runnable safeStopAction =
+        (stopOutputsAction != null)
+            ? stopOutputsAction
+            : (robotRelativeVelocityConsumer != null
+                ? () -> robotRelativeVelocityConsumer.accept(new ChassisSpeeds())
+                : () -> {});
     try {
       PathPlannerPath path = PathPlannerPath.fromPathFile(pathName);
       String rawJson = readPathJson(pathName);
@@ -683,13 +773,6 @@ public final class SafeAutoBuilder {
 
       double maxVel = path.getGlobalConstraints().maxVelocityMPS();
       double maxAccel = path.getGlobalConstraints().maxAccelerationMPSSq();
-      Runnable safeStopAction =
-          (stopOutputsAction != null)
-              ? stopOutputsAction
-              : (robotRelativeVelocityConsumer != null
-                  ? () -> robotRelativeVelocityConsumer.accept(new ChassisSpeeds())
-                  : () -> {});
-
       Supplier<List<Pose2d>> activePosesSupplier =
           () -> {
             FieldFrame frame = safeFrameSupplier.get();
@@ -730,22 +813,60 @@ public final class SafeAutoBuilder {
         }
       }
 
-      return wrap(
-          rawCmd,
-          activePosesSupplier,
-          maxVel,
-          poseSupplier,
-          velocitySupplier,
-          safeStopAction,
-          Limits.DEFAULT,
-          loopPeriodSecSupplier,
-          safeFrameSupplier,
-          geofenceBlockedSupplier,
-          geofenceBlockReasonSupplier);
+      GuardedPath guarded =
+          wrap(
+              rawCmd,
+              activePosesSupplier,
+              maxVel,
+              poseSupplier,
+              velocitySupplier,
+              safeStopAction,
+              Limits.DEFAULT,
+              loopPeriodSecSupplier,
+              safeFrameSupplier,
+              geofenceBlockedSupplier,
+              geofenceBlockReasonSupplier);
+      // Preserve the deterministic follower's travel budget without applying it to native paths.
+      boolean fallbackOnly = rawCmd == fallbackCmd;
+      double fallbackSeconds = path.getPoint(path.numPoints() - 1).distanceAlongPath / 0.80 + 2.5;
+      guarded.fallbackDeadlineSec =
+          () ->
+              fallbackOnly || isDeterministicPathFollowerSelected()
+                  ? fallbackSeconds
+                  : Double.POSITIVE_INFINITY;
+      return guarded;
     } catch (Exception e) {
-      DriverStation.reportError("Failed to load PathPlanner path: " + pathName, e.getStackTrace());
-      Logger.recordOutput("Auto/Status", "LOAD_ERROR: " + pathName);
-      return Commands.none();
+      String reason = "Failed to load PathPlanner path: " + pathName;
+      DriverStation.reportError(reason, e.getStackTrace());
+      return new GuardedPath() {
+        {
+          if (driveSubsystem != null) {
+            addRequirements(driveSubsystem);
+          }
+        }
+
+        @Override
+        public boolean acceptsStart(Pose2d start) {
+          reportBlockedStart(reason);
+          return false;
+        }
+
+        @Override
+        public void initialize() {
+          reportBlockedStart(reason);
+          safeStopAction.run();
+        }
+
+        @Override
+        public boolean failed() {
+          return true;
+        }
+
+        @Override
+        public boolean isFinished() {
+          return true;
+        }
+      };
     }
   }
 
@@ -930,7 +1051,6 @@ public final class SafeAutoBuilder {
     return new Command() {
       private double sMeters = 0.0;
       private double speedMps = 0.35;
-      private int loops = 0;
       private final boolean[] eventFired = new boolean[eventStops.size()];
 
       {
@@ -943,7 +1063,6 @@ public final class SafeAutoBuilder {
       public void initialize() {
         sMeters = 0.0;
         speedMps = 0.35;
-        loops = 0;
         for (int i = 0; i < eventFired.length; i++) {
           eventFired[i] = false;
         }
@@ -956,7 +1075,6 @@ public final class SafeAutoBuilder {
           safeVelConsumer.accept(new ChassisSpeeds());
           return;
         }
-        loops++;
         double dt = Math.max(0.002, safeDtSupplier.getAsDouble());
 
         int segIdx = 0;
@@ -1042,9 +1160,7 @@ public final class SafeAutoBuilder {
         }
         double endDist =
             safePoseSupplier.get().getTranslation().getDistance(poses.get(n - 1).getTranslation());
-        double dt = Math.max(0.002, safeDtSupplier.getAsDouble());
-        int maxLoops = (int) Math.ceil(((totalLength / 0.80) + 2.5) / dt);
-        return (sMeters >= totalLength - 0.02 && endDist < 0.18) || loops >= maxLoops;
+        return sMeters >= totalLength - 0.02 && endDist < END_TOLERANCE_METERS;
       }
 
       @Override

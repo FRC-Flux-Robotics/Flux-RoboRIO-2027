@@ -1,5 +1,15 @@
 # FLUX 10413 — Student Changelog (`STUDENT-CHANGELOG.md`)
 
+## 2027-01-01 — Calibrate `CHASSIS_3` straightedge wheel offsets and back steer polarity (`v8`)
+* **🔧 What Changed:** Replaced `CHASSIS_3`'s placeholder `CORAL` CANcoder offsets in [`swerve_modules.csv`](src/main/deploy/configs/swerve_modules.csv) with Phoenix Tuner X straightedge-zeroed `MagnetOffset` values (`FL=0.199`, `FR=-0.369`, `BL=0.364`, `BR=-0.204`), flipped `BL`/`BR` `invertTurn=true` (proven from live blocks `PitSystemCheckCmd` `.wpilog` runaway), and recorded `releases.csv` `v8` (`11dcde33`).
+* **🎮 How It Affects Sim/Robot:** All four `CHASSIS_3` swerve modules boot straight forward and steer with negative feedback instead of back-module runaway oscillating wheel odometry.
+* **🎯 What to Try Next:** Run `Pit System Check (~7s)` in Test mode on blocks and confirm `PitCheck/Passed = true` (`4/4`) with all four corners angling left (`+45°`) and right (`-30°`) together, then run `Bring-Up: 2.0m Forward & Return`.
+
+## 2027-01-01 — Stop on failed setup, sensor resets and interrupted routes
+* **🔧 What Changed:** Critical motor and sensor setup results now control whether motion is allowed. Pit commands check field control every cycle. Odometry rejects bad wheel samples and preserves heading when the gyro reconnects. All five depot routines check placement and stop on failed legs.
+* **🎮 How It Affects Sim/Robot:** A failed critical setup keeps controls off until repair and restart. Releasing and pressing Start again is required after field control interrupts a pit check. For depot autos, wait for a fresh stationary camera fix at the start mark. A cancelled path must not advance to another shot.
+* **🎯 What to Try Next:** Run `./gradlew test --tests '*MotorSafetyTest' --tests '*OdometryRecoveryTest' --tests '*PathSafetyTest'` on the desktop. Compare the healthy second volley with a stalled or interrupted run; check that the feeder stays stopped after cancellation.
+
 ## 2026-12-31 — Guard `writeRunMetaJson` against symlinked log directories (`LC-35`)
 * **🔧 What Changed:** Guarded `Files.createDirectories(logDir)` in [`LogFileManager.java`](src/main/java/frc/lib/util/LogFileManager.java) (`writeRunMetaJson`) with `logDir != null && !Files.isDirectory(logDir)`, matching the `writeRobotStateFile` fix verified live on `CHASSIS_3`'s chained `/tmp -> /var/tmp -> volatile/tmp` symlink, and added a chained-symlink regression test in [`Tier2DeterministicSolversTest.java`](src/test/java/frc/simharness/Tier2DeterministicSolversTest.java).
 * **🎮 How It Affects Sim/Robot:** Writing `run-meta.json` into a symlinked log directory (such as a mounted USB path or redirected tmpfs) skips redundant `createDirectories` calls that can fail on NI Linux Real-Time.

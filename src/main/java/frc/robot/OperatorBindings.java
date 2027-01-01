@@ -6,7 +6,9 @@ import edu.wpi.first.math.geometry.Pose3d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj2.command.Command;
+import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.Commands;
+import edu.wpi.first.wpilibj2.command.WrapperCommand;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
 import edu.wpi.first.wpilibj2.command.button.RobotModeTriggers;
 import edu.wpi.first.wpilibj2.command.button.Trigger;
@@ -49,7 +51,6 @@ public final class OperatorBindings {
     PositionMechanism hood = hardware.hood();
     PiecewiseSensitivity joystickSensitivity = hardware.joystickSensitivity();
     PiecewiseSensitivity rotationSensitivity = hardware.rotationSensitivity();
-    Trigger pitTest = new Trigger(RobotContainer::isPitTestAllowed);
     Trigger teleop = RobotModeTriggers.teleop();
     Trigger disabledOrTeleopEnabled =
         new Trigger(() -> DriverStation.isDisabled() || DriverStation.isTeleopEnabled());
@@ -112,7 +113,7 @@ public final class OperatorBindings {
     disabledOrTeleopEnabled
         .and(driverController.y())
         .onTrue(Commands.runOnce(container::resetFieldHeading).ignoringDisable(true));
-    pitTest.and(driverController.start()).onTrue(container.createPitSystemCheckCommand());
+    bindPitButton(driverController.start(), container.createPitSystemCheckCommand());
 
     if (!container.isGhostSuperstructureActive()) {
       teleop
@@ -139,8 +140,8 @@ public final class OperatorBindings {
           .onFalse(
               Commands.runOnce(() -> superstructure.requestState(State.IDLE), superstructure)
                   .ignoringDisable(true));
-      pitTest.and(operatorController.y()).onTrue(container.createShotCalibrationCommand());
-      pitTest.and(operatorController.start()).onTrue(container.createSafeHoodHomingCommand());
+      bindPitButton(operatorController.y(), container.createShotCalibrationCommand());
+      bindPitButton(operatorController.start(), container.createSafeHoodHomingCommand());
       disabledOrTeleopEnabled
           .and(operatorController.back())
           .onTrue(
@@ -164,6 +165,55 @@ public final class OperatorBindings {
           .and(operatorController.povRight())
           .whileTrue(container.createManualJogCommand(tilter, RobotContainer.MANUAL_JOG_VOLTS));
     }
+  }
+
+  private static void bindPitButton(Trigger button, Command command) {
+    // Only a button edge can start a test. Losing field control with Start held is not an edge.
+    Command guarded = guardPitCommand(command);
+    button.onTrue(
+        Commands.runOnce(() -> {
+          if (RobotContainer.isPitTestAllowed()) {
+            CommandScheduler.getInstance().schedule(guarded);
+          }
+        }));
+  }
+
+  static Command guardPitCommand(Command command) {
+    // A race with a wait condition would still execute the motor command on the forbidden tick.
+    return new WrapperCommand(command) {
+      private boolean started;
+      private boolean blocked;
+
+      @Override
+      public void initialize() {
+        blocked = !RobotContainer.isPitTestAllowed() || !DriverStation.isEnabled();
+        started = !blocked;
+        if (started) {
+          super.initialize();
+        }
+      }
+
+      @Override
+      public void execute() {
+        blocked |= !RobotContainer.isPitTestAllowed() || !DriverStation.isEnabled();
+        if (!blocked) {
+          super.execute();
+        }
+      }
+
+      @Override
+      public boolean isFinished() {
+        return blocked || super.isFinished();
+      }
+
+      @Override
+      public void end(boolean interrupted) {
+        if (started) {
+          super.end(interrupted || blocked);
+          started = false;
+        }
+      }
+    };
   }
 
   /**

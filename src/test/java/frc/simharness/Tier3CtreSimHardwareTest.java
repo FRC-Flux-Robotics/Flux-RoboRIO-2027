@@ -405,6 +405,18 @@ public class Tier3CtreSimHardwareTest {
       assertTrue(
           peakStatorAmps <= 61.0,
           "Kraken X60 stator current must respect 60A limit (measured: " + peakStatorAmps + ")");
+
+      assertFalse(io.isInhibited(), PhoenixUtil.getLastFailureMessage());
+      io.inhibitOutputs();
+      for (int i = 0; i < 20; i++) {
+        Unmanaged.feedEnable(100);
+        io.setVelocity(targetRps);
+        io.setPosition(2.0);
+        io.setVoltage(3.0);
+        io.setHomingVoltage(-1.5);
+        Thread.sleep(2);
+      }
+      assertEquals(0.0, simState.getMotorVoltage(), 0.05, "Inhibited motor must remain neutral");
     } finally {
       DriverStationSim.setEnabled(false);
       DriverStationSim.notifyNewData();
@@ -749,8 +761,12 @@ public class Tier3CtreSimHardwareTest {
       // PhoenixOdometryThread
       // WITHOUT manually calling PhoenixOdometryThread.sampleNow() from the test!
       Drive hardwareDrive = new Drive(rioCfg, gyroIo, modFl, modFr, modBl, modBr);
+      assertFalse(hardwareDrive.isInhibited(), PhoenixUtil.getLastFailureMessage());
       hardwareDrive.setPose(new Pose2d(0.0, 0.0, Rotation2d.kZero));
       ModuleIOTalonFX[] allMods = {modFl, modFr, modBl, modBr};
+      for (ModuleIOTalonFX module : allMods) {
+        module.getCancoder().getSimState().setMagnetHealth(MagnetHealthValue.Magnet_Green);
+      }
       double rotorPos = 0.0;
       for (int cycle = 0; cycle < 20; cycle++) {
         Unmanaged.feedEnable(100);

@@ -94,6 +94,13 @@ public interface ModuleIO {
     }
   }
 
+  /**
+   * Hardware must confirm its safety-critical boot writes; simulation has no devices to configure.
+   */
+  default boolean isConfigurationValid() {
+    return true;
+  }
+
   default void updateInputs(ModuleIOInputs inputs) {}
 
   default void setDriveVelocity(double velocityRadPerSec) {}

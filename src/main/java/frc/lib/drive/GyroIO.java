@@ -59,6 +59,10 @@ public interface GyroIO {
     }
   }
 
+  default boolean isConfigurationValid() {
+    return true;
+  }
+
   default void updateInputs(GyroIOInputs inputs) {}
 
   default void setYaw(Rotation2d yaw) {}

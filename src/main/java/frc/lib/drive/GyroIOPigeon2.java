@@ -22,6 +22,7 @@ import java.util.Queue;
  */
 public class GyroIOPigeon2 implements GyroIO, AutoCloseable {
   private final Pigeon2 pigeon;
+  private final boolean configurationValid;
   private final StatusSignal<Angle> yaw;
   private final StatusSignal<AngularVelocity> yawVelocity;
   private final StatusSignal<Angle> roll;
@@ -39,10 +40,12 @@ public class GyroIOPigeon2 implements GyroIO, AutoCloseable {
     pigeon = new Pigeon2(pigeonId, new CANBus(canBusName));
     // Preserve Tuner X flash MountPose and GyroTrim calibration (do not apply blank
     // Pigeon2Configuration).
-    PhoenixUtil.tryUntilOk(
-        "Gyro-Pigeon2-" + pigeonId + "-SetYaw",
-        () -> pigeon.setYaw(0.0, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
-        3);
+    configurationValid =
+        PhoenixUtil.tryUntilOk(
+                "Gyro-Pigeon2-" + pigeonId + "-SetYaw",
+                () -> pigeon.setYaw(0.0, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+                3)
+            .isOK();
 
     yaw = pigeon.getYaw();
     yawVelocity = pigeon.getAngularVelocityZWorld();
@@ -65,6 +68,11 @@ public class GyroIOPigeon2 implements GyroIO, AutoCloseable {
         "Gyro-Pigeon2-" + pigeonId + "-OptimizeBus",
         () -> ParentDevice.optimizeBusUtilizationForAll(pigeon),
         3);
+  }
+
+  @Override
+  public boolean isConfigurationValid() {
+    return configurationValid;
   }
 
   public Pigeon2 getPigeon() {

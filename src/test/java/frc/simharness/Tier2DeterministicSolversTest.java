@@ -6316,7 +6316,6 @@ public class Tier2DeterministicSolversTest {
           ss.getState(),
           "Operator LB / pit-test triggers must not change Superstructure state during Autonomous");
       driverSim.setBButton(false);
-      driverSim.setStartButton(false);
       driverSim.setBackButton(false);
       opSim.setLeftBumperButton(false);
       opSim.setYButton(false);
@@ -6333,6 +6332,15 @@ public class Tier2DeterministicSolversTest {
       driverSim.notifyNewData();
       DriverStationSim.notifyNewData();
       robot.testInit();
+      robot.robotPeriodic();
+      assertEquals(
+          drive.getDefaultCommand(),
+          drive.getCurrentCommand(),
+          "Start held across a mode transition must not initiate the pit test");
+      // The scheduler must actually observe the release before a fresh press.
+      driverSim.setStartButton(false);
+      driverSim.notifyNewData();
+      robot.robotPeriodic();
       driverSim.setStartButton(true);
       driverSim.notifyNewData();
       robot.robotPeriodic();

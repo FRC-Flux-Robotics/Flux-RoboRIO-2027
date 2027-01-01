@@ -72,7 +72,7 @@ public final class AutoChooserCoordinator {
     NamedCommands.registerCommand(
         "outtake", Commands.runOnce(() -> ss.requestState(State.OUTTAKING), ss));
     NamedCommands.registerCommand(
-        "homeHood", safeHoodHomingFactory.get().onlyIf(RobotContainer::isPitTestAllowed));
+        "homeHood", OperatorBindings.guardPitCommand(safeHoodHomingFactory.get()));
   }
 
   private void configureAutoChooser(Supplier<PitSystemCheckCmd> pitSystemCheckFactory) {
@@ -89,8 +89,7 @@ public final class AutoChooserCoordinator {
       for (var entry : namedAutos.entrySet()) {
         autoChooser.addOption(entry.getKey(), entry.getValue());
       }
-      autoChooser.addOption(
-          "Hub to Depot PathPlanner Path", drive.followPathCommand("Hub to Depot"));
+      addStandalonePath("Hub to Depot PathPlanner Path", "Hub to Depot");
       autoChooser.addOption(
           "Hub DriveToPose (2.5m, 4.1m)",
           Commands.defer(
@@ -100,10 +99,8 @@ public final class AutoChooserCoordinator {
                       () -> drive.getFieldFrame().forAlliance(RobotContainer.BLUE_HUB_ALIGN_POSE),
                       () -> true),
               Set.of(drive)));
-      autoChooser.addOption(
-          "Shop 5x3 Shuttle Path", drive.followPathCommand("Shop_Center_Shuttle"));
-      autoChooser.addOption(
-          "Pre-Kickoff 2-Piece Template", drive.followPathCommand("PreKickoff_2Piece_Template"));
+      addStandalonePath("Shop 5x3 Shuttle Path", "Shop_Center_Shuttle");
+      addStandalonePath("Pre-Kickoff 2-Piece Template", "PreKickoff_2Piece_Template");
     } else {
       for (var entry : StudentAutoRoutines.createChassisBringupAutos(drive).entrySet()) {
         autoChooser.addOption(entry.getKey(), entry.getValue());
@@ -141,6 +138,20 @@ public final class AutoChooserCoordinator {
         DriveCommands.sysIdRotationDynamic(drive, SysIdRoutine.Direction.kForward));
   }
 
+  private void addStandalonePath(String name, String file) {
+    // A one-shot intake marker can outlive the path if its stop marker is never reached.
+    Command path =
+        hardware
+            .drive()
+            .followPathCommand(file)
+            .finallyDo(() -> {
+              hardware.drive().stopOutputs();
+              hardware.superstructure().requestState(State.IDLE);
+            })
+            .withName(name);
+    autoChooser.addOption(name, path);
+  }
+
   private Command createSafeDefaultAutoCommand() {
     Drive drive = hardware.drive();
     return Commands.runOnce(drive::stopOutputs, drive)
@@ -149,7 +160,7 @@ public final class AutoChooserCoordinator {
   }
 
   private void addPitOption(String name, Command command) {
-    Command gated = command.onlyIf(RobotContainer::isPitTestAllowed);
+    Command gated = OperatorBindings.guardPitCommand(command);
     pitTestChooserCommands.add(gated);
     autoChooser.addOption(name, gated);
   }

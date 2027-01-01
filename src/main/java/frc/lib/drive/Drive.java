@@ -22,7 +22,6 @@ import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.math.system.plant.DCMotor;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.RobotBase;
-import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import frc.lib.drive.GyroIO.GyroIOInputs;
@@ -108,13 +107,11 @@ public class Drive extends SubsystemBase {
         new SwerveModulePosition(),
         new SwerveModulePosition()
       };
-  private final SwerveModulePosition[] scratchModulePositions =
-      new SwerveModulePosition[] {
-        new SwerveModulePosition(),
-        new SwerveModulePosition(),
-        new SwerveModulePosition(),
-        new SwerveModulePosition()
-      };
+  private final double[] wheelOffsetsMeters = new double[4];
+  private boolean rebaseWheels;
+  private boolean rebaseGyro;
+  private boolean usingOnboardFallback;
+  private Rotation2d gyroOffset;
   private final SwerveModulePosition[] scratchModuleDeltas =
       new SwerveModulePosition[] {
         new SwerveModulePosition(),
@@ -122,12 +119,12 @@ public class Drive extends SubsystemBase {
         new SwerveModulePosition(),
         new SwerveModulePosition()
       };
-  private final SwerveModulePosition[] setPoseScratch = new SwerveModulePosition[4];
   private final SwerveModuleState[] scratchMeasuredStates = new SwerveModuleState[4];
   private final ChassisSpeeds lastCommandedSpeeds = new ChassisSpeeds();
   private final ChassisSpeeds scratchTargetSpeeds = new ChassisSpeeds();
   private final ChassisSpeeds scratchZeroSpeeds = new ChassisSpeeds();
 
+  private boolean outputsInhibited;
   private double loopPeriodSec = 0.020;
   private double maxAccelScale = 1.0;
   private double brownoutDemandScale = 1.0;
@@ -202,13 +199,19 @@ public class Drive extends SubsystemBase {
             "rad/s");
     this.runtimeDriveKp = config.driveKp();
 
+    boolean configured = gyroIo.isConfigurationValid();
     Translation2d[] moduleTranslations = new Translation2d[4];
     for (int i = 0; i < 4; i++) {
+      configured &= moduleIos[i].isConfigurationValid();
       modules[i] = new Module(moduleIos[i], i, config.wheelRadiusMeters());
       moduleTranslations[i] = config.corners()[i].moduleTranslation();
       xLockHeadings[i] = moduleTranslations[i].getAngle();
       xLockStates[i] = new SwerveModuleState(0.0, xLockHeadings[i]);
       scratchMeasuredStates[i] = new SwerveModuleState();
+    }
+    Logger.recordOutput("Drive/ConfigurationValid", configured);
+    if (!configured) {
+      inhibitOutputs();
     }
     kinematics = new SwerveDriveKinematics(moduleTranslations);
     poseEstimator =
@@ -299,7 +302,7 @@ public class Drive extends SubsystemBase {
    * Builds a PathPlanner path-following command wrapped in {@link SafeAutoBuilder} pre-flight and
    * runtime collision/overshoot guards.
    */
-  public Command followPathCommand(String pathName) {
+  public SafeAutoBuilder.GuardedPath followPathCommand(String pathName) {
     return SafeAutoBuilder.followPathCommand(
         pathName,
         this,
@@ -372,37 +375,7 @@ public class Drive extends SubsystemBase {
     }
     Logger.processInputs("Drive/Gyro", gyroInputs);
 
-    double[] sampleTimestamps = modules[0].getOdometryTimestamps();
-    int sampleCount = sampleTimestamps.length;
-    for (int m = 0; m < 4; m++) {
-      sampleCount = Math.min(sampleCount, modules[m].getOdometryPositions().length);
-    }
-
-    for (int i = 0; i < sampleCount; i++) {
-      for (int m = 0; m < 4; m++) {
-        SwerveModulePosition samplePos = modules[m].getOdometryPositions()[i];
-        scratchModulePositions[m].distanceMeters = samplePos.distanceMeters;
-        scratchModulePositions[m].angle = samplePos.angle;
-        scratchModuleDeltas[m].distanceMeters =
-            samplePos.distanceMeters - lastModulePositions[m].distanceMeters;
-        scratchModuleDeltas[m].angle = samplePos.angle;
-        lastModulePositions[m].distanceMeters = samplePos.distanceMeters;
-        lastModulePositions[m].angle = samplePos.angle;
-      }
-
-      Rotation2d prevGyro = rawGyroRotation;
-      if (gyroInputs.connected && i < gyroInputs.odometryYawPositions.length) {
-        rawGyroRotation = gyroInputs.odometryYawPositions[i];
-        unwrappedGyroYawRad += MathUtil.angleModulus(rawGyroRotation.minus(prevGyro).getRadians());
-      } else {
-        Twist2d twist = kinematics.toTwist2d(scratchModuleDeltas);
-        rawGyroRotation = rawGyroRotation.plus(new Rotation2d(twist.dtheta));
-        unwrappedGyroYawRad += twist.dtheta;
-      }
-
-      poseEstimator.updateWithTime(sampleTimestamps[i], rawGyroRotation, scratchModulePositions);
-      totalOdometrySamplesIntegrated++;
-    }
+    updateOdometry();
 
     for (int i = 0; i < 4; i++) {
       scratchMeasuredStates[i].speedMetersPerSecond = modules[i].getVelocityMetersPerSec();
@@ -414,6 +387,96 @@ public class Drive extends SubsystemBase {
     Logger.recordOutput("Drive/MeasuredStates", scratchMeasuredStates);
     Logger.recordOutput("Drive/TotalSupplyCurrentAmps", getTotalSupplyCurrentAmps());
     Logger.recordOutput("Drive/OdometrySamplesIntegrated", totalOdometrySamplesIntegrated);
+  }
+
+  private void updateOdometry() {
+    double[] timestamps = modules[0].getOdometryTimestamps();
+    int count = timestamps.length;
+    boolean wheelsHealthy = true;
+    for (Module module : modules) {
+      wheelsHealthy &= module.isConnected() && module.isTurnEncoderMagnetHealthy();
+      count = Math.min(count, module.getOdometryPositions().length);
+    }
+    // A disconnect can be shorter than one poll period, with no queued sample at all.
+    rebaseWheels |= !wheelsHealthy || count < timestamps.length;
+    rebaseGyro |= !gyroInputs.connected || usingOnboardFallback != gyroInputs.usingOnboardFallback;
+    usingOnboardFallback = gyroInputs.usingOnboardFallback;
+
+    // During startup, queues registered earlier can contain extra samples at the front.
+    for (int remaining = count; remaining > 0; remaining--) {
+      double timestamp = timestamps[timestamps.length - remaining];
+      if (!Double.isFinite(timestamp)) {
+        rebaseWheels = true;
+        rebaseGyro = true;
+        continue;
+      }
+      boolean wheelsValid = wheelsHealthy && updateWheels(remaining);
+      rebaseWheels = !wheelsValid;
+      int yawIndex = gyroInputs.odometryYawPositions.length - remaining;
+      Rotation2d yaw =
+          gyroInputs.connected && yawIndex >= 0 ? gyroInputs.odometryYawPositions[yawIndex] : null;
+      // A slower gyro can legitimately publish one sample for several wheel ticks. Missing
+      // slots before that sample aren't dropouts; the next yaw still has the same origin.
+      if (yawIndex >= 0 || !gyroInputs.connected || gyroInputs.odometryYawPositions.length == 0) {
+        updateHeading(yaw, wheelsValid);
+      }
+      if (wheelsValid || !rebaseGyro) {
+        poseEstimator.updateWithTime(timestamp, rawGyroRotation, lastModulePositions);
+      }
+      if (wheelsValid) {
+        totalOdometrySamplesIntegrated++;
+      }
+    }
+  }
+
+  private boolean updateWheels(int remaining) {
+    // Validate all four corners before changing any baseline or computing a wheel-only turn.
+    for (Module module : modules) {
+      SwerveModulePosition[] samples = module.getOdometryPositions();
+      SwerveModulePosition sample = samples[samples.length - remaining];
+      if (!Double.isFinite(sample.distanceMeters)
+          || sample.angle == null
+          || !Double.isFinite(sample.angle.getRadians())) {
+        return false;
+      }
+    }
+    for (int m = 0; m < modules.length; m++) {
+      SwerveModulePosition[] samples = modules[m].getOdometryPositions();
+      SwerveModulePosition sample = samples[samples.length - remaining];
+      SwerveModulePosition last = lastModulePositions[m];
+      // A restarted encoder may have an unrelated origin. Keep the estimator's cumulative
+      // distance continuous without resetting vision history or inventing travel in the gap.
+      if (rebaseWheels) {
+        wheelOffsetsMeters[m] = sample.distanceMeters - last.distanceMeters;
+      }
+      double distance = sample.distanceMeters - wheelOffsetsMeters[m];
+      scratchModuleDeltas[m].distanceMeters = distance - last.distanceMeters;
+      scratchModuleDeltas[m].angle = sample.angle;
+      last.distanceMeters = distance;
+      last.angle = sample.angle;
+    }
+    return true;
+  }
+
+  private void updateHeading(Rotation2d yaw, boolean wheelsValid) {
+    boolean gyroValid = yaw != null && Double.isFinite(yaw.getRadians());
+    if (gyroValid && !rebaseGyro) {
+      Rotation2d prevGyro = rawGyroRotation;
+      rawGyroRotation = gyroOffset == null ? yaw : yaw.plus(gyroOffset);
+      unwrappedGyroYawRad += MathUtil.angleModulus(rawGyroRotation.minus(prevGyro).getRadians());
+    } else {
+      // Bridge the first recovered interval with the wheels too: the new gyro origin may
+      // have reset, so only subsequent differences from this sample are trustworthy.
+      if (wheelsValid) {
+        Twist2d twist = kinematics.toTwist2d(scratchModuleDeltas);
+        rawGyroRotation = rawGyroRotation.plus(new Rotation2d(twist.dtheta));
+        unwrappedGyroYawRad += twist.dtheta;
+      }
+      if (gyroValid) {
+        gyroOffset = rawGyroRotation.minus(yaw);
+      }
+    }
+    rebaseGyro = !gyroValid;
   }
 
   /**
@@ -432,6 +495,10 @@ public class Drive extends SubsystemBase {
       boolean useExplicitGeofenceArgs,
       boolean explicitDeadManHeld,
       double explicitTagAgeSec) {
+    if (outputsInhibited) {
+      stopOutputs();
+      return;
+    }
     if (speeds == null
         || !Double.isFinite(speeds.vxMetersPerSecond)
         || !Double.isFinite(speeds.vyMetersPerSecond)
@@ -677,6 +744,10 @@ public class Drive extends SubsystemBase {
    * deg} on rectangular {@code CHASSIS_3}) and zeroes {@code lastCommandedSpeeds}.
    */
   public void stopWithX() {
+    if (outputsInhibited) {
+      stopOutputs();
+      return;
+    }
     zeroLastCommandedSpeeds();
     if (carpetSlipSim != null) {
       carpetSlipSim.reset();
@@ -772,15 +843,9 @@ public class Drive extends SubsystemBase {
     }
     odometryLock.lock();
     try {
-      for (int i = 0; i < 4; i++) {
-        SwerveModulePosition pos = modules[i].getPosition();
-        setPoseScratch[i] = pos;
-        lastModulePositions[i].distanceMeters = pos.distanceMeters;
-        lastModulePositions[i].angle = pos.angle;
-      }
-      // Keep rawGyroRotation continuous and let SwerveDrivePoseEstimator hold the gyro offset so
-      // already-queued 250 Hz Pigeon 2 yaw samples never snap heading back after a reset.
-      poseEstimator.resetPosition(rawGyroRotation, setPoseScratch, pose);
+      // Only accepted high-rate positions share the estimator's encoder origins. A live reading
+      // may be invalid or reset, and queued yaw samples still use the pre-reset gyro frame.
+      poseEstimator.resetPosition(rawGyroRotation, lastModulePositions, pose);
     } finally {
       odometryLock.unlock();
     }
@@ -894,6 +959,10 @@ public class Drive extends SubsystemBase {
    * Drives a single swerve corner for sequential pit verification while stopping the other three.
    */
   public void runModuleTest(int moduleIndex, SwerveModuleState state) {
+    if (outputsInhibited) {
+      stopOutputs();
+      return;
+    }
     if (moduleIndex < 0 || moduleIndex >= modules.length) {
       throw new IllegalArgumentException("Invalid module index: " + moduleIndex);
     }
@@ -904,6 +973,16 @@ public class Drive extends SubsystemBase {
         modules[i].stop();
       }
     }
+  }
+
+  /** A critical setup failure anywhere on the robot blocks all motion until restart. */
+  public void inhibitOutputs() {
+    outputsInhibited = true;
+    stopOutputs();
+  }
+
+  public boolean isInhibited() {
+    return outputsInhibited;
   }
 
   public boolean isModuleConnected(int moduleIndex) {
@@ -942,6 +1021,10 @@ public class Drive extends SubsystemBase {
 
   /** Applies open-loop drive characterization voltage with all 4 steer wheels pointed forward. */
   public void runDriveCharacterization(double volts) {
+    if (outputsInhibited) {
+      stopOutputs();
+      return;
+    }
     for (int i = 0; i < 4; i++) {
       modules[i].runDriveCharacterization(volts);
     }
@@ -950,6 +1033,10 @@ public class Drive extends SubsystemBase {
 
   /** Applies open-loop steer characterization voltage with drive motors held at 0 V. */
   public void runSteerCharacterization(double volts) {
+    if (outputsInhibited) {
+      stopOutputs();
+      return;
+    }
     for (int i = 0; i < 4; i++) {
       modules[i].runSteerCharacterization(volts);
     }
@@ -960,6 +1047,10 @@ public class Drive extends SubsystemBase {
    * Applies open-loop drive voltage tangent to the chassis circle for rotation characterization.
    */
   public void runRotationCharacterization(double volts) {
+    if (outputsInhibited) {
+      stopOutputs();
+      return;
+    }
     for (int i = 0; i < modules.length; i++) {
       Rotation2d tangent =
           config.corners()[i].moduleTranslation().getAngle().plus(Rotation2d.fromDegrees(90.0));

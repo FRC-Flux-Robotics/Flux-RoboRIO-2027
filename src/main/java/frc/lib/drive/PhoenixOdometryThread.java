@@ -153,14 +153,20 @@ public final class PhoenixOdometryThread {
       allSignals.add(velocity);
       cachedSignals = allSignals.toArray(new BaseStatusSignal[0]);
       double rotationsPerUnit = resolveRotationsPerNativeUnit(position);
-      if (Double.isFinite(rotationsPerUnit) && rotationsPerUnit > 0.0) {
-        final double scale = rotationsPerUnit;
-        signalSuppliers.add(
-            () -> BaseStatusSignal.getLatencyCompensatedValueAsDouble(position, velocity) * scale);
-      } else {
-        signalSuppliers.add(() ->
-            BaseStatusSignal.getLatencyCompensatedValue(position, velocity).in(Units.Rotations));
-      }
+      signalSuppliers.add(() -> {
+        // Preserve this tick's slot in every queue and in replay, even if the CAN signal
+        // recovers before the main loop drains the batch.
+        if (!position.getStatus().isOK()
+            || !velocity.getStatus().isOK()
+            || !Double.isFinite(position.getValueAsDouble())
+            || !Double.isFinite(velocity.getValueAsDouble())) {
+          return Double.NaN;
+        }
+        return Double.isFinite(rotationsPerUnit) && rotationsPerUnit > 0.0
+            ? BaseStatusSignal.getLatencyCompensatedValueAsDouble(position, velocity)
+                * rotationsPerUnit
+            : BaseStatusSignal.getLatencyCompensatedValue(position, velocity).in(Units.Rotations);
+      });
       cachedSuppliers = signalSuppliers.toArray(new DoubleSupplier[0]);
       signalQueues.add(queue);
     } finally {

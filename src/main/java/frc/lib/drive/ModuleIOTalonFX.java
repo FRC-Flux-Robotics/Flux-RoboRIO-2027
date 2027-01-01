@@ -78,6 +78,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
   private final int driveSignalGroup;
   private final int turnSignalGroup;
   private final boolean usingFusedCancoder;
+  private final boolean configurationValid;
   private final Queue<Double> timestampQueue;
   private final Queue<Double> drivePositionQueue;
   private final Queue<Double> turnPositionQueue;
@@ -115,13 +116,14 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
 
     CANcoderConfiguration cancoderCfg = new CANcoderConfiguration();
     cancoderCfg.MagnetSensor.MagnetOffset = corner.encoderOffsetRot();
-    PhoenixUtil.tryUntilOk(
-        "Module-" + corner.name() + "-CANcoder",
-        () ->
-            cancoder
-                .getConfigurator()
-                .apply(cancoderCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
-        5);
+    StatusCode encoderStatus =
+        PhoenixUtil.tryUntilOk(
+            "Module-" + corner.name() + "-CANcoder",
+            () ->
+                cancoder
+                    .getConfigurator()
+                    .apply(cancoderCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+            5);
 
     TalonFXConfiguration driveCfg = new TalonFXConfiguration();
     driveCfg.MotorOutput.NeutralMode = NeutralModeValue.Brake;
@@ -146,21 +148,23 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     driveSlot0Configs.kV = driveCfg.Slot0.kV;
     driveSlot0Configs.kA = driveCfg.Slot0.kA;
     lastAppliedDriveKp = driveCfg.Slot0.kP;
-    PhoenixUtil.tryUntilOk(
-        "Module-" + corner.name() + "-Drive",
-        () ->
-            driveTalon
-                .getConfigurator()
-                .apply(driveCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
-        5);
+    StatusCode driveStatus =
+        PhoenixUtil.tryUntilOk(
+            "Module-" + corner.name() + "-Drive",
+            () ->
+                driveTalon
+                    .getConfigurator()
+                    .apply(driveCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+            5);
     driveTalon.getSimState().Orientation =
         invertDrive
             ? ChassisReference.Clockwise_Positive
             : ChassisReference.CounterClockwise_Positive;
-    PhoenixUtil.tryUntilOk(
-        "Module-" + corner.name() + "-DriveResetPos",
-        () -> driveTalon.setPosition(0.0, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
-        3);
+    StatusCode zeroStatus =
+        PhoenixUtil.tryUntilOk(
+            "Module-" + corner.name() + "-DriveResetPos",
+            () -> driveTalon.setPosition(0.0, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+            3);
 
     String busLower = swerveConfig.canBus().toLowerCase(Locale.ROOT);
     boolean can20Bus = "rio".equals(busLower) || busLower.startsWith("can_s");
@@ -204,13 +208,14 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     boolean fusedApplied = proCanFdReady && turnApplyStatus.isOK();
     if (proCanFdReady && !turnApplyStatus.isOK()) {
       turnCfg.Feedback.FeedbackSensorSource = FeedbackSensorSourceValue.RemoteCANcoder;
-      PhoenixUtil.tryUntilOk(
-          "Module-" + corner.name() + "-TurnFallback",
-          () ->
-              turnTalon
-                  .getConfigurator()
-                  .apply(turnCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
-          3);
+      turnApplyStatus =
+          PhoenixUtil.tryUntilOk(
+              "Module-" + corner.name() + "-TurnFallback",
+              () ->
+                  turnTalon
+                      .getConfigurator()
+                      .apply(turnCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+              3);
     }
     this.usingFusedCancoder = fusedApplied;
     turnTalon.getSimState().Orientation =
@@ -268,13 +273,21 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     drivePositionQueue = odomThread.registerLatencyCompensatedSignal(drivePosition, driveVelocity);
     turnPositionQueue = odomThread.registerLatencyCompensatedSignal(turnPosition, turnVelocity);
 
-    PhoenixUtil.tryUntilOk(
-        "Module-" + corner.name() + "-CANcoderFeedbackFreq",
-        () ->
-            BaseStatusSignal.setUpdateFrequencyForAll(
-                odomFreqHz, cancoder.getPosition(), cancoder.getVelocity()),
-        3);
+    StatusCode feedbackStatus =
+        PhoenixUtil.tryUntilOk(
+            "Module-" + corner.name() + "-CANcoderFeedbackFreq",
+            () ->
+                BaseStatusSignal.setUpdateFrequencyForAll(
+                    odomFreqHz, cancoder.getPosition(), cancoder.getVelocity()),
+            3);
 
+    // A successful remote fallback is safe even if the optional fused request failed.
+    configurationValid =
+        encoderStatus.isOK()
+            && driveStatus.isOK()
+            && zeroStatus.isOK()
+            && turnApplyStatus.isOK()
+            && feedbackStatus.isOK();
     PhoenixUtil.tryUntilOk(
         "Module-" + corner.name() + "-OptimizeBus",
         () -> ParentDevice.optimizeBusUtilizationForAll(driveTalon, turnTalon, cancoder),
@@ -313,6 +326,11 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
       throw new IllegalStateException("Failed to read back turn TalonFX config: " + status);
     }
     return readback;
+  }
+
+  @Override
+  public boolean isConfigurationValid() {
+    return configurationValid;
   }
 
   public boolean isUsingFusedCANcoder() {
@@ -445,28 +463,23 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
       int n =
           Math.min(
               timestampQueue.size(), Math.min(drivePositionQueue.size(), turnPositionQueue.size()));
+      // Registration can span sampler ticks. Only the newest n entries share a timestamp.
+      while (timestampQueue.size() > n) {
+        timestampQueue.poll();
+      }
+      while (drivePositionQueue.size() > n) {
+        drivePositionQueue.poll();
+      }
+      while (turnPositionQueue.size() > n) {
+        turnPositionQueue.poll();
+      }
       drainedTimestamps = new double[n];
       drainedDriveRot = new double[n];
       drainedTurnRot = new double[n];
       for (int i = 0; i < n; i++) {
-        Double ts = timestampQueue.poll();
-        Double dRot = drivePositionQueue.poll();
-        Double tRot = turnPositionQueue.poll();
-        drainedTimestamps[i] = (ts != null) ? ts : 0.0;
-        drainedDriveRot[i] = (dRot != null) ? dRot : rawDrivePosRot;
-        drainedTurnRot[i] = (tRot != null) ? tRot : rawTurnPosRot;
-      }
-      while (timestampQueue.size() > 0
-          && (drivePositionQueue.isEmpty() || turnPositionQueue.isEmpty())) {
-        timestampQueue.poll();
-      }
-      while (drivePositionQueue.size() > 0
-          && (timestampQueue.isEmpty() || turnPositionQueue.isEmpty())) {
-        drivePositionQueue.poll();
-      }
-      while (turnPositionQueue.size() > 0
-          && (timestampQueue.isEmpty() || drivePositionQueue.isEmpty())) {
-        turnPositionQueue.poll();
+        drainedTimestamps[i] = timestampQueue.remove();
+        drainedDriveRot[i] = drivePositionQueue.remove();
+        drainedTurnRot[i] = turnPositionQueue.remove();
       }
     } finally {
       PhoenixOdometryThread.ODOMETRY_LOCK.unlock();
@@ -476,9 +489,13 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     inputs.odometryDrivePositionsRad = new double[drainedDriveRot.length];
     inputs.odometryTurnPositions = new Rotation2d[drainedTurnRot.length];
     for (int i = 0; i < drainedDriveRot.length; i++) {
+      // The live telemetry helper substitutes zero for a bad drive reading. That would look
+      // like an encoder reset to odometry, so retain the sampler's invalid marker instead.
       double compensatedDriveRot =
-          compensateDriveRotationsForAzimuth(
-              drainedDriveRot[i], drainedTurnRot[i], couplingRatio, driveGearRatio);
+          Double.isFinite(drainedDriveRot[i]) && Double.isFinite(drainedTurnRot[i])
+              ? compensateDriveRotationsForAzimuth(
+                  drainedDriveRot[i], drainedTurnRot[i], couplingRatio, driveGearRatio)
+              : Double.NaN;
       inputs.odometryDrivePositionsRad[i] = Units.rotationsToRadians(compensatedDriveRot);
       inputs.odometryTurnPositions[i] = Rotation2d.fromRotations(drainedTurnRot[i]);
     }
