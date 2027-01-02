@@ -65,6 +65,8 @@ public class PitSystemCheckCmd extends Command {
   private int completedSteps = 0;
   private boolean passed = false;
   private String summary = "NOT_RUN";
+  private String activeCornerLabel = null;
+  private double lastLoggedCommandedSpeedMps = 0.0;
 
   private boolean stepConnected = false;
   private boolean stepEverDisconnected = false;
@@ -205,6 +207,8 @@ public class PitSystemCheckCmd extends Command {
     passed = false;
     failedActuators.clear();
     summary = "RUNNING";
+    activeCornerLabel = null;
+    lastLoggedCommandedSpeedMps = 0.0;
     preCheckHook.run();
     stopAllActuators();
     resetStepAccumulators();
@@ -235,6 +239,7 @@ public class PitSystemCheckCmd extends Command {
 
     if (stepIdx < cornerCount) {
       String label = (stepIdx < CORNER_NAMES.length) ? CORNER_NAMES[stepIdx] : "Drive" + stepIdx;
+      activeCornerLabel = label;
       Logger.recordOutput("PitCheck/ActiveStep", label);
       int target1Loops = Math.max(2, activeStepLoops / 2);
       Rotation2d actualAngle = drive.getModuleAngle(stepIdx);
@@ -322,8 +327,7 @@ public class PitSystemCheckCmd extends Command {
         stepPrevCmdSpeedMps = cmd.speedMetersPerSecond;
         stepPrevSteerTarget = steerTarget;
         stepPrevTargetIndex = (localLoop <= target1Loops) ? 1 : 2;
-        Logger.recordOutput(
-            "PitCheck/Actuator/" + label + "/CommandedSpeedMps", stepPrevCmdSpeedMps);
+        recordCornerCommandedSpeed(label, stepPrevCmdSpeedMps);
       } else if (localLoop <= activeStepLoops + brakeRampLoops) {
         stepPrevCmdSpeedMps = 0.0;
         stepPrevSteerTarget = null;
@@ -331,11 +335,13 @@ public class PitSystemCheckCmd extends Command {
         // Decelerate under stator-limited closed-loop velocity before passive NeutralOut Brake so
         // spinning wheels do not trigger unregulated phase-short braking spikes.
         drive.runModuleTest(stepIdx, new SwerveModuleState(0.0, STEER_TARGET_2));
+        recordCornerCommandedSpeed(label, 0.0);
       } else {
         stepPrevCmdSpeedMps = 0.0;
         stepPrevSteerTarget = null;
         stepPrevTargetIndex = 0;
         drive.stopOutputs();
+        recordCornerCommandedSpeed(label, 0.0);
       }
       if (sampleConnection) {
         boolean connected = drive.isModuleConnected(stepIdx);
@@ -347,7 +353,10 @@ public class PitSystemCheckCmd extends Command {
           stepMagnetUnhealthy = true;
         }
       }
-      if (activePhase && localLoop >= 2) {
+      // Sample stator current across the 1-cycle-delayed feedback window of all active commands
+      // (loops 2..activeStepLoops+1) so the final active command's feedback is checked while
+      // passive braking currents (loop >= activeStepLoops+2) are excluded.
+      if (localLoop >= 2 && localLoop <= activeStepLoops + 1) {
         double cornerStator =
             Math.max(
                 Math.abs(drive.getModuleDriveStatorCurrentAmps(stepIdx)),
@@ -357,6 +366,7 @@ public class PitSystemCheckCmd extends Command {
 
       if (localLoop == loopsPerStep) {
         drive.stopOutputs();
+        activeCornerLabel = null;
         boolean steerOk =
             stepTarget1PenultimateOk
                 && stepTarget1FinalOk
@@ -474,7 +484,7 @@ public class PitSystemCheckCmd extends Command {
           stepEverDisconnected = true;
         }
       }
-      if (activePhase && localLoop >= 2) {
+      if (localLoop >= 2 && localLoop <= activeStepLoops + 1) {
         stepPeakStatorAmps = Math.max(stepPeakStatorAmps, vm.getMaxMotorStatorCurrentAmps());
       }
 
@@ -626,6 +636,10 @@ public class PitSystemCheckCmd extends Command {
   @Override
   public void end(boolean interrupted) {
     stopAllActuators();
+    if (activeCornerLabel != null) {
+      recordCornerCommandedSpeed(activeCornerLabel, 0.0);
+      activeCornerLabel = null;
+    }
     passed = !interrupted && completedSteps == totalSteps && failedActuators.isEmpty();
     if (passed) {
       summary = "PASS (" + totalSteps + "/" + totalSteps + " actuators)";
@@ -658,6 +672,15 @@ public class PitSystemCheckCmd extends Command {
 
   public List<String> getFailedActuators() {
     return Collections.unmodifiableList(failedActuators);
+  }
+
+  private void recordCornerCommandedSpeed(String label, double speedMps) {
+    lastLoggedCommandedSpeedMps = speedMps;
+    Logger.recordOutput("PitCheck/Actuator/" + label + "/CommandedSpeedMps", speedMps);
+  }
+
+  public double getLastLoggedCommandedSpeedMps() {
+    return lastLoggedCommandedSpeedMps;
   }
 
   public int getTotalLoops() {

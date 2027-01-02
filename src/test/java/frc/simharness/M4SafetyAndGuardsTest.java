@@ -1488,7 +1488,7 @@ public class M4SafetyAndGuardsTest {
     SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
     double wheelRadiusM = cfg.wheelRadiusMeters();
 
-    // 1. Jan 1 CHASSIS_3 bevel-coupling reproduction: brief negative wheel pulse during 23-28 rad/s
+    // Jan 1 CHASSIS_3 bevel-coupling reproduction: brief negative wheel pulse during 23-28 rad/s
     // steer slews on FL/FR/BL followed by steady forward motion at both +45 deg and -30 deg PASSES.
     ModuleIO[] couplingIos = new ModuleIO[4];
     for (int i = 0; i < 4; i++) {
@@ -1559,7 +1559,7 @@ public class M4SafetyAndGuardsTest {
         "Transient bevel-coupling reverse pulse during fast steer slew must pass: "
             + couplingCheck.getSummary());
 
-    // 2. Deliberately inverted settled drive motor on DriveBL must FAIL with inverted-direction.
+    // Deliberately inverted settled drive motor on DriveBL must FAIL with inverted-direction.
     ModuleIO[] reverseIos = buildControlledCornerIos(2, "REVERSE");
     Drive reverseDrive = new Drive(cfg, new GyroIO() {}, reverseIos);
     PitSystemCheckCmd reverseCheck =
@@ -1571,7 +1571,7 @@ public class M4SafetyAndGuardsTest {
             .anyMatch(s -> s.contains("DriveBL") && s.contains("inverted-direction")),
         "Must flag DriveBL inverted-direction: " + reverseCheck.getFailedActuators());
 
-    // 3. Unsettled steering (|turnVel| = 12 rad/s throughout active step) must FAIL no-motion.
+    // Unsettled steering (|turnVel| = 12 rad/s throughout active step) must FAIL no-motion.
     ModuleIO[] unsettledIos = buildControlledCornerIos(1, "UNSETTLED");
     Drive unsettledDrive = new Drive(cfg, new GyroIO() {}, unsettledIos);
     PitSystemCheckCmd unsettledCheck =
@@ -1584,7 +1584,7 @@ public class M4SafetyAndGuardsTest {
         "Must flag DriveFR no-motion when steering never settles: "
             + unsettledCheck.getFailedActuators());
 
-    // 4. Missing / NaN drive velocity telemetry on DriveFL must FAIL no-motion.
+    // Missing / NaN drive velocity telemetry on DriveFL must FAIL no-motion.
     ModuleIO[] nanIos = buildControlledCornerIos(0, "NAN_VEL");
     Drive nanDrive = new Drive(cfg, new GyroIO() {}, nanIos);
     PitSystemCheckCmd nanCheck =
@@ -1596,7 +1596,7 @@ public class M4SafetyAndGuardsTest {
             .anyMatch(s -> s.contains("DriveFL") && s.contains("no-motion")),
         "Must flag DriveFL no-motion on NaN velocity: " + nanCheck.getFailedActuators());
 
-    // 5. Stalled on target 2 (-30 deg) after passing target 1 (+45 deg) must FAIL no-motion.
+    // Stalled on target 2 (-30 deg) after passing target 1 (+45 deg) must FAIL no-motion.
     ModuleIO[] halfStallIos = buildControlledCornerIos(3, "STALL_TARGET_2");
     Drive halfStallDrive = new Drive(cfg, new GyroIO() {}, halfStallIos);
     PitSystemCheckCmd halfStallCheck =
@@ -1607,6 +1607,113 @@ public class M4SafetyAndGuardsTest {
         halfStallCheck.getFailedActuators().stream()
             .anyMatch(s -> s.contains("DriveBR") && s.contains("no-motion")),
         "Must flag DriveBR no-motion on target 2 stall: " + halfStallCheck.getFailedActuators());
+  }
+
+  @Test
+  public void testPitSystemCheckStatorFeedbackWindowAndCommandedSpeedZeroing() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+
+    // Loop 60 (feedback for active command 59) and loop 61 (feedback for final active command 60)
+    // must both trip overcurrent; loop 62 (first feedback of braking command) must pass.
+    for (int spikeLoop : new int[] {60, 61, 62}) {
+      int[] loopCursor = {0};
+      ModuleIO[] ios = new ModuleIO[4];
+      for (int i = 0; i < 4; i++) {
+        final int idx = i;
+        ios[i] =
+            new ModuleIO() {
+              private double cmdVelRadPerSec = 0.0;
+              private Rotation2d targetAngle = Rotation2d.kZero;
+
+              @Override
+              public void setDriveVelocity(double velocityRadPerSec) {
+                cmdVelRadPerSec = velocityRadPerSec;
+              }
+
+              @Override
+              public void setTurnPosition(Rotation2d angle) {
+                targetAngle = angle;
+              }
+
+              @Override
+              public void stop() {
+                cmdVelRadPerSec = 0.0;
+              }
+
+              @Override
+              public void updateInputs(ModuleIOInputs inputs) {
+                inputs.driveConnected = true;
+                inputs.turnConnected = true;
+                inputs.turnEncoderMagnetHealthy = true;
+                inputs.turnPosition = targetAngle;
+                inputs.turnVelocityRadPerSec = 0.1;
+                inputs.driveVelocityRadPerSec = cmdVelRadPerSec;
+                boolean spikeNow = (idx == 0 && loopCursor[0] == spikeLoop);
+                inputs.driveStatorCurrentAmps =
+                    spikeNow ? 90.0 : (Math.abs(cmdVelRadPerSec) > 0.1 ? 25.0 : 0.0);
+                inputs.turnStatorCurrentAmps = Math.abs(cmdVelRadPerSec) > 0.1 ? 10.0 : 0.0;
+                inputs.odometryTimestamps = new double[0];
+                inputs.odometryDrivePositionsRad = new double[0];
+                inputs.odometryTurnPositions = new Rotation2d[0];
+              }
+            };
+      }
+      Drive drive = new Drive(cfg, new GyroIO() {}, ios);
+      PitSystemCheckCmd cmd = new PitSystemCheckCmd(drive, List.of(), List.of(), () -> {});
+      cmd.initialize();
+      double loggedDuringActive = Double.NaN;
+      double loggedDuringBrake = Double.NaN;
+      double loggedDuringSettle = Double.NaN;
+      for (int loop = 1; !cmd.isFinished(); loop++) {
+        loopCursor[0] = loop;
+        drive.periodic();
+        cmd.execute();
+        if (loop == 60) {
+          loggedDuringActive = cmd.getLastLoggedCommandedSpeedMps();
+        } else if (loop == 61) {
+          loggedDuringBrake = cmd.getLastLoggedCommandedSpeedMps();
+        } else if (loop == 80) {
+          loggedDuringSettle = cmd.getLastLoggedCommandedSpeedMps();
+        }
+      }
+      cmd.end(false);
+      assertEquals(1.2, loggedDuringActive, 1e-6, "Active phase must log nonzero speed");
+      assertEquals(0.0, loggedDuringBrake, 1e-6, "Brake phase must zero CommandedSpeedMps");
+      assertEquals(0.0, loggedDuringSettle, 1e-6, "Settle phase must zero CommandedSpeedMps");
+      if (spikeLoop <= 61) {
+        assertFalse(
+            cmd.hasPassed(),
+            "90 A stator spike on active-command feedback loop " + spikeLoop + " must FAIL");
+        assertTrue(
+            cmd.getFailedActuators().stream()
+                .anyMatch(s -> s.contains("DriveFL") && s.contains("overcurrent=90.0A")),
+            "Expected DriveFL overcurrent=90.0A at loop "
+                + spikeLoop
+                + ": "
+                + cmd.getFailedActuators());
+      } else {
+        assertTrue(
+            cmd.hasPassed(),
+            "Passive braking spike on loop 62 must PASS (got " + cmd.getSummary() + ")");
+      }
+    }
+
+    // Interrupting mid-corner must also zero CommandedSpeedMps in end(true).
+    Drive intDrive = new Drive(cfg, new GyroIO() {}, buildControlledCornerIos(-1, "NONE"));
+    PitSystemCheckCmd intCmd = new PitSystemCheckCmd(intDrive, List.of(), List.of(), () -> {});
+    intCmd.initialize();
+    for (int i = 0; i < 10; i++) {
+      intDrive.periodic();
+      intCmd.execute();
+    }
+    assertEquals(1.2, intCmd.getLastLoggedCommandedSpeedMps(), 1e-6, "Active mid-corner speed");
+    intCmd.end(true);
+    assertEquals(
+        0.0,
+        intCmd.getLastLoggedCommandedSpeedMps(),
+        1e-6,
+        "Interrupting PitSystemCheckCmd mid-corner must zero CommandedSpeedMps");
   }
 
   private static void runPitCheckToCompletion(Drive drive, PitSystemCheckCmd cmd) {
