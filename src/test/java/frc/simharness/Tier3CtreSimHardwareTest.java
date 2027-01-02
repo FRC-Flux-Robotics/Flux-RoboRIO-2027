@@ -1397,4 +1397,135 @@ public class Tier3CtreSimHardwareTest {
       DriverStationSim.notifyNewData();
     }
   }
+
+  @Test
+  public void testClosingStoppedTalonFxCancelsPeriodicNeutralOutAcrossSimBusNames()
+      throws InterruptedException {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig dtCfg = SwerveConfig.fromFluxFig(fig, "FUEL");
+    SwerveConfig.CornerConfig baseCorner = dtCfg.corners()[0];
+    SwerveConfig.CornerConfig isolatedCorner =
+        new SwerveConfig.CornerConfig(
+            "FL", 47, 48, 49, 0.0, false, false, baseCorner.moduleTranslation());
+    SwerveConfig rioCfg =
+        new SwerveConfig(
+            "rio",
+            dtCfg.pigeonId(),
+            dtCfg.trackWidthMeters(),
+            dtCfg.wheelBaseMeters(),
+            dtCfg.wheelRadiusMeters(),
+            dtCfg.driveGearRatio(),
+            dtCfg.turnGearRatio(),
+            dtCfg.maxLinearSpeedMps(),
+            dtCfg.maxAngularSpeedRadPerSec(),
+            dtCfg.driveStatorLimitAmps(),
+            dtCfg.driveSupplyLimitAmps(),
+            dtCfg.driveSlipCurrentAmps(),
+            dtCfg.turnStatorLimitAmps(),
+            dtCfg.turnSupplyLimitAmps(),
+            dtCfg.driveKp(),
+            dtCfg.driveKi(),
+            dtCfg.driveKd(),
+            dtCfg.driveKs(),
+            dtCfg.driveKv(),
+            dtCfg.driveKa(),
+            dtCfg.turnKp(),
+            dtCfg.turnKd(),
+            dtCfg.corners());
+    MechanismSpec baseMech = fig.getMechanismSpec("FUEL", "Intake");
+    MechanismSpec dtMech =
+        new MechanismSpec(
+            baseMech.robot(),
+            baseMech.mechanism(),
+            51,
+            "Mech",
+            baseMech.statorLimitAmps(),
+            baseMech.supplyLimitAmps(),
+            baseMech.slipCurrentAmps(),
+            baseMech.gravityType(),
+            baseMech.kP(),
+            baseMech.kI(),
+            baseMech.kD(),
+            baseMech.kS(),
+            baseMech.kV(),
+            baseMech.kA(),
+            baseMech.kG(),
+            baseMech.minPosRot(),
+            baseMech.maxPosRot(),
+            -1,
+            false,
+            false,
+            baseMech.gearRatio());
+    MechanismSpec rioMech =
+        new MechanismSpec(
+            dtMech.robot(),
+            dtMech.mechanism(),
+            51,
+            "rio",
+            dtMech.statorLimitAmps(),
+            dtMech.supplyLimitAmps(),
+            dtMech.slipCurrentAmps(),
+            dtMech.gravityType(),
+            dtMech.kP(),
+            dtMech.kI(),
+            dtMech.kD(),
+            dtMech.kS(),
+            dtMech.kV(),
+            dtMech.kA(),
+            dtMech.kG(),
+            dtMech.minPosRot(),
+            dtMech.maxPosRot(),
+            -1,
+            false,
+            false,
+            dtMech.gearRatio());
+
+    PhoenixUtil.setCallInterceptorForTest((label, call) -> com.ctre.phoenix6.StatusCode.OK);
+    try (ModuleIOTalonFX closedMod = new ModuleIOTalonFX(dtCfg, isolatedCorner);
+        MechanismIOTalonFX closedMech = new MechanismIOTalonFX(dtMech)) {
+      closedMod.stop();
+      closedMech.stop();
+    } finally {
+      PhoenixUtil.resetConfigBudgetForTest();
+    }
+
+    DriverStationSim.setEnabled(true);
+    DriverStationSim.notifyNewData();
+    try (ModuleIOTalonFX activeMod = new ModuleIOTalonFX(rioCfg, isolatedCorner);
+        MechanismIOTalonFX activeMech = new MechanismIOTalonFX(rioMech)) {
+      TalonFXSimState modSim = activeMod.getDriveTalon().getSimState();
+      TalonFXSimState mechSim = activeMech.getMotor().getSimState();
+      modSim.setSupplyVoltage(12.2);
+      mechSim.setSupplyVoltage(12.2);
+      for (int step = 0; step < 90; step++) {
+        Unmanaged.feedEnable(100);
+        if (step == 0) {
+          // VoltageOut repeats at 100 Hz; an orphaned 20 Hz NeutralOut still overwrites it
+          // every 50 ms until the next 10 ms tick. Keep 1.0 V below the 60 A stall clamp (~1.5 V).
+          activeMod.setDriveOpenLoop(1.0);
+          activeMech.setVoltage(1.0);
+        }
+        Thread.sleep(2);
+        if (step >= 10) {
+          assertTrue(
+              modSim.getMotorVoltage() > 0.5,
+              "Closed module on another bus must not inject 20 Hz NeutralOut (step="
+                  + step
+                  + ", volts="
+                  + modSim.getMotorVoltage()
+                  + ")");
+          assertTrue(
+              mechSim.getMotorVoltage() > 0.5,
+              "Closed mechanism on another bus must not inject 20 Hz NeutralOut (step="
+                  + step
+                  + ", volts="
+                  + mechSim.getMotorVoltage()
+                  + ")");
+        }
+      }
+    } finally {
+      DriverStationSim.setEnabled(false);
+      DriverStationSim.notifyNewData();
+    }
+  }
 }

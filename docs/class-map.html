@@ -224,7 +224,7 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/Robot.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/Robot.java",
-    "lines": 784,
+    "lines": 781,
     "summary": "LoggedRobot lifecycle for `Flux-RoboRIO-2027` (`FUEL` / `CORAL` / `CHASSIS_3`): single-boot RobotIdentity &amp; FluxFig resolution, AdvantageKit {@link Mode#REAL} / {@link Mode#SIM} / {@link Mode#REPLAY}, `ConfigSHA256` and sanitized `LogDirectory` metadata recorded before {@link Logger#start()}, `6.0 V` roboRIO brownout floor, orientation push before {@link CommandScheduler#run()}, and isolated {@link #testInit()}.",
     "methods": [
       "Robot()",
@@ -299,7 +299,7 @@
     "pkg": "frc.robot",
     "relPath": "src/main/java/frc/robot/OperatorBindings.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/robot/OperatorBindings.java",
-    "lines": 391,
+    "lines": 390,
     "summary": "Configures Driver (Port 0) and Operator (Port 1) Xbox bindings with strict {@link RobotModeTriggers#teleop()}, `DriverStation.isDisabled() || DriverStation.isTeleopEnabled()` reset gating, VirtualGeofence dead-man wiring, collision-free Intake/Outtake bumper handoff, and superstructure-guarded encoder reset and homing triggers.",
     "methods": [
       "void configure(",
@@ -769,7 +769,7 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/Drive.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/Drive.java",
-    "lines": 1178,
+    "lines": 1177,
     "summary": "Pure AdvantageKit 250 Hz Swerve Drive subsystem (`Drive` + `GyroIO` + 4x `ModuleIO`) with an injected atomic odometry snapshot Lock port, immutable FieldFrame injection, VirtualGeofence enforcement on bounded profiles, real acceleration slew-rate limiting, optional CarpetSlipSim in simulation, PathPlanner AutoBuilder configuration from SwerveConfig, radial X-lock headings, and FaultSupervisor brownout &amp; steer-encoder fault throttling.",
     "methods": [
       "void lock()",
@@ -964,6 +964,7 @@
     ],
     "testedBy": [
       "M3VisionAndAutoTest",
+      "PathSafetyTest",
       "Tier2DeterministicSolversTest"
     ],
     "col": 1
@@ -1094,7 +1095,7 @@
     "pkg": "frc.lib.drive",
     "relPath": "src/main/java/frc/lib/drive/ModuleIOTalonFX.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/drive/ModuleIOTalonFX.java",
-    "lines": 594,
+    "lines": 601,
     "summary": "Real CTRE Kraken X60 + CANcoder adapter for ModuleIO. Enforces &lt;= 60A Stator / &lt;= 40A Supply / &lt;= 60A Slip current limits, routes all azimuth-coupling subtractions through {@link #compensateDriveRotationsForAzimuth(double, double, double, double)}, reuses pre-allocated CTRE control requests, registers 250 Hz odometry signals with PhoenixOdometryThread, and unregisters PhoenixSignals on {@link #close()}.",
     "methods": [
       "ModuleIOTalonFX(SwerveConfig swerveConfig, CornerConfig corner)",
@@ -1322,7 +1323,7 @@
     "pkg": "frc.lib.mechanism",
     "relPath": "src/main/java/frc/lib/mechanism/MechanismIOTalonFX.java",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/main/java/frc/lib/mechanism/MechanismIOTalonFX.java",
-    "lines": 550,
+    "lines": 555,
     "summary": "Real CTRE TalonFX implementation of MechanismIO (supports single motor or leader + follower) configured directly from a MechanismSpec. Enforces &lt;= 60A Stator and &lt;= 40A Supply limits, omits leader soft limits on opposed follower motors, supports {@link NeutralModeValue#Coast} on flywheel mechanisms (`Shooter`), clears residual targets on open-loop transitions, and unregisters PhoenixSignals on {@link #close()}.",
     "methods": [
       "MechanismIOTalonFX(MechanismSpec spec)",
@@ -1775,7 +1776,7 @@
     "id": "ModuleIOTalonFXContractTest",
     "name": "ModuleIOTalonFXContractTest.java",
     "relPath": "src/test/java/frc/lib/drive/ModuleIOTalonFXContractTest.java",
-    "lines": 204,
+    "lines": 205,
     "summary": "Verifies update-rate gating before bus optimization, fallbacks, and healthy controls.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/lib/drive/ModuleIOTalonFXContractTest.java"
   },
@@ -1815,7 +1816,7 @@
     "id": "MotorSafetyTest",
     "name": "MotorSafetyTest.java",
     "relPath": "src/test/java/frc/simharness/MotorSafetyTest.java",
-    "lines": 389,
+    "lines": 384,
     "summary": "Verification gate test",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/MotorSafetyTest.java"
   },
@@ -1831,7 +1832,7 @@
     "id": "PathSafetyTest",
     "name": "PathSafetyTest.java",
     "relPath": "src/test/java/frc/simharness/PathSafetyTest.java",
-    "lines": 557,
+    "lines": 591,
     "summary": "Exercise the actual FUEL chooser, including placement before the first shot and failed legs.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/PathSafetyTest.java"
   },
@@ -1895,7 +1896,7 @@
     "id": "Tier3CtreSimHardwareTest",
     "name": "Tier3CtreSimHardwareTest.java",
     "relPath": "src/test/java/frc/simharness/Tier3CtreSimHardwareTest.java",
-    "lines": 1400,
+    "lines": 1531,
     "summary": "Tier 3 Verification Gate: Real CTRE Phoenix 6 C++ Hardware Simulation (libCTRE_SimProTalonFX.so) + WPILib DCMotorSim exercising MechanismIOTalonFX directly.",
     "ghUrl": "https://github.com/FRC-Flux-Robotics/Flux-RoboRIO-2027/blob/main/src/test/java/frc/simharness/Tier3CtreSimHardwareTest.java"
   },

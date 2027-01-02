@@ -542,8 +542,13 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
   @Override
   public void close() {
     PhoenixSignals.unregister(signalGroup);
+    // TalonFX.close() leaves Phoenix 6's native 20 Hz periodic TX slot active; send a one-shot
+    // 0 Hz NeutralOut so closed mechanisms do not override later sim devices on the same ID.
+    NeutralOut oneShotNeutral = new NeutralOut().withUpdateFreqHz(0.0);
+    motor.setControl(oneShotNeutral);
     motor.close();
     if (follower != null) {
+      follower.setControl(oneShotNeutral);
       follower.close();
     }
   }

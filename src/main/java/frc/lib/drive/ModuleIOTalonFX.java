@@ -589,6 +589,11 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
             List.of(drivePosition, driveVelocity, turnPosition, turnVelocity),
             List.of(drivePositionQueue, turnPositionQueue),
             timestampQueue);
+    // TalonFX.close() leaves Phoenix 6's native 20 Hz NeutralOut TX slot active; send a one-shot
+    // 0 Hz NeutralOut so closed modules do not override later sim devices on the same ID.
+    NeutralOut oneShotNeutral = new NeutralOut().withUpdateFreqHz(0.0);
+    driveTalon.setControl(oneShotNeutral);
+    turnTalon.setControl(oneShotNeutral);
     driveTalon.close();
     turnTalon.close();
     cancoder.close();
