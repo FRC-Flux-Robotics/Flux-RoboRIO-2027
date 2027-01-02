@@ -195,11 +195,17 @@ public class Tier1ArchitectureHygieneTest {
         compJson.contains("/AdvantageKit/RealOutputs/PreMatch/ReadyToPlay"),
         "elastic-competition.json must bind to AdvantageKit PreMatch/ReadyToPlay");
     assertTrue(
+        compJson.contains("/AdvantageKit/RealOutputs/Robot/MotionAllowedAtBoot")
+            && compJson.contains("/AdvantageKit/RealOutputs/Robot/MotionLockoutReason"),
+        "elastic-competition.json must expose boot motion lockout tiles");
+    assertTrue(
         testJson.contains("/AdvantageKit/RealOutputs/PitCheck/Passed"),
         "elastic-test.json must bind to AdvantageKit PitCheck/Passed");
     for (String requiredTopic :
         List.of(
             "/AdvantageKit/RealOutputs/Robot/Identity",
+            "/AdvantageKit/RealOutputs/Robot/MotionAllowedAtBoot",
+            "/AdvantageKit/RealOutputs/Robot/MotionLockoutReason",
             "/AdvantageKit/RealOutputs/Phoenix/CanConfigFailures",
             "/AdvantageKit/RealOutputs/Drive/CanBusStatusOk",
             "/AdvantageKit/RealOutputs/Drive/CanBusUtilizationPct",

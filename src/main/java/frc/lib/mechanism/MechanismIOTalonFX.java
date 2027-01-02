@@ -41,6 +41,9 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
   public static final double PEAK_REVERSE_VOLTAGE = -11.0;
 
   private final String mechanismName;
+  private final boolean configurationValid;
+  private final String configurationFailureReason;
+  private final boolean busOptimized;
   private boolean inhibited;
   private final TalonFX motor;
   private final TalonFX follower;
@@ -106,12 +109,16 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
       cfg.SoftwareLimitSwitch.ForwardSoftLimitThreshold = spec.maxPosRot();
     }
 
+    String firstFailure = "";
+    String leaderLabel = "Mech-" + spec.mechanism() + "-Leader";
     StatusCode leaderStatus =
         PhoenixUtil.tryUntilOk(
-            "Mech-" + spec.mechanism() + "-Leader",
+            leaderLabel,
             () -> motor.getConfigurator().apply(cfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
             5);
-    boolean configured = leaderStatus.isOK();
+    if (!leaderStatus.isOK()) {
+      firstFailure = PhoenixUtil.formatFailure(leaderLabel, leaderStatus);
+    }
     if (follower != null) {
       TalonFXConfiguration followerCfg = buildBaseConfig(spec, this.neutralMode);
       followerCfg.Slot0.GravityType = gravityType;
@@ -122,24 +129,28 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
         followerCfg.SoftwareLimitSwitch.ForwardSoftLimitEnable = true;
         followerCfg.SoftwareLimitSwitch.ForwardSoftLimitThreshold = spec.maxPosRot();
       }
+      String followerLabel = "Mech-" + spec.mechanism() + "-Follower";
       StatusCode followerStatus =
           PhoenixUtil.tryUntilOk(
-              "Mech-" + spec.mechanism() + "-Follower",
+              followerLabel,
               () ->
                   follower
                       .getConfigurator()
                       .apply(followerCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
               5);
+      if (firstFailure.isEmpty() && !followerStatus.isOK()) {
+        firstFailure = PhoenixUtil.formatFailure(followerLabel, followerStatus);
+      }
       Follower followerReq =
           new Follower(
               spec.motorId(),
               opposeLeader ? MotorAlignmentValue.Opposed : MotorAlignmentValue.Aligned);
+      String followModeLabel = "Mech-" + spec.mechanism() + "-FollowerMode";
       StatusCode followStatus =
-          PhoenixUtil.tryUntilOk(
-              "Mech-" + spec.mechanism() + "-FollowerMode",
-              () -> follower.setControl(followerReq),
-              3);
-      configured &= followerStatus.isOK() && followStatus.isOK();
+          PhoenixUtil.tryUntilOk(followModeLabel, () -> follower.setControl(followerReq), 3);
+      if (firstFailure.isEmpty() && !followStatus.isOK()) {
+        firstFailure = PhoenixUtil.formatFailure(followModeLabel, followStatus);
+      }
     }
 
     position = motor.getPosition();
@@ -149,30 +160,45 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
     voltage = motor.getMotorVoltage();
     temp = motor.getDeviceTemp();
 
-    PhoenixUtil.tryUntilOk(
-        "Mech-" + spec.mechanism() + "-SignalFreq",
-        () ->
-            BaseStatusSignal.setUpdateFrequencyForAll(
-                50.0, position, velocity, statorCurrent, supplyCurrent, voltage, temp),
-        3);
+    String signalFreqLabel = "Mech-" + spec.mechanism() + "-SignalFreq";
+    StatusCode signalFreqStatus =
+        PhoenixUtil.tryUntilOk(
+            signalFreqLabel,
+            () ->
+                BaseStatusSignal.setUpdateFrequencyForAll(
+                    50.0, position, velocity, statorCurrent, supplyCurrent, voltage, temp),
+            3);
+    if (firstFailure.isEmpty() && !signalFreqStatus.isOK()) {
+      firstFailure = PhoenixUtil.formatFailure(signalFreqLabel, signalFreqStatus);
+    }
 
+    boolean requiredFrequenciesOk = signalFreqStatus.isOK();
     if (follower != null) {
       followerStatorCurrent = follower.getStatorCurrent();
       followerSupplyCurrent = follower.getSupplyCurrent();
-      PhoenixUtil.tryUntilOk(
-          "Mech-" + spec.mechanism() + "-FollowerSignalFreq",
-          () ->
-              BaseStatusSignal.setUpdateFrequencyForAll(
-                  50.0, followerStatorCurrent, followerSupplyCurrent),
-          3);
+      String followerSigLabel = "Mech-" + spec.mechanism() + "-FollowerSignalFreq";
+      StatusCode followerSigStatus =
+          PhoenixUtil.tryUntilOk(
+              followerSigLabel,
+              () ->
+                  BaseStatusSignal.setUpdateFrequencyForAll(
+                      50.0, followerStatorCurrent, followerSupplyCurrent),
+              3);
+      if (firstFailure.isEmpty() && !followerSigStatus.isOK()) {
+        firstFailure = PhoenixUtil.formatFailure(followerSigLabel, followerSigStatus);
+      }
+      String followFreqLabel = "Mech-" + spec.mechanism() + "-FollowerLeaderFreq";
       StatusCode followFrequency =
           PhoenixUtil.tryUntilOk(
-              "Mech-" + spec.mechanism() + "-FollowerLeaderFreq",
+              followFreqLabel,
               () ->
                   BaseStatusSignal.setUpdateFrequencyForAll(
                       200.0, motor.getDutyCycle(), voltage, motor.getTorqueCurrent()),
               3);
-      configured &= followFrequency.isOK();
+      if (firstFailure.isEmpty() && !followFrequency.isOK()) {
+        firstFailure = PhoenixUtil.formatFailure(followFreqLabel, followFrequency);
+      }
+      requiredFrequenciesOk &= followerSigStatus.isOK() && followFrequency.isOK();
       signalGroup =
           PhoenixSignals.register(
               spec.canBus(),
@@ -184,24 +210,53 @@ public class MechanismIOTalonFX implements MechanismIO, AutoCloseable {
               temp,
               followerStatorCurrent,
               followerSupplyCurrent);
-      PhoenixUtil.tryUntilOk(
-          "Mech-" + spec.mechanism() + "-OptimizeBus",
-          () -> ParentDevice.optimizeBusUtilizationForAll(motor, follower),
-          3);
     } else {
       followerStatorCurrent = null;
       followerSupplyCurrent = null;
       signalGroup =
           PhoenixSignals.register(
               spec.canBus(), position, velocity, statorCurrent, supplyCurrent, voltage, temp);
-      PhoenixUtil.tryUntilOk(
-          "Mech-" + spec.mechanism() + "-OptimizeBus",
-          () -> ParentDevice.optimizeBusUtilizationForAll(motor),
-          3);
     }
-    if (!configured) {
+
+    this.configurationFailureReason = firstFailure;
+    this.configurationValid = firstFailure.isEmpty();
+    if (requiredFrequenciesOk) {
+      this.busOptimized =
+          PhoenixUtil.tryUntilOk(
+                  "Mech-" + spec.mechanism() + "-OptimizeBus",
+                  () ->
+                      follower != null
+                          ? ParentDevice.optimizeBusUtilizationForAll(motor, follower)
+                          : ParentDevice.optimizeBusUtilizationForAll(motor),
+                  3)
+              .isOK();
+    } else {
+      this.busOptimized = false;
+      DriverStation.reportWarning(
+          "Skipped OptimizeBus for mechanism "
+              + spec.mechanism()
+              + " because a required signal update-rate call failed ("
+              + firstFailure
+              + ").",
+          false);
+    }
+    if (!configurationValid) {
       inhibitOutputs();
     }
+  }
+
+  @Override
+  public boolean isConfigurationValid() {
+    return configurationValid;
+  }
+
+  @Override
+  public String getConfigurationFailureReason() {
+    return configurationFailureReason;
+  }
+
+  public boolean isBusOptimized() {
+    return busOptimized;
   }
 
   public boolean isInhibited() {

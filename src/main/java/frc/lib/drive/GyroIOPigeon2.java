@@ -2,6 +2,7 @@ package frc.lib.drive;
 
 import com.ctre.phoenix6.BaseStatusSignal;
 import com.ctre.phoenix6.CANBus;
+import com.ctre.phoenix6.StatusCode;
 import com.ctre.phoenix6.StatusSignal;
 import com.ctre.phoenix6.hardware.ParentDevice;
 import com.ctre.phoenix6.hardware.Pigeon2;
@@ -10,6 +11,7 @@ import edu.wpi.first.math.util.Units;
 import edu.wpi.first.units.measure.Angle;
 import edu.wpi.first.units.measure.AngularVelocity;
 import edu.wpi.first.units.measure.Voltage;
+import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Timer;
 import frc.lib.util.PhoenixSignals;
 import frc.lib.util.PhoenixUtil;
@@ -23,6 +25,8 @@ import java.util.Queue;
 public class GyroIOPigeon2 implements GyroIO, AutoCloseable {
   private final Pigeon2 pigeon;
   private final boolean configurationValid;
+  private final String configurationFailureReason;
+  private final boolean busOptimized;
   private final StatusSignal<Angle> yaw;
   private final StatusSignal<AngularVelocity> yawVelocity;
   private final StatusSignal<Angle> roll;
@@ -40,12 +44,10 @@ public class GyroIOPigeon2 implements GyroIO, AutoCloseable {
     pigeon = new Pigeon2(pigeonId, new CANBus(canBusName));
     // Preserve Tuner X flash MountPose and GyroTrim calibration (do not apply blank
     // Pigeon2Configuration).
-    configurationValid =
+    String yawLabel = "Gyro-Pigeon2-" + pigeonId + "-SetYaw";
+    StatusCode yawStatus =
         PhoenixUtil.tryUntilOk(
-                "Gyro-Pigeon2-" + pigeonId + "-SetYaw",
-                () -> pigeon.setYaw(0.0, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
-                3)
-            .isOK();
+            yawLabel, () -> pigeon.setYaw(0.0, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS), 3);
 
     yaw = pigeon.getYaw();
     yawVelocity = pigeon.getAngularVelocityZWorld();
@@ -53,26 +55,66 @@ public class GyroIOPigeon2 implements GyroIO, AutoCloseable {
     pitch = pigeon.getPitch();
     supplyVoltage = pigeon.getSupplyVoltage();
 
-    PhoenixUtil.tryUntilOk(
-        "Gyro-Pigeon2-" + pigeonId + "-SignalFreq",
-        () -> BaseStatusSignal.setUpdateFrequencyForAll(50.0, roll, pitch, supplyVoltage),
-        3);
+    String signalFreqLabel = "Gyro-Pigeon2-" + pigeonId + "-SignalFreq";
+    StatusCode signalFreqStatus =
+        PhoenixUtil.tryUntilOk(
+            signalFreqLabel,
+            () -> BaseStatusSignal.setUpdateFrequencyForAll(50.0, roll, pitch, supplyVoltage),
+            3);
 
     // Yaw and yawVelocity are owned exclusively by 250 Hz PhoenixOdometryThread under
     // ODOMETRY_LOCK.
     signalGroup = PhoenixSignals.register(canBusName, roll, pitch, supplyVoltage);
     PhoenixOdometryThread odomThread = PhoenixOdometryThread.getInstance();
     yawTimestampQueue = odomThread.makeTimestampQueue();
-    yawPositionQueue = odomThread.registerLatencyCompensatedSignal(yaw, yawVelocity);
-    PhoenixUtil.tryUntilOk(
-        "Gyro-Pigeon2-" + pigeonId + "-OptimizeBus",
-        () -> ParentDevice.optimizeBusUtilizationForAll(pigeon),
-        3);
+    var yawOdomReg =
+        odomThread.registerLatencyCompensatedSignalChecked(
+            "Gyro-Pigeon2-" + pigeonId + "-YawOdom", yaw, yawVelocity);
+    yawPositionQueue = yawOdomReg.queue();
+
+    String firstFailure = "";
+    if (!yawStatus.isOK()) {
+      firstFailure = PhoenixUtil.formatFailure(yawLabel, yawStatus);
+    } else if (!signalFreqStatus.isOK()) {
+      firstFailure = PhoenixUtil.formatFailure(signalFreqLabel, signalFreqStatus);
+    } else if (!yawOdomReg.isOk()) {
+      firstFailure = yawOdomReg.failureReason();
+    }
+    this.configurationFailureReason = firstFailure;
+    this.configurationValid = firstFailure.isEmpty();
+
+    boolean requiredFrequenciesOk = signalFreqStatus.isOK() && yawOdomReg.isOk();
+    if (requiredFrequenciesOk) {
+      this.busOptimized =
+          PhoenixUtil.tryUntilOk(
+                  "Gyro-Pigeon2-" + pigeonId + "-OptimizeBus",
+                  () -> ParentDevice.optimizeBusUtilizationForAll(pigeon),
+                  3)
+              .isOK();
+    } else {
+      this.busOptimized = false;
+      DriverStation.reportWarning(
+          "Skipped OptimizeBus for Pigeon2 "
+              + pigeonId
+              + " because a required signal update-rate call failed ("
+              + firstFailure
+              + ").",
+          false);
+    }
   }
 
   @Override
   public boolean isConfigurationValid() {
     return configurationValid;
+  }
+
+  @Override
+  public String getConfigurationFailureReason() {
+    return configurationFailureReason;
+  }
+
+  public boolean isBusOptimized() {
+    return busOptimized;
   }
 
   public Pigeon2 getPigeon() {

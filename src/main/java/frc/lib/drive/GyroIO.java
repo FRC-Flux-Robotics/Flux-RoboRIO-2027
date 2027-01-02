@@ -63,6 +63,10 @@ public interface GyroIO {
     return true;
   }
 
+  default String getConfigurationFailureReason() {
+    return "";
+  }
+
   default void updateInputs(GyroIOInputs inputs) {}
 
   default void setYaw(Rotation2d yaw) {}

@@ -38,12 +38,18 @@ final class WaypointCruise extends Command {
     if (calibration == null && RobotBase.isSimulation()) {
       return true;
     }
-    Pose2d fix =
-        calibration == null
-            ? null
-            : calibration.getFreshStartPose(Vision.currentTimestampSec()).orElse(null);
+    double nowSec = Vision.currentTimestampSec();
+    Pose2d fix = calibration == null ? null : calibration.getFreshStartPose(nowSec).orElse(null);
     if (!validStart(frame, fix)) {
-      SafeAutoBuilder.reportBlockedStart("Custom route needs fresh stationary vision calibration");
+      String detail =
+          fix != null
+              ? "vision fix is outside field bounds"
+              : (calibration == null
+                  ? "no vision calibration configured"
+                  : calibration.describeStartBlockReason(nowSec));
+      SafeAutoBuilder.reportBlockedStart(
+          "Custom route blocked: "
+              + (detail.isEmpty() ? "needs fresh stationary vision calibration" : detail));
       return false;
     }
     // The enclosing safety command separately checks the fused pose before any output.

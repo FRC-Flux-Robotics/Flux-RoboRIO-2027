@@ -204,6 +204,33 @@
               "period": 0.033,
               "show_submit_button": false
             }
+          },
+          {
+            "title": "Motion Allowed",
+            "x": 0.0,
+            "y": 512.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Boolean Box",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Robot/MotionAllowedAtBoot",
+              "period": 0.033,
+              "color_when_true": 4278255360,
+              "color_when_false": 4294901760
+            }
+          },
+          {
+            "title": "Boot / Lockout Reason",
+            "x": 256.0,
+            "y": 512.0,
+            "width": 1024.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Robot/MotionLockoutReason",
+              "period": 0.033,
+              "show_submit_button": false
+            }
           }
         ]
       }

@@ -101,6 +101,10 @@ public interface ModuleIO {
     return true;
   }
 
+  default String getConfigurationFailureReason() {
+    return "";
+  }
+
   default void updateInputs(ModuleIOInputs inputs) {}
 
   default void setDriveVelocity(double velocityRadPerSec) {}

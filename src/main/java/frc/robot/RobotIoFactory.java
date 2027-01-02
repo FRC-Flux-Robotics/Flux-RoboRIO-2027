@@ -77,6 +77,7 @@ public final class RobotIoFactory {
       VelocityMechanism shooter,
       PositionMechanism hood,
       Superstructure superstructure,
+      String motionLockoutReason,
       List<AutoCloseable> closeables) {}
 
   private RobotIoFactory() {}
@@ -108,8 +109,12 @@ public final class RobotIoFactory {
     BatteryMonitor batteryMonitor = new BatteryMonitor(batteryIo, fluxFig);
     ShotCalculator shotCalculator = createShotCalculator(fluxFig, ghostSuperstructureActive);
 
+    if (robotMode == Robot.Mode.REAL) {
+      PhoenixUtil.resetBootFailures();
+    }
     SwerveConfig swerveConfig = SwerveConfig.fromFluxFig(fluxFig, fluxFig.getActiveProfile());
-    Drive drive = createDrive(swerveConfig, robotMode, loopPeriodSec, virtualBatterySim);
+    Drive drive =
+        createDrive(swerveConfig, robotMode, loopPeriodSec, virtualBatterySim, closeables);
     CanBusMonitor canBusMonitor = new CanBusMonitor(robotMode, swerveConfig.canBus());
 
     Vision vision =
@@ -367,13 +372,14 @@ public final class RobotIoFactory {
         new PiecewiseSensitivity(0.09, 0.60, 0.10, 0.50, rotScale);
 
     closeables.addAll(realMotors);
-    if (drive.isInhibited() || realMotors.stream().anyMatch(MechanismIOTalonFX::isInhibited)) {
-      drive.inhibitOutputs();
+    String motionLockoutReason = "";
+    if (drive.isInhibited()
+        || realMotors.stream().anyMatch(m -> !m.isConfigurationValid() || m.isInhibited())) {
+      motionLockoutReason = resolveFirstLockoutReason(drive, realMotors);
+      drive.inhibitOutputs(motionLockoutReason);
       realMotors.forEach(MechanismIOTalonFX::inhibitOutputs);
       DriverStation.reportError(
-          "Motion blocked: critical motor or sensor configuration failed. Repair and restart while"
-              + " disabled.",
-          false);
+          "Motion blocked: " + motionLockoutReason + ". Repair and restart while disabled.", false);
     }
     return new WiredHardware(
         ghostSuperstructureActive,
@@ -397,14 +403,35 @@ public final class RobotIoFactory {
         shooter,
         hood,
         superstructure,
+        motionLockoutReason,
         List.copyOf(closeables));
+  }
+
+  private static String resolveFirstLockoutReason(
+      Drive drive, List<MechanismIOTalonFX> realMotors) {
+    String driveReason = drive.getConfigurationFailureReason();
+    if (driveReason != null && !driveReason.isBlank()) {
+      return driveReason;
+    }
+    for (MechanismIOTalonFX motor : realMotors) {
+      String mechReason = motor.getConfigurationFailureReason();
+      if (mechReason != null && !mechReason.isBlank()) {
+        return mechReason;
+      }
+    }
+    String phoenixFirst = PhoenixUtil.getFirstFailureMessage();
+    if (phoenixFirst != null && !phoenixFirst.isBlank()) {
+      return phoenixFirst;
+    }
+    return "critical motor or sensor configuration failed";
   }
 
   private static Drive createDrive(
       SwerveConfig swerveConfig,
       Robot.Mode robotMode,
       double loopPeriodSec,
-      VirtualBatterySim virtualBatterySim) {
+      VirtualBatterySim virtualBatterySim,
+      List<AutoCloseable> closeables) {
     GyroIO gyroIo;
     ModuleIO[] moduleIos = new ModuleIO[4];
     switch (robotMode) {
@@ -427,9 +454,13 @@ public final class RobotIoFactory {
         PhoenixOdometryThread.getInstance()
             .setOdometryFrequencyHz(swerveConfig.odometryFrequencyHz());
         PhoenixUtil.beginCanInitBudget();
-        gyroIo = new GyroIOPigeon2(swerveConfig.pigeonId(), swerveConfig.canBus());
+        GyroIOPigeon2 realGyro = new GyroIOPigeon2(swerveConfig.pigeonId(), swerveConfig.canBus());
+        gyroIo = realGyro;
+        closeables.add(realGyro);
         for (int i = 0; i < 4; i++) {
-          moduleIos[i] = new ModuleIOTalonFX(swerveConfig, swerveConfig.corners()[i]);
+          ModuleIOTalonFX realModule = new ModuleIOTalonFX(swerveConfig, swerveConfig.corners()[i]);
+          moduleIos[i] = realModule;
+          closeables.add(realModule);
         }
       }
       default -> throw new IllegalStateException("Unsupported Robot.Mode: " + robotMode);

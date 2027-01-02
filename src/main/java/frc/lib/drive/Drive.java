@@ -125,6 +125,7 @@ public class Drive extends SubsystemBase {
   private final ChassisSpeeds scratchZeroSpeeds = new ChassisSpeeds();
 
   private boolean outputsInhibited;
+  private String configurationFailureReason = "";
   private double loopPeriodSec = 0.020;
   private double maxAccelScale = 1.0;
   private double brownoutDemandScale = 1.0;
@@ -200,18 +201,33 @@ public class Drive extends SubsystemBase {
     this.runtimeDriveKp = config.driveKp();
 
     boolean configured = gyroIo.isConfigurationValid();
+    String firstFailure = "";
+    if (!gyroIo.isConfigurationValid()) {
+      String reason = gyroIo.getConfigurationFailureReason();
+      firstFailure = (reason != null && !reason.isBlank()) ? reason : "Gyro configuration failed";
+    }
     Translation2d[] moduleTranslations = new Translation2d[4];
     for (int i = 0; i < 4; i++) {
-      configured &= moduleIos[i].isConfigurationValid();
+      boolean modOk = moduleIos[i].isConfigurationValid();
+      configured &= modOk;
+      if (!modOk && firstFailure.isEmpty()) {
+        String reason = moduleIos[i].getConfigurationFailureReason();
+        firstFailure =
+            (reason != null && !reason.isBlank())
+                ? reason
+                : ("Module-" + config.corners()[i].name() + " configuration failed");
+      }
       modules[i] = new Module(moduleIos[i], i, config.wheelRadiusMeters());
       moduleTranslations[i] = config.corners()[i].moduleTranslation();
       xLockHeadings[i] = moduleTranslations[i].getAngle();
       xLockStates[i] = new SwerveModuleState(0.0, xLockHeadings[i]);
       scratchMeasuredStates[i] = new SwerveModuleState();
     }
+    this.configurationFailureReason = firstFailure;
     Logger.recordOutput("Drive/ConfigurationValid", configured);
+    Logger.recordOutput("Drive/ConfigurationFailureReason", firstFailure);
     if (!configured) {
-      inhibitOutputs();
+      inhibitOutputs(firstFailure);
     }
     kinematics = new SwerveDriveKinematics(moduleTranslations);
     poseEstimator =
@@ -977,12 +993,24 @@ public class Drive extends SubsystemBase {
 
   /** A critical setup failure anywhere on the robot blocks all motion until restart. */
   public void inhibitOutputs() {
+    inhibitOutputs("");
+  }
+
+  /** Blocks all drive outputs until restart and latches the first failure reason if unset. */
+  public void inhibitOutputs(String reason) {
     outputsInhibited = true;
+    if (configurationFailureReason.isEmpty() && reason != null && !reason.isBlank()) {
+      configurationFailureReason = reason;
+    }
     stopOutputs();
   }
 
   public boolean isInhibited() {
     return outputsInhibited;
+  }
+
+  public String getConfigurationFailureReason() {
+    return configurationFailureReason;
   }
 
   public boolean isModuleConnected(int moduleIndex) {

@@ -3,6 +3,7 @@ package frc.lib.commands;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Translation2d;
+import edu.wpi.first.wpilibj.DriverStation;
 import frc.lib.drive.Drive;
 import frc.lib.drive.VirtualGeofence;
 import frc.lib.vision.Vision;
@@ -24,6 +25,7 @@ import org.littletonrobotics.junction.Logger;
  */
 public class PreMatchCalibrator {
   public static final int REQUIRED_SAMPLES = 50;
+  public static final String REARM_VISION_CONTROL_LABEL = "Driver Back";
   public static final double MAX_START_POSE_ERROR_METERS = 0.15;
   public static final double MAX_START_HEADING_ERROR_DEG = 3.0;
   public static final double MAX_STATIONARY_OMEGA_RAD_PER_SEC = Math.toRadians(0.5);
@@ -56,14 +58,51 @@ public class PreMatchCalibrator {
     this.expectedStartPose = expectedStartPose;
   }
 
-  /** Prevents passive vision reseeding from overwriting an explicit driver heading reset. */
+  /**
+   * Prevents passive vision reseeding from overwriting an explicit driver heading reset and clears
+   * any previously latched vision readiness so stale fixes cannot pass as ready.
+   */
   public void onManualHeadingReset() {
     manualHeadingOverrideActive = true;
-    window.clear();
+    invalidateReadiness();
+    if (vision != null) {
+      lastConsumedYawTrustedCount = vision.getYawTrustedObservationCount();
+    }
+    publishTelemetry();
+  }
+
+  /**
+   * Deliberately re-arms passive vision calibration after a manual heading reset. Allowed only
+   * while Disabled; invalidates stale readiness and requires a new stationary sample window.
+   */
+  public boolean rearmVisionCalibration(boolean isDisabled) {
+    if (!isDisabled) {
+      DriverStation.reportWarning(
+          "Cannot re-arm vision calibration while Enabled; disable the robot first.", false);
+      return false;
+    }
+    manualHeadingOverrideActive = false;
+    invalidateReadiness();
+    if (vision != null) {
+      lastConsumedYawTrustedCount = vision.getYawTrustedObservationCount();
+    }
+    publishTelemetry();
+    return true;
   }
 
   public void clearManualHeadingReset() {
-    manualHeadingOverrideActive = false;
+    rearmVisionCalibration(DriverStation.isDisabled());
+  }
+
+  private void invalidateReadiness() {
+    window.clear();
+    gyroSeeded = false;
+    readyToPlay = false;
+    lastSeededPose = null;
+    poseErrorMeters = 99.0;
+    headingErrorDeg = 180.0;
+    lastHeadingConsistency = 0.0;
+    lastCalibrationFrameSec = Double.NaN;
   }
 
   public boolean isManualHeadingOverrideActive() {
@@ -72,8 +111,11 @@ public class PreMatchCalibrator {
 
   /** Runs every loop during {@code disabledPeriodic()} to seed the gyro and audit start pose. */
   public void updateDisabled() {
-    if (manualHeadingOverrideActive || !vision.isVisionEnabled()) {
-      window.clear();
+    if (manualHeadingOverrideActive
+        || vision == null
+        || vision.getCameraCount() == 0
+        || !vision.isVisionEnabled()) {
+      invalidateReadiness();
       publishTelemetry();
       return;
     }
@@ -86,7 +128,7 @@ public class PreMatchCalibrator {
             && Double.isFinite(gyroYawRateRadPerSec)
             && Math.abs(gyroYawRateRadPerSec) <= MAX_STATIONARY_OMEGA_RAD_PER_SEC;
     if (!stationary) {
-      window.clear();
+      invalidateReadiness();
       lastConsumedYawTrustedCount = vision.getYawTrustedObservationCount();
       publishTelemetry();
       return;
@@ -94,17 +136,25 @@ public class PreMatchCalibrator {
     Optional<Pose2d> latestVision = vision.getLatestYawTrustedPose();
     int yawTrustedCount = vision.getYawTrustedObservationCount();
     if (latestVision.isEmpty()) {
-      window.clear();
+      invalidateReadiness();
     } else if (yawTrustedCount > lastConsumedYawTrustedCount) {
       lastConsumedYawTrustedCount = yawTrustedCount;
       double timestamp = vision.getLatestYawTrustedTimestampSec();
       // Do not let one frame after a blackout refresh the median from the previous placement.
-      if (timestamp - lastCalibrationFrameSec > VirtualGeofence.MAX_TAG_AGE_SEC
-          || timestamp < lastCalibrationFrameSec) {
-        window.clear();
+      if (Double.isFinite(lastCalibrationFrameSec)
+          && (timestamp - lastCalibrationFrameSec > VirtualGeofence.MAX_TAG_AGE_SEC
+              || timestamp < lastCalibrationFrameSec)) {
+        invalidateReadiness();
       }
       lastCalibrationFrameSec = timestamp;
       addObservation(latestVision.get());
+    } else if (Double.isFinite(lastCalibrationFrameSec)) {
+      double visionNow = vision.getLastPeriodicTimestampSec();
+      if (Double.isFinite(visionNow)
+          && (visionNow - lastCalibrationFrameSec > VirtualGeofence.MAX_TAG_AGE_SEC
+              || visionNow < lastCalibrationFrameSec)) {
+        invalidateReadiness();
+      }
     }
     publishTelemetry();
   }
@@ -177,6 +227,73 @@ public class PreMatchCalibrator {
     Logger.recordOutput("PreMatch/HeadingConsistency", lastHeadingConsistency);
     Logger.recordOutput("PreMatch/ReadyToPlay", readyToPlay);
     Logger.recordOutput("PreMatch/ManualHeadingOverride", manualHeadingOverrideActive);
+    Logger.recordOutput("PreMatch/Status", formatStatusForTelemetry());
+  }
+
+  private String formatStatusForTelemetry() {
+    if (manualHeadingOverrideActive) {
+      return "Blocked: manual heading reset active — press "
+          + REARM_VISION_CONTROL_LABEL
+          + " while Disabled to re-arm vision calibration";
+    }
+    if (vision == null || vision.getCameraCount() == 0) {
+      return "No cameras configured";
+    }
+    if (!vision.isVisionEnabled()) {
+      return "Vision disabled";
+    }
+    if (window.size() < REQUIRED_SAMPLES) {
+      return "Collecting stationary samples (" + window.size() + "/" + REQUIRED_SAMPLES + ")";
+    }
+    if (lastHeadingConsistency < MIN_CIRCULAR_RESULTANT_LENGTH) {
+      return "Heading inconsistent — hold still while Disabled";
+    }
+    return readyToPlay ? "Ready" : "Seeded (check start pose alignment)";
+  }
+
+  /** Returns a plain-English reason why a vision-gated start is blocked, or {@code ""} if ready. */
+  public String describeStartBlockReason(double nowSec) {
+    if (manualHeadingOverrideActive) {
+      return "manual heading reset (Y) paused vision calibration; press "
+          + REARM_VISION_CONTROL_LABEL
+          + " while Disabled and wait for "
+          + REQUIRED_SAMPLES
+          + " stationary samples";
+    }
+    if (vision == null || vision.getCameraCount() == 0) {
+      return "no cameras configured for vision calibration";
+    }
+    if (!vision.isVisionEnabled()) {
+      return "vision is turned off; enable vision while Disabled and wait for "
+          + REQUIRED_SAMPLES
+          + " stationary samples";
+    }
+    if (window.isEmpty() || !Double.isFinite(lastCalibrationFrameSec)) {
+      return "needs fresh stationary vision calibration (0/" + REQUIRED_SAMPLES + " samples)";
+    }
+    if (window.size() < REQUIRED_SAMPLES) {
+      return "collecting stationary vision calibration ("
+          + window.size()
+          + "/"
+          + REQUIRED_SAMPLES
+          + " samples)";
+    }
+    if (lastHeadingConsistency < MIN_CIRCULAR_RESULTANT_LENGTH) {
+      return "vision calibration heading inconsistent; hold still while Disabled";
+    }
+    double latest = vision.getLatestYawTrustedTimestampSec();
+    if (!Double.isFinite(latest)
+        || latest < lastCalibrationFrameSec
+        || latest > nowSec
+        || nowSec - lastCalibrationFrameSec > VirtualGeofence.MAX_TAG_AGE_SEC) {
+      return "vision calibration expired or camera lost; hold still while Disabled for a new "
+          + REQUIRED_SAMPLES
+          + "-sample window";
+    }
+    if (!gyroSeeded) {
+      return "gyro not seeded by vision calibration";
+    }
+    return "";
   }
 
   public boolean isGyroSeeded() {
@@ -185,6 +302,9 @@ public class PreMatchCalibrator {
 
   /** A historical gyro seed alone says nothing about the robot's current placement. */
   public Optional<Pose2d> getFreshStartPose(double nowSec) {
+    if (vision == null) {
+      return Optional.empty();
+    }
     // A camera can deliver an older frame between disabledPeriodic and autonomousInit.
     double latest = vision.getLatestYawTrustedTimestampSec();
     return gyroSeeded

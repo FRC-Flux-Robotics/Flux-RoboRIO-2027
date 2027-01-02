@@ -1415,7 +1415,9 @@ public class M4SafetyAndGuardsTest {
             "/AdvantageKit/RealOutputs/Drive/ActiveStatorLimitAmps",
             "/FMSInfo",
             "/SmartDashboard/Vision/Enabled",
-            "/AdvantageKit/RealOutputs/Auto/Status");
+            "/AdvantageKit/RealOutputs/Auto/Status",
+            "/AdvantageKit/RealOutputs/Robot/MotionAllowedAtBoot",
+            "/AdvantageKit/RealOutputs/Robot/MotionLockoutReason");
     assertEquals(expectedTopics, topics, "QT-27: elastic-competition.json topic bindings drifted");
   }
 

@@ -297,6 +297,33 @@
               "color_when_true": 4294944000,
               "color_when_false": 4278255360
             }
+          },
+          {
+            "title": "Motion Allowed",
+            "x": 0.0,
+            "y": 512.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Boolean Box",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Robot/MotionAllowedAtBoot",
+              "period": 0.033,
+              "color_when_true": 4278255360,
+              "color_when_false": 4294901760
+            }
+          },
+          {
+            "title": "Boot / Lockout Reason",
+            "x": 256.0,
+            "y": 512.0,
+            "width": 1024.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/Robot/MotionLockoutReason",
+              "period": 0.033,
+              "show_submit_button": false
+            }
           }
         ]
       }
@@ -395,6 +422,46 @@
             "type": "Text Display",
             "properties": {
               "topic": "/AdvantageKit/RealOutputs/Vision/CameraCount",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "Manual Heading Override",
+            "x": 0.0,
+            "y": 256.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Boolean Box",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/PreMatch/ManualHeadingOverride",
+              "period": 0.033,
+              "color_when_true": 4294944000,
+              "color_when_false": 4278255360
+            }
+          },
+          {
+            "title": "PreMatch Samples",
+            "x": 256.0,
+            "y": 256.0,
+            "width": 256.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/PreMatch/SampleCount",
+              "period": 0.033,
+              "show_submit_button": false
+            }
+          },
+          {
+            "title": "PreMatch Status",
+            "x": 512.0,
+            "y": 256.0,
+            "width": 512.0,
+            "height": 128.0,
+            "type": "Text Display",
+            "properties": {
+              "topic": "/AdvantageKit/RealOutputs/PreMatch/Status",
               "period": 0.033,
               "show_submit_button": false
             }

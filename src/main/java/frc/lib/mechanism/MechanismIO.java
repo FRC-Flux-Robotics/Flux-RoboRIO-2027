@@ -44,6 +44,14 @@ public interface MechanismIO {
     }
   }
 
+  default boolean isConfigurationValid() {
+    return true;
+  }
+
+  default String getConfigurationFailureReason() {
+    return "";
+  }
+
   default void updateInputs(MechanismIOInputs inputs) {}
 
   default void setPosition(double positionRotations) {}

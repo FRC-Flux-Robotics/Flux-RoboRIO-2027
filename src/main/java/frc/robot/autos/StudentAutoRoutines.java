@@ -282,12 +282,16 @@ public final class StudentAutoRoutines {
         return true;
       }
     } else {
-      Pose2d fix =
-          calibration == null
-              ? null
-              : calibration.getFreshStartPose(Vision.currentTimestampSec()).orElse(null);
+      double nowSec = Vision.currentTimestampSec();
+      Pose2d fix = calibration == null ? null : calibration.getFreshStartPose(nowSec).orElse(null);
       if (fix == null) {
-        SafeAutoBuilder.reportBlockedStart("Depot route needs fresh stationary vision calibration");
+        String detail =
+            calibration == null
+                ? "no vision calibration configured"
+                : calibration.describeStartBlockReason(nowSec);
+        SafeAutoBuilder.reportBlockedStart(
+            "Depot route blocked: "
+                + (detail.isEmpty() ? "needs fresh stationary vision calibration" : detail));
         return false;
       }
       if (!depot.acceptsStart(fix)) {

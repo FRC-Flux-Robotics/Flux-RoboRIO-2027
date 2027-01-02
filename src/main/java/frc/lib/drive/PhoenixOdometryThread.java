@@ -127,28 +127,55 @@ public final class PhoenixOdometryThread {
     return existing;
   }
 
+  /** Result of registering a latency-compensated signal pair with checked update-rate status. */
+  public record SignalRegistration(Queue<Double> queue, String failureReason) {
+    public boolean isOk() {
+      return failureReason == null || failureReason.isEmpty();
+    }
+  }
+
   /**
    * Registers a CTRE position + velocity signal pair and returns a high-rate queue of
    * latency-compensated position values (in rotations), starting the thread on first registration.
    */
   public Queue<Double> registerLatencyCompensatedSignal(
       StatusSignal<Angle> position, StatusSignal<AngularVelocity> velocity) {
+    return registerLatencyCompensatedSignalChecked("Odometry", position, velocity).queue();
+  }
+
+  /**
+   * Registers a named CTRE position + velocity signal pair and returns both its queue and the first
+   * update-rate configuration failure (empty when both succeeded).
+   */
+  public SignalRegistration registerLatencyCompensatedSignalChecked(
+      String labelPrefix, StatusSignal<Angle> position, StatusSignal<AngularVelocity> velocity) {
+    String prefix = (labelPrefix == null || labelPrefix.isBlank()) ? "Odometry" : labelPrefix;
     Queue<Double> queue = new ArrayBlockingQueue<>(32);
     double targetFreqHz = this.odometryFrequencyHz;
+    String failureReason = "";
     ODOMETRY_LOCK.lock();
     try {
-      PhoenixUtil.tryUntilOk(
-          "Odometry-PosFreq",
-          () ->
-              position.setUpdateFrequency(
-                  targetFreqHz, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
-          5);
-      PhoenixUtil.tryUntilOk(
-          "Odometry-VelFreq",
-          () ->
-              velocity.setUpdateFrequency(
-                  targetFreqHz, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
-          5);
+      String posLabel = prefix + "-PosFreq";
+      var posStatus =
+          PhoenixUtil.tryUntilOk(
+              posLabel,
+              () ->
+                  position.setUpdateFrequency(
+                      targetFreqHz, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+              5);
+      String velLabel = prefix + "-VelFreq";
+      var velStatus =
+          PhoenixUtil.tryUntilOk(
+              velLabel,
+              () ->
+                  velocity.setUpdateFrequency(
+                      targetFreqHz, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+              5);
+      if (!posStatus.isOK()) {
+        failureReason = PhoenixUtil.formatFailure(posLabel, posStatus);
+      } else if (!velStatus.isOK()) {
+        failureReason = PhoenixUtil.formatFailure(velLabel, velStatus);
+      }
       allSignals.add(position);
       allSignals.add(velocity);
       cachedSignals = allSignals.toArray(new BaseStatusSignal[0]);
@@ -173,7 +200,7 @@ public final class PhoenixOdometryThread {
       ODOMETRY_LOCK.unlock();
     }
     ensureThreadStarted();
-    return queue;
+    return new SignalRegistration(queue, failureReason);
   }
 
   /**

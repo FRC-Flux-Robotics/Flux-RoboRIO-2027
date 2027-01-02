@@ -26,6 +26,7 @@ import edu.wpi.first.units.measure.Angle;
 import edu.wpi.first.units.measure.AngularVelocity;
 import edu.wpi.first.units.measure.Current;
 import edu.wpi.first.units.measure.Voltage;
+import edu.wpi.first.wpilibj.DriverStation;
 import frc.lib.drive.SwerveConfig.CornerConfig;
 import frc.lib.util.PhoenixSignals;
 import frc.lib.util.PhoenixUtil;
@@ -79,11 +80,17 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
   private final int turnSignalGroup;
   private final boolean usingFusedCancoder;
   private final boolean configurationValid;
+  private final String configurationFailureReason;
+  private final boolean busOptimized;
   private final Queue<Double> timestampQueue;
   private final Queue<Double> drivePositionQueue;
   private final Queue<Double> turnPositionQueue;
 
   public ModuleIOTalonFX(SwerveConfig swerveConfig, CornerConfig corner) {
+    this(swerveConfig, corner, null);
+  }
+
+  ModuleIOTalonFX(SwerveConfig swerveConfig, CornerConfig corner, Boolean proCanFdOverride) {
     if (swerveConfig == null) {
       throw new IllegalArgumentException("ModuleIOTalonFX swerveConfig must not be null");
     }
@@ -169,10 +176,12 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     String busLower = swerveConfig.canBus().toLowerCase(Locale.ROOT);
     boolean can20Bus = "rio".equals(busLower) || busLower.startsWith("can_s");
     boolean proCanFdReady =
-        ENABLE_FUSED_CANCODER
-            && !can20Bus
-            && bus.isNetworkFD()
-            && Boolean.TRUE.equals(turnTalon.getIsProLicensed().refresh().getValue());
+        (proCanFdOverride != null)
+            ? proCanFdOverride.booleanValue()
+            : (ENABLE_FUSED_CANCODER
+                && !can20Bus
+                && bus.isNetworkFD()
+                && Boolean.TRUE.equals(turnTalon.getIsProLicensed().refresh().getValue()));
     TalonFXConfiguration turnCfg = new TalonFXConfiguration();
     turnCfg.MotorOutput.NeutralMode = NeutralModeValue.Brake;
     turnCfg.MotorOutput.Inverted =
@@ -197,20 +206,30 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     turnCfg.Slot0.StaticFeedforwardSign = StaticFeedforwardSignValue.UseClosedLoopSign;
     turnCfg.MotionMagic.MotionMagicExpo_kV = 1.5;
     turnCfg.MotionMagic.MotionMagicExpo_kA = 0.1;
+    String turnLabel = "Module-" + corner.name() + "-Turn";
     StatusCode turnApplyStatus =
-        PhoenixUtil.tryUntilOk(
-            "Module-" + corner.name() + "-Turn",
-            () ->
-                turnTalon
-                    .getConfigurator()
-                    .apply(turnCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
-            5);
+        proCanFdReady
+            ? PhoenixUtil.tryOptionalUntilOk(
+                turnLabel,
+                () ->
+                    turnTalon
+                        .getConfigurator()
+                        .apply(turnCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+                5)
+            : PhoenixUtil.tryUntilOk(
+                turnLabel,
+                () ->
+                    turnTalon
+                        .getConfigurator()
+                        .apply(turnCfg, PhoenixUtil.DEFAULT_CAN_CALL_TIMEOUT_SECONDS),
+                5);
     boolean fusedApplied = proCanFdReady && turnApplyStatus.isOK();
     if (proCanFdReady && !turnApplyStatus.isOK()) {
       turnCfg.Feedback.FeedbackSensorSource = FeedbackSensorSourceValue.RemoteCANcoder;
+      turnLabel = "Module-" + corner.name() + "-TurnFallback";
       turnApplyStatus =
           PhoenixUtil.tryUntilOk(
-              "Module-" + corner.name() + "-TurnFallback",
+              turnLabel,
               () ->
                   turnTalon
                       .getConfigurator()
@@ -237,20 +256,22 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     turnStatorCurrent = turnTalon.getStatorCurrent();
     turnSupplyCurrent = turnTalon.getSupplyCurrent();
 
-    PhoenixUtil.tryUntilOk(
-        "Module-" + corner.name() + "-SignalFreq",
-        () ->
-            BaseStatusSignal.setUpdateFrequencyForAll(
-                50.0,
-                driveAppliedVolts,
-                driveStatorCurrent,
-                driveSupplyCurrent,
-                turnAbsolutePosition,
-                turnMagnetHealth,
-                turnAppliedVolts,
-                turnStatorCurrent,
-                turnSupplyCurrent),
-        3);
+    String signalFreqLabel = "Module-" + corner.name() + "-SignalFreq";
+    StatusCode signalFreqStatus =
+        PhoenixUtil.tryUntilOk(
+            signalFreqLabel,
+            () ->
+                BaseStatusSignal.setUpdateFrequencyForAll(
+                    50.0,
+                    driveAppliedVolts,
+                    driveStatorCurrent,
+                    driveSupplyCurrent,
+                    turnAbsolutePosition,
+                    turnMagnetHealth,
+                    turnAppliedVolts,
+                    turnStatorCurrent,
+                    turnSupplyCurrent),
+            3);
 
     // Odometry position/velocity signals are owned exclusively by 250 Hz PhoenixOdometryThread
     // under ODOMETRY_LOCK to eliminate dual-thread CTRE StatusSignal refresh races.
@@ -270,28 +291,73 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     double odomFreqHz = swerveConfig.odometryFrequencyHz();
     odomThread.setOdometryFrequencyHz(odomFreqHz);
     timestampQueue = odomThread.makeTimestampQueue();
-    drivePositionQueue = odomThread.registerLatencyCompensatedSignal(drivePosition, driveVelocity);
-    turnPositionQueue = odomThread.registerLatencyCompensatedSignal(turnPosition, turnVelocity);
+    var driveOdomReg =
+        odomThread.registerLatencyCompensatedSignalChecked(
+            "Module-" + corner.name() + "-DriveOdom", drivePosition, driveVelocity);
+    var turnOdomReg =
+        odomThread.registerLatencyCompensatedSignalChecked(
+            "Module-" + corner.name() + "-TurnOdom", turnPosition, turnVelocity);
+    drivePositionQueue = driveOdomReg.queue();
+    turnPositionQueue = turnOdomReg.queue();
 
+    String feedbackLabel = "Module-" + corner.name() + "-CANcoderFeedbackFreq";
     StatusCode feedbackStatus =
         PhoenixUtil.tryUntilOk(
-            "Module-" + corner.name() + "-CANcoderFeedbackFreq",
+            feedbackLabel,
             () ->
                 BaseStatusSignal.setUpdateFrequencyForAll(
                     odomFreqHz, cancoder.getPosition(), cancoder.getVelocity()),
             3);
 
     // A successful remote fallback is safe even if the optional fused request failed.
-    configurationValid =
-        encoderStatus.isOK()
-            && driveStatus.isOK()
-            && zeroStatus.isOK()
-            && turnApplyStatus.isOK()
+    String firstFailure = "";
+    if (!encoderStatus.isOK()) {
+      firstFailure =
+          PhoenixUtil.formatFailure("Module-" + corner.name() + "-CANcoder", encoderStatus);
+    } else if (!driveStatus.isOK()) {
+      firstFailure = PhoenixUtil.formatFailure("Module-" + corner.name() + "-Drive", driveStatus);
+    } else if (!zeroStatus.isOK()) {
+      firstFailure =
+          PhoenixUtil.formatFailure("Module-" + corner.name() + "-DriveResetPos", zeroStatus);
+    } else if (!turnApplyStatus.isOK()) {
+      firstFailure = PhoenixUtil.formatFailure(turnLabel, turnApplyStatus);
+    } else if (!signalFreqStatus.isOK()) {
+      firstFailure = PhoenixUtil.formatFailure(signalFreqLabel, signalFreqStatus);
+    } else if (!driveOdomReg.isOk()) {
+      firstFailure = driveOdomReg.failureReason();
+    } else if (!turnOdomReg.isOk()) {
+      firstFailure = turnOdomReg.failureReason();
+    } else if (!feedbackStatus.isOK()) {
+      firstFailure = PhoenixUtil.formatFailure(feedbackLabel, feedbackStatus);
+    }
+    this.configurationFailureReason = firstFailure;
+    this.configurationValid = firstFailure.isEmpty();
+
+    boolean requiredFrequenciesOk =
+        signalFreqStatus.isOK()
+            && driveOdomReg.isOk()
+            && turnOdomReg.isOk()
             && feedbackStatus.isOK();
-    PhoenixUtil.tryUntilOk(
-        "Module-" + corner.name() + "-OptimizeBus",
-        () -> ParentDevice.optimizeBusUtilizationForAll(driveTalon, turnTalon, cancoder),
-        3);
+    if (requiredFrequenciesOk) {
+      this.busOptimized =
+          PhoenixUtil.tryUntilOk(
+                  "Module-" + corner.name() + "-OptimizeBus",
+                  () -> ParentDevice.optimizeBusUtilizationForAll(driveTalon, turnTalon, cancoder),
+                  3)
+              .isOK();
+    } else {
+      this.busOptimized = false;
+      DriverStation.reportWarning(
+          "Skipped OptimizeBus for module "
+              + corner.name()
+              + " because a required signal update-rate call failed ("
+              + firstFailure
+              + ").",
+          false);
+    }
+    if (!configurationValid) {
+      stop();
+    }
   }
 
   /** Reads back the applied drive motor TalonFXConfiguration registers for Tier 3 verification. */
@@ -333,6 +399,15 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
     return configurationValid;
   }
 
+  @Override
+  public String getConfigurationFailureReason() {
+    return configurationFailureReason;
+  }
+
+  public boolean isBusOptimized() {
+    return busOptimized;
+  }
+
   public boolean isUsingFusedCANcoder() {
     return usingFusedCancoder;
   }
@@ -351,7 +426,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
 
   @Override
   public void setDriveVelocity(double velocityRadPerSec) {
-    if (!Double.isFinite(velocityRadPerSec)) {
+    if (!configurationValid || !Double.isFinite(velocityRadPerSec)) {
       stop();
       return;
     }
@@ -361,6 +436,10 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
 
   @Override
   public void setTurnPosition(Rotation2d angle) {
+    if (!configurationValid) {
+      stop();
+      return;
+    }
     if (angle == null || !Double.isFinite(angle.getRadians())) {
       return;
     }
@@ -369,7 +448,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
 
   @Override
   public void setDriveOpenLoop(double volts) {
-    if (!Double.isFinite(volts)) {
+    if (!configurationValid || !Double.isFinite(volts)) {
       stop();
       return;
     }
@@ -378,7 +457,7 @@ public class ModuleIOTalonFX implements ModuleIO, AutoCloseable {
 
   @Override
   public void setTurnOpenLoop(double volts) {
-    if (!Double.isFinite(volts)) {
+    if (!configurationValid || !Double.isFinite(volts)) {
       stop();
       return;
     }

@@ -113,6 +113,16 @@ public final class OperatorBindings {
     disabledOrTeleopEnabled
         .and(driverController.y())
         .onTrue(Commands.runOnce(container::resetFieldHeading).ignoringDisable(true));
+    if (hardware.cameraCount() > 0) {
+      RobotModeTriggers.disabled()
+          .and(driverController.back())
+          .onTrue(
+              Commands.runOnce(() ->
+                      hardware
+                          .preMatchCalibrator()
+                          .rearmVisionCalibration(DriverStation.isDisabled()))
+                  .ignoringDisable(true));
+    }
     bindPitButton(driverController.start(), container.createPitSystemCheckCommand());
 
     if (!container.isGhostSuperstructureActive()) {

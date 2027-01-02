@@ -20,18 +20,24 @@ import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import frc.lib.drive.Drive;
 import frc.lib.drive.GyroIO;
 import frc.lib.drive.ModuleIO;
+import frc.lib.drive.PhoenixOdometryThread;
 import frc.lib.drive.SwerveConfig;
 import frc.lib.fluxfig.FluxFig;
+import frc.lib.util.PhoenixSignals;
 import frc.lib.util.PhoenixUtil;
+import frc.robot.Robot;
 import frc.robot.RobotContainer;
 import frc.robot.RobotIdentity;
 import frc.robot.Superstructure;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class MotorSafetyTest {
   private static final Path CONFIG = Path.of("src/main/deploy/configs");
@@ -44,6 +50,8 @@ class MotorSafetyTest {
   @AfterEach
   void cleanup() {
     PhoenixUtil.resetConfigBudgetForTest();
+    PhoenixOdometryThread.getInstance().reset();
+    PhoenixSignals.reset();
     SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
   }
 
@@ -245,6 +253,132 @@ class MotorSafetyTest {
       operator.setYButton(false);
       operator.notifyNewData();
       rc.close();
+    }
+  }
+
+  @Test
+  void realAdapterFailureBlocksAllMotionAutoPitAndReportsAtEveryEnable(@TempDir Path tempDir)
+      throws Exception {
+    Path deployDir = Files.createDirectories(tempDir.resolve("deploy"));
+    Path cfgCopy = Files.createDirectories(deployDir.resolve("configs"));
+    try (var stream = Files.list(CONFIG)) {
+      for (Path p : stream.toList()) {
+        if (Files.isRegularFile(p)) {
+          Files.copy(p, cfgCopy.resolve(p.getFileName()));
+        }
+      }
+    }
+    String prevId = System.getProperty("flux.robotIdentity");
+    String prevLog = System.getProperty("flux.logDir");
+    String prevSimLog = System.getProperty("flux.simWriteWpilog");
+    System.setProperty("flux.robotIdentity", "CHASSIS_3");
+    System.setProperty("flux.logDir", tempDir.resolve("logs").toString());
+    System.setProperty("flux.simWriteWpilog", "false");
+    var driver = new XboxControllerSim(0);
+    try {
+      // Healthy control allows motion and sets Do Nothing as default auto.
+      List<String> healthyCalls = new ArrayList<>();
+      PhoenixUtil.setCallInterceptorForTest((label, call) -> {
+        healthyCalls.add(label);
+        return StatusCode.OK;
+      });
+      try (Robot healthy =
+          Robot.createForModeTest(deployDir, tempDir.resolve("hb-ok"), Robot.Mode.REAL)) {
+        healthy.robotInit();
+        assertTrue(healthy.isMotionAllowedAtBoot());
+        assertEquals("", healthy.getMotionLockoutReason());
+        assertTrue(healthyCalls.contains("Module-BR-OptimizeBus"));
+        assertEquals(
+            RobotContainer.SAFE_DEFAULT_AUTO_NAME,
+            healthy.getRobotContainer().getAutonomousCommand().getName());
+        setMode(false, false);
+        healthy.teleopInit();
+        assertEquals("", healthy.getLastEnableLockoutError());
+      }
+      PhoenixOdometryThread.getInstance().reset();
+      PhoenixSignals.reset();
+      SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
+
+      // Injected update-rate failure locks out drive, auto, and pit commands and skips OptimizeBus.
+      List<String> failCalls = new ArrayList<>();
+      PhoenixUtil.setCallInterceptorForTest((label, call) -> {
+        failCalls.add(label);
+        if ("Module-BR-TurnOdom-VelFreq".equals(label)) {
+          return StatusCode.RxTimeout;
+        }
+        return StatusCode.OK;
+      });
+      try (Robot blocked =
+          Robot.createForModeTest(deployDir, tempDir.resolve("hb-fail"), Robot.Mode.REAL)) {
+        blocked.robotInit();
+        assertFalse(blocked.isMotionAllowedAtBoot());
+        assertTrue(
+            blocked.getMotionLockoutReason().contains("Module-BR-TurnOdom-VelFreq"),
+            blocked.getMotionLockoutReason());
+        assertFalse(failCalls.contains("Module-BR-OptimizeBus"));
+        var rc = blocked.getRobotContainer();
+        assertTrue(rc.getDrive().isInhibited());
+        assertNull(rc.getAutonomousCommand());
+        assertNull(rc.getSelectedPitTestCommand());
+        assertNull(rc.resolveAutonomousCommand(RobotContainer.SAFE_DEFAULT_AUTO_NAME));
+
+        setMode(false, false);
+        driver.setLeftY(-1.0);
+        driver.notifyNewData();
+        blocked.teleopInit();
+        assertTrue(blocked.getLastEnableLockoutError().contains("Module-BR-TurnOdom-VelFreq"));
+        run(5);
+        assertNull(rc.getDrive().getCurrentCommand());
+        assertEquals(0.0, rc.getDrive().getLastCommandedSpeeds().vxMetersPerSecond);
+
+        DriverStationSim.setAutonomous(true);
+        DriverStationSim.notifyNewData();
+        blocked.autonomousInit();
+        assertTrue(blocked.getLastEnableLockoutError().contains("Module-BR-TurnOdom-VelFreq"));
+
+        setMode(true, false);
+        driver.setStartButton(true);
+        driver.notifyNewData();
+        blocked.testInit();
+        assertTrue(blocked.getLastEnableLockoutError().contains("Module-BR-TurnOdom-VelFreq"));
+        run(5);
+        assertNull(rc.getDrive().getCurrentCommand());
+      }
+      PhoenixOdometryThread.getInstance().reset();
+      PhoenixSignals.reset();
+      SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
+
+      // Invalid boot identity tag keeps container null and reports lockout on every enable attempt.
+      System.clearProperty("flux.robotIdentity");
+      Files.writeString(deployDir.resolve("robot-identity.txt"), "UNKNOWN_BAD_TAG\n");
+      try (Robot badBoot =
+          Robot.createForModeTest(deployDir, tempDir.resolve("hb-bad"), Robot.Mode.REAL)) {
+        badBoot.robotInit();
+        assertFalse(badBoot.isMotionAllowedAtBoot());
+        assertNull(badBoot.getRobotContainer());
+        assertFalse(badBoot.getMotionLockoutReason().isBlank());
+        badBoot.teleopInit();
+        assertTrue(badBoot.getLastEnableLockoutError().contains("BOOT VALIDATION FAILED"));
+        badBoot.autonomousInit();
+        assertTrue(badBoot.getLastEnableLockoutError().contains("BOOT VALIDATION FAILED"));
+        badBoot.testInit();
+        assertTrue(badBoot.getLastEnableLockoutError().contains("BOOT VALIDATION FAILED"));
+      }
+    } finally {
+      driver.setLeftY(0.0);
+      driver.setStartButton(false);
+      driver.notifyNewData();
+      restoreProp("flux.robotIdentity", prevId);
+      restoreProp("flux.logDir", prevLog);
+      restoreProp("flux.simWriteWpilog", prevSimLog);
+    }
+  }
+
+  private static void restoreProp(String key, String value) {
+    if (value == null) {
+      System.clearProperty(key);
+    } else {
+      System.setProperty(key, value);
     }
   }
 }

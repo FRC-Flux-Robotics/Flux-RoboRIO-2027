@@ -125,6 +125,7 @@ public class RobotContainer {
             this::createSafeHoodHomingCommand,
             this::createPitSystemCheckCommand);
     Logger.recordOutput("Robot/MotionAllowedAtBoot", !hardware.drive().isInhibited());
+    Logger.recordOutput("Robot/MotionLockoutReason", hardware.motionLockoutReason());
     if (!hardware.drive().isInhibited()) {
       OperatorBindings.configure(this, driverController, operatorController, hardware);
     }
@@ -306,7 +307,7 @@ public class RobotContainer {
   }
 
   public Command resolveAutonomousCommand(String s) {
-    return autoCoordinator.resolveAutonomousCommand(s);
+    return !hardware.drive().isInhibited() ? autoCoordinator.resolveAutonomousCommand(s) : null;
   }
 
   public Command createExampleAutonomousCommand() {
@@ -431,6 +432,11 @@ public class RobotContainer {
 
   public boolean isGhostSuperstructureActive() {
     return hardware.ghostSuperstructureActive();
+  }
+
+  public String getMotionLockoutReason() {
+    String reason = hardware.drive().getConfigurationFailureReason();
+    return (!reason.isEmpty() || !hardware.drive().isInhibited()) ? reason : "Motion inhibited";
   }
 
   public int getCameraCount() {

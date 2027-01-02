@@ -101,6 +101,7 @@ public class Vision extends SubsystemBase {
   private int rejectedObservations = 0;
   private int rejectedByMotionGate = 0;
   private double lastTagSightTimestampSec = 0.0;
+  private double lastPeriodicTimestampSec = Double.NaN;
   private Pose2d latestAcceptedPose = null;
   private Pose2d latestYawTrustedPose = null;
   private double latestYawTrustedTimestampSec = Double.NaN;
@@ -183,6 +184,7 @@ public class Vision extends SubsystemBase {
    * {@code WPILOGReader} replay verification without mutating global HAL simulation hooks.
    */
   public void periodicAtTimestamp(double nowSec) {
+    lastPeriodicTimestampSec = nowSec;
     FieldFrame activeFrame = fieldFrameSupplier.get();
     boolean autoEnabled = DriverStation.isAutonomous() && DriverStation.isEnabled();
     if (autoEnabled && !wasAutonomousEnabled) {
@@ -542,6 +544,10 @@ public class Vision extends SubsystemBase {
   /** Capture time paired with the yaw-trusted pose, not a newer translation-only observation. */
   public double getLatestYawTrustedTimestampSec() {
     return latestYawTrustedPose == null ? Double.NaN : latestYawTrustedTimestampSec;
+  }
+
+  public double getLastPeriodicTimestampSec() {
+    return lastPeriodicTimestampSec;
   }
 
   public int getYawTrustedObservationCount() {

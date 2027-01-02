@@ -11,12 +11,15 @@ import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.wpilibj.simulation.DriverStationSim;
+import edu.wpi.first.wpilibj.simulation.SimHooks;
+import edu.wpi.first.wpilibj.simulation.XboxControllerSim;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.Commands;
 import frc.lib.commands.PreMatchCalibrator;
 import frc.lib.drive.Drive;
+import frc.lib.drive.VirtualGeofence;
 import frc.lib.util.SafeAutoBuilder;
 import frc.lib.vision.Vision;
 import frc.lib.vision.VisionIOSim;
@@ -24,6 +27,8 @@ import frc.robot.RobotContainer;
 import frc.robot.RobotIdentity;
 import frc.robot.Superstructure.State;
 import frc.robot.autos.StudentAutoRoutines;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.stream.Stream;
@@ -356,5 +361,231 @@ class PathSafetyTest {
     assertFalse(path.isScheduled());
     assertTrue(SafeAutoBuilder.getLastStatus().startsWith("BLOCKED:"));
     assertStopped();
+  }
+
+  @Test
+  void defaultAutoIsDoNothingAndCamerasCsvHasNoFabricatedChassis3Rows() throws Exception {
+    assertEquals(RobotContainer.SAFE_DEFAULT_AUTO_NAME, robot.getAutonomousCommand().getName());
+    String camerasCsv =
+        Files.readString(Path.of("src/main/deploy/configs/cameras.csv"), StandardCharsets.UTF_8);
+    assertFalse(
+        camerasCsv.lines().anyMatch(line -> line.trim().startsWith("CHASSIS_3,")),
+        "cameras.csv must not ship fabricated CHASSIS_3 camera geometry");
+  }
+
+  @Test
+  void manualHeadingResetAndDisabledOnlyRearmProtectCustomAndDepotRoutes() {
+    var driver = new XboxControllerSim(0);
+    driver.setYButton(false);
+    driver.setBackButton(false);
+    driver.notifyNewData();
+    try {
+      var cal = robot.getPreMatchCalibrator();
+      cal.setExpectedStartPose(start);
+      calibrate(start);
+      assertTrue(cal.isGyroSeeded());
+      assertTrue(cal.isReadyToPlay());
+
+      // Pressing Y while Disabled resets heading and invalidates stale vision readiness.
+      enable(false);
+      DriverStationSim.setAutonomous(false);
+      DriverStationSim.notifyNewData();
+      drive.setPose(new Pose2d(start.getX(), start.getY(), Rotation2d.fromDegrees(90.0)));
+      CommandScheduler.getInstance().run();
+      driver.setYButton(true);
+      driver.notifyNewData();
+      CommandScheduler.getInstance().run();
+      driver.setYButton(false);
+      driver.notifyNewData();
+      CommandScheduler.getInstance().run();
+
+      assertEquals(0.0, drive.getPose().getRotation().getDegrees(), 1e-4);
+      assertTrue(cal.isManualHeadingOverrideActive());
+      assertFalse(cal.isGyroSeeded(), "Manual Y reset must clear stale gyroSeeded");
+      assertFalse(cal.isReadyToPlay(), "Manual Y reset must clear stale readyToPlay");
+
+      // Extra vision samples while override is active must neither overwrite heading nor re-seed.
+      var vision = robot.getVision();
+      for (int i = 0; i < PreMatchCalibrator.REQUIRED_SAMPLES + 5; i++) {
+        vision.periodic();
+        cal.updateDisabled();
+      }
+      assertEquals(0.0, drive.getPose().getRotation().getDegrees(), 1e-4);
+      assertFalse(cal.isGyroSeeded());
+      assertTrue(cal.getFreshStartPose(Vision.currentTimestampSec()).isEmpty());
+
+      // Custom route and all 5 depot routes must report manual heading reset + re-arm guidance.
+      DriverStationSim.setAutonomous(true);
+      enable(true);
+      Command customRoute = choose(StudentAutoRoutines.CUSTOM_FIELD_MULTI_WAYPOINT_AUTO_NAME);
+      Pose2d customStart = new Pose2d(3.10, 4.05, Rotation2d.kZero);
+      assertBlocked(customRoute, customStart);
+      assertManualResetReason(SafeAutoBuilder.getLastCancelReason());
+      for (var args : depotRoutes().toList()) {
+        String name = (String) args.get()[0];
+        String pathName = (String) args.get()[1];
+        Command depotRoute = choose(name);
+        Pose2d mark = drive.getPathStartingPose(pathName).orElseThrow();
+        assertBlocked(depotRoute, mark);
+        assertManualResetReason(SafeAutoBuilder.getLastCancelReason());
+      }
+
+      // Re-arming while Enabled (via controller Back or direct call) must be refused.
+      DriverStationSim.setAutonomous(false);
+      enable(true);
+      CommandScheduler.getInstance().run();
+      driver.setBackButton(true);
+      driver.notifyNewData();
+      CommandScheduler.getInstance().run();
+      driver.setBackButton(false);
+      driver.notifyNewData();
+      CommandScheduler.getInstance().run();
+      assertTrue(cal.isManualHeadingOverrideActive(), "Back while Enabled must not re-arm");
+      assertFalse(
+          cal.rearmVisionCalibration(false), "Direct re-arm while Enabled must return false");
+
+      // Re-arming while Disabled clears override and keeps stale cached frames out of the window.
+      enable(false);
+      drive.setPose(start);
+      CommandScheduler.getInstance().run();
+      driver.setBackButton(true);
+      driver.notifyNewData();
+      CommandScheduler.getInstance().run();
+      assertFalse(cal.isManualHeadingOverrideActive(), "Back while Disabled re-arms vision");
+      cal.updateDisabled();
+      assertFalse(cal.isGyroSeeded(), "Stale cached frame must not re-seed after re-arm");
+      assertTrue(
+          cal.describeStartBlockReason(Vision.currentTimestampSec()).contains("0/50"),
+          cal.describeStartBlockReason(Vision.currentTimestampSec()));
+      assertTrue(cal.getFreshStartPose(Vision.currentTimestampSec()).isEmpty());
+
+      // Releasing Back ticks CommandScheduler once (1 new vision.periodic() frame); 48 more -> 49.
+      driver.setBackButton(false);
+      driver.notifyNewData();
+      CommandScheduler.getInstance().run();
+      cal.updateDisabled();
+      assertTrue(
+          cal.describeStartBlockReason(Vision.currentTimestampSec()).contains("1/50"),
+          cal.describeStartBlockReason(Vision.currentTimestampSec()));
+      for (int i = 0; i < PreMatchCalibrator.REQUIRED_SAMPLES - 2; i++) {
+        drive.setPose(start);
+        vision.periodic();
+        cal.updateDisabled();
+      }
+      assertFalse(cal.isGyroSeeded());
+      assertTrue(cal.getFreshStartPose(Vision.currentTimestampSec()).isEmpty());
+      assertTrue(cal.describeStartBlockReason(Vision.currentTimestampSec()).contains("49/50"));
+      drive.setPose(start);
+      vision.periodic();
+      cal.updateDisabled();
+      assertTrue(cal.isGyroSeeded());
+      assertTrue(cal.isReadyToPlay());
+      assertTrue(cal.getFreshStartPose(Vision.currentTimestampSec()).isPresent());
+
+      // Camera loss (vision toggled off, then tag blackout while enabled) needs 50 fresh samples.
+      vision.setVisionEnabled(false);
+      vision.periodic();
+      cal.updateDisabled();
+      assertFalse(cal.isGyroSeeded());
+      assertFalse(cal.isReadyToPlay());
+      assertTrue(cal.describeStartBlockReason(Vision.currentTimestampSec()).contains("turned off"));
+      vision.setVisionEnabled(true);
+      SimHooks.pauseTiming();
+      try {
+        for (int i = 0; i < PreMatchCalibrator.REQUIRED_SAMPLES; i++) {
+          SimHooks.stepTiming(0.02);
+          drive.setPose(start);
+          vision.periodic();
+          cal.updateDisabled();
+        }
+        assertTrue(cal.isGyroSeeded());
+        assertTrue(cal.isReadyToPlay());
+
+        for (int i = 0; i < vision.getCameraCount(); i++) {
+          ((VisionIOSim) vision.getCameraIo(i)).setVisibleTagSimulation(0, 2.0, 0.0);
+        }
+        SimHooks.stepTiming(VirtualGeofence.MAX_TAG_AGE_SEC + 0.5);
+        vision.periodic();
+        cal.updateDisabled();
+        assertFalse(cal.isGyroSeeded(), "Tag blackout past MAX_TAG_AGE_SEC clears gyroSeeded");
+        assertFalse(cal.isReadyToPlay(), "Tag blackout past MAX_TAG_AGE_SEC clears readyToPlay");
+        assertTrue(cal.getFreshStartPose(Vision.currentTimestampSec()).isEmpty());
+        assertTrue(cal.describeStartBlockReason(Vision.currentTimestampSec()).contains("0/50"));
+
+        for (int i = 0; i < vision.getCameraCount(); i++) {
+          ((VisionIOSim) vision.getCameraIo(i)).setVisibleTagSimulation(2, 2.0, 0.0);
+        }
+        for (int i = 0; i < PreMatchCalibrator.REQUIRED_SAMPLES - 1; i++) {
+          SimHooks.stepTiming(0.02);
+          drive.setPose(start);
+          vision.periodic();
+          cal.updateDisabled();
+        }
+        assertFalse(cal.isGyroSeeded(), "49 frames after camera recovery must stay unseeded");
+        assertTrue(cal.describeStartBlockReason(Vision.currentTimestampSec()).contains("49/50"));
+        SimHooks.stepTiming(0.02);
+        drive.setPose(start);
+        vision.periodic();
+        cal.updateDisabled();
+        assertTrue(cal.isGyroSeeded(), "50 frames after camera recovery re-seed");
+        assertTrue(cal.isReadyToPlay());
+      } finally {
+        SimHooks.resumeTiming();
+      }
+    } finally {
+      driver.setYButton(false);
+      driver.setBackButton(false);
+      driver.notifyNewData();
+    }
+  }
+
+  @Test
+  void bareChassisPreservesManualHeadingResetInDisabledAndTeleop() {
+    choose(RobotContainer.SAFE_DEFAULT_AUTO_NAME);
+    robot.close();
+    SimSchedulerTestHygiene.cleanupAndAssertZeroSubsystems();
+    var driver = new XboxControllerSim(0);
+    driver.setYButton(false);
+    driver.notifyNewData();
+    DriverStationSim.setAllianceStationId(AllianceStationID.Blue1);
+    DriverStationSim.setAutonomous(false);
+    enable(false);
+    robot = new RobotContainer(RobotIdentity.CHASSIS_3, Path.of("src/main/deploy/configs"), true);
+    drive = robot.getDrive();
+    try {
+      assertEquals(0, robot.getCameraCount());
+      assertEquals(RobotContainer.SAFE_DEFAULT_AUTO_NAME, robot.getAutonomousCommand().getName());
+      drive.setPose(new Pose2d(1.0, 1.0, Rotation2d.fromDegrees(90.0)));
+      CommandScheduler.getInstance().run();
+      driver.setYButton(true);
+      driver.notifyNewData();
+      CommandScheduler.getInstance().run();
+      driver.setYButton(false);
+      driver.notifyNewData();
+      assertEquals(0.0, drive.getPose().getRotation().getDegrees(), 1e-4);
+
+      DriverStationSim.setAllianceStationId(AllianceStationID.Red1);
+      enable(true);
+      drive.setPose(new Pose2d(1.0, 1.0, Rotation2d.fromDegrees(45.0)));
+      CommandScheduler.getInstance().run();
+      driver.setYButton(true);
+      driver.notifyNewData();
+      CommandScheduler.getInstance().run();
+      driver.setYButton(false);
+      driver.notifyNewData();
+      assertEquals(180.0, Math.abs(drive.getPose().getRotation().getDegrees()), 1e-4);
+    } finally {
+      driver.setYButton(false);
+      driver.notifyNewData();
+    }
+  }
+
+  private static void assertManualResetReason(String reason) {
+    assertTrue(
+        reason.contains("manual heading reset (Y)")
+            && reason.contains(PreMatchCalibrator.REARM_VISION_CONTROL_LABEL)
+            && reason.contains("Disabled")
+            && reason.contains("calibration"),
+        "Expected manual heading reset guidance, got: " + reason);
   }
 }

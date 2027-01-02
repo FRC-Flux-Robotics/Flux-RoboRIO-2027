@@ -110,6 +110,9 @@ public class Robot extends LoggedRobot {
   private boolean lastHeartbeatOk = false;
   private int heartbeatFailureCount = 0;
   private String lastHeartbeatError = "";
+  private boolean motionAllowedAtBoot = false;
+  private String motionLockoutReason = "";
+  private String lastEnableLockoutError = "";
 
   public Robot() {
     this(DEFAULT_ROBOT_STATE_FILE);
@@ -129,18 +132,40 @@ public class Robot extends LoggedRobot {
   /** Deterministic constructor supporting explicit deploy directory + replay paths in tests. */
   public Robot(
       Path deployDirOverride, Path robotStateFile, Path replayLogPath, Path replayOutputPath) {
-    this(loadBootContextOnce(deployDirOverride), robotStateFile, replayLogPath, replayOutputPath);
+    this(
+        loadBootContextOnce(deployDirOverride),
+        robotStateFile,
+        replayLogPath,
+        replayOutputPath,
+        null);
+  }
+
+  /** Test-only factory exercising {@link Mode#REAL} adapter wiring on desktop simulation. */
+  public static Robot createForModeTest(
+      Path deployDirOverride, Path robotStateFile, Mode modeOverride) {
+    if (RobotBase.isReal()) {
+      throw new IllegalStateException("createForModeTest is only permitted in desktop simulation");
+    }
+    return new Robot(
+        loadBootContextOnce(deployDirOverride), robotStateFile, null, null, modeOverride);
   }
 
   private Robot(
-      BootContext bootContext, Path robotStateFile, Path replayLogPath, Path replayOutputPath) {
+      BootContext bootContext,
+      Path robotStateFile,
+      Path replayLogPath,
+      Path replayOutputPath,
+      Mode modeOverride) {
     super(bootContext.loopPeriodSec());
     this.bootContext = bootContext;
     this.identity = bootContext.identity();
     this.robotStateFile = (robotStateFile != null) ? robotStateFile : DEFAULT_ROBOT_STATE_FILE;
     this.replayLogPath = RobotBase.isReal() ? null : replayLogPath;
     this.replayOutputPath = RobotBase.isReal() ? null : replayOutputPath;
-    this.mode = resolveMode(RobotBase.isReal(), this.replayLogPath);
+    this.mode =
+        (modeOverride != null && !RobotBase.isReal())
+            ? modeOverride
+            : resolveMode(RobotBase.isReal(), this.replayLogPath);
   }
 
   private static BootContext loadBootContextOnce(Path deployDirOverride) {
@@ -381,14 +406,27 @@ public class Robot extends LoggedRobot {
       DriverStation.reportError(bootErrorSummary, false);
     }
 
+    motionAllowedAtBoot =
+        bootValid && robotContainer != null && !robotContainer.getDrive().isInhibited();
+    motionLockoutReason =
+        !bootValid
+            ? bootErrorSummary
+            : (robotContainer != null
+                ? robotContainer.getMotionLockoutReason()
+                : "Robot container failed to initialize");
+    lastEnableLockoutError = "";
+
     Logger.recordOutput("Robot/Identity", reportedIdentity);
     Logger.recordOutput("Robot/IdentitySource", bootContext.identitySource());
+    Logger.recordOutput("Robot/MotionAllowedAtBoot", motionAllowedAtBoot);
+    Logger.recordOutput("Robot/MotionLockoutReason", motionLockoutReason);
     Logger.recordOutput("FluxFig/ConfigValid", bootValid);
     Logger.recordOutput("FluxFig/ConfigValidationError", bootErrorSummary);
     Logger.recordOutput("Phoenix/CanConfigFailures", PhoenixUtil.getFailedConfigCallCount());
     Logger.recordOutput("Phoenix/CanConfigSkipped", PhoenixUtil.getSkippedConfigCallCount());
+    Logger.recordOutput("Phoenix/CanConfigFirstFailure", PhoenixUtil.getFirstFailureMessage());
 
-    if (mode == Mode.REAL) {
+    if (mode == Mode.REAL && RobotBase.isReal()) {
       Threads.setCurrentThreadPriority(true, MAIN_THREAD_RT_PRIORITY);
       Logger.recordOutput("Robot/MainThreadPriority", Threads.getCurrentThreadPriority());
     }
@@ -576,12 +614,14 @@ public class Robot extends LoggedRobot {
     }
     if (robotContainer != null) {
       robotContainer.resetSuperstructureToIdle();
-      autonomousCommand = robotContainer.getAutonomousCommand();
-      if (autonomousCommand != null) {
-        CommandScheduler.getInstance().schedule(autonomousCommand);
+      if (!reportMotionLockoutIfBlocked("Autonomous")) {
+        autonomousCommand = robotContainer.getAutonomousCommand();
+        if (autonomousCommand != null) {
+          CommandScheduler.getInstance().schedule(autonomousCommand);
+        }
       }
     } else if (!bootContext.isValid()) {
-      DriverStation.reportError(formatBootErrorSummary(), false);
+      reportMotionLockoutIfBlocked("Autonomous");
     }
   }
 
@@ -603,8 +643,9 @@ public class Robot extends LoggedRobot {
     }
     if (robotContainer != null) {
       robotContainer.resetSuperstructureToIdle();
+      reportMotionLockoutIfBlocked("Teleop");
     } else if (!bootContext.isValid()) {
-      DriverStation.reportError(formatBootErrorSummary(), false);
+      reportMotionLockoutIfBlocked("Teleop");
     }
   }
 
@@ -624,16 +665,42 @@ public class Robot extends LoggedRobot {
     }
     if (robotContainer != null) {
       robotContainer.resetSuperstructureToIdle();
-      testCommand = robotContainer.getSelectedPitTestCommand();
-      if (testCommand != null) {
-        CommandScheduler.getInstance().schedule(testCommand);
+      if (!reportMotionLockoutIfBlocked("Test")) {
+        testCommand = robotContainer.getSelectedPitTestCommand();
+        if (testCommand != null) {
+          CommandScheduler.getInstance().schedule(testCommand);
+        }
       }
     } else if (!bootContext.isValid()) {
-      DriverStation.reportError(formatBootErrorSummary(), false);
+      reportMotionLockoutIfBlocked("Test");
     }
     if (mode != Mode.REPLAY) {
       writeRobotStateHeartbeat(true);
     }
+  }
+
+  private boolean reportMotionLockoutIfBlocked(String phase) {
+    boolean inhibited = robotContainer != null && robotContainer.getDrive().isInhibited();
+    if (!bootContext.isValid() || robotContainer == null || inhibited) {
+      String detail =
+          !bootContext.isValid()
+              ? formatBootErrorSummary()
+              : (robotContainer != null
+                  ? robotContainer.getMotionLockoutReason()
+                  : motionLockoutReason);
+      if (detail == null || detail.isBlank()) {
+        detail = "critical motor or sensor configuration failed";
+      }
+      String msg =
+          !bootContext.isValid()
+              ? detail
+              : (phase + " blocked: " + detail + ". Repair and restart while disabled.");
+      lastEnableLockoutError = msg;
+      DriverStation.reportError(msg, false);
+      return true;
+    }
+    lastEnableLockoutError = "";
+    return false;
   }
 
   @Override
@@ -686,6 +753,18 @@ public class Robot extends LoggedRobot {
   private String formatBootErrorSummary() {
     return "BOOT VALIDATION FAILED — robot held in safe no-drive state (0 motors configured): "
         + String.join("; ", bootContext.bootErrors());
+  }
+
+  public boolean isMotionAllowedAtBoot() {
+    return motionAllowedAtBoot;
+  }
+
+  public String getMotionLockoutReason() {
+    return motionLockoutReason;
+  }
+
+  public String getLastEnableLockoutError() {
+    return lastEnableLockoutError;
   }
 
   public boolean isBootConfigValid() {

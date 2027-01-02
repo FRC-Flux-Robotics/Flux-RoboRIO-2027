@@ -2,6 +2,7 @@ package frc.lib.util;
 
 import com.ctre.phoenix6.StatusCode;
 import edu.wpi.first.wpilibj.DriverStation;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 /**
@@ -23,7 +24,9 @@ public final class PhoenixUtil {
     volatile int skippedCalls = 0;
     volatile int failedCalls = 0;
     volatile boolean budgetWarningReported = false;
+    volatile String firstFailureMessage = "";
     volatile String lastFailureMessage = "";
+    volatile BiFunction<String, Supplier<StatusCode>, StatusCode> callInterceptor = null;
   }
 
   private static final BudgetState STATE = new BudgetState();
@@ -53,6 +56,29 @@ public final class PhoenixUtil {
     return tryUntilOk("CTREConfig", configCall, maxAttempts);
   }
 
+  /** Clears recorded boot failures without removing a test call interceptor. */
+  public static void resetBootFailures() {
+    STATE.skippedCalls = 0;
+    STATE.failedCalls = 0;
+    STATE.budgetWarningReported = false;
+    STATE.firstFailureMessage = "";
+    STATE.lastFailureMessage = "";
+  }
+
+  /** Formats a concise actionable failure string for a named CTRE call. */
+  public static String formatFailure(String label, StatusCode status) {
+    return label + " failed (" + status + ")";
+  }
+
+  /**
+   * Retries an optional CTRE call whose failure has a valid fallback. Logs a warning on failure
+   * without incrementing {@link #getFailedConfigCallCount()} or latching the boot failure reason.
+   */
+  public static StatusCode tryOptionalUntilOk(
+      String label, Supplier<StatusCode> configCall, int maxAttempts) {
+    return executeWithRetry(label, configCall, maxAttempts, false);
+  }
+
   /**
    * Retries a named CTRE configuration call under the shared boot {@code CanConfigBudget}. Always
    * performs at least 1 attempt even if the retry budget has elapsed, skipping only subsequent
@@ -60,7 +86,13 @@ public final class PhoenixUtil {
    */
   public static StatusCode tryUntilOk(
       String label, Supplier<StatusCode> configCall, int maxAttempts) {
+    return executeWithRetry(label, configCall, maxAttempts, true);
+  }
+
+  private static StatusCode executeWithRetry(
+      String label, Supplier<StatusCode> configCall, int maxAttempts, boolean recordAsFailure) {
     int attempts = Math.max(1, maxAttempts);
+    BiFunction<String, Supplier<StatusCode>, StatusCode> interceptor = STATE.callInterceptor;
     StatusCode status = StatusCode.StatusCodeNotInitialized;
     for (int i = 0; i < attempts; i++) {
       if (i > 0 && getRemainingConfigBudgetSeconds() <= 0.0) {
@@ -68,7 +100,7 @@ public final class PhoenixUtil {
         reportBudgetExhaustedOnce(label);
         break;
       }
-      status = configCall.get();
+      status = (interceptor != null) ? interceptor.apply(label, configCall) : configCall.get();
       if (status.isOK()) {
         return status;
       }
@@ -87,14 +119,24 @@ public final class PhoenixUtil {
       }
     }
     if (!status.isOK()) {
-      STATE.failedCalls++;
-      STATE.lastFailureMessage =
-          "PhoenixUtil CAN config FAILED for '"
-              + label
-              + "' (status="
-              + status
-              + "); device may retain unsafe defaults.";
-      DriverStation.reportError(STATE.lastFailureMessage, false);
+      String summary = formatFailure(label, status);
+      if (recordAsFailure) {
+        STATE.failedCalls++;
+        String msg =
+            "PhoenixUtil CAN config FAILED for '"
+                + label
+                + "' (status="
+                + status
+                + "); device may retain unsafe defaults.";
+        if (STATE.firstFailureMessage.isEmpty()) {
+          STATE.firstFailureMessage = summary;
+        }
+        STATE.lastFailureMessage = msg;
+        DriverStation.reportError(msg, false);
+      } else {
+        DriverStation.reportWarning(
+            "PhoenixUtil optional CAN call " + summary + "; using fallback if configured.", false);
+      }
     }
     return status;
   }
@@ -112,8 +154,18 @@ public final class PhoenixUtil {
     return STATE.failedCalls;
   }
 
+  public static String getFirstFailureMessage() {
+    return STATE.firstFailureMessage;
+  }
+
   public static String getLastFailureMessage() {
     return STATE.lastFailureMessage;
+  }
+
+  /** Installs or clears a test-only interceptor around CTRE configuration and frequency calls. */
+  public static void setCallInterceptorForTest(
+      BiFunction<String, Supplier<StatusCode>, StatusCode> interceptor) {
+    STATE.callInterceptor = interceptor;
   }
 
   /** Resets the shared boot config budget (intended for isolated unit/sim test suites). */
@@ -124,10 +176,8 @@ public final class PhoenixUtil {
   public static void resetConfigBudgetForTest(double budgetSeconds) {
     STATE.configBudgetSeconds = Math.max(0.0, budgetSeconds);
     STATE.budgetStartNanos = System.nanoTime();
-    STATE.skippedCalls = 0;
-    STATE.failedCalls = 0;
-    STATE.budgetWarningReported = false;
-    STATE.lastFailureMessage = "";
+    STATE.callInterceptor = null;
+    resetBootFailures();
   }
 
   private static void reportBudgetExhaustedOnce(String label) {
