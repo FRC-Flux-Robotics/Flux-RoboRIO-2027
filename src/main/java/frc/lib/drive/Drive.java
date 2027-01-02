@@ -1035,6 +1035,12 @@ public class Drive extends SubsystemBase {
         : 0.0;
   }
 
+  public double getModuleTurnVelocityRadPerSec(int moduleIndex) {
+    return (moduleIndex >= 0 && moduleIndex < modules.length)
+        ? modules[moduleIndex].getTurnVelocityRadPerSec()
+        : 0.0;
+  }
+
   public double getModuleDriveStatorCurrentAmps(int moduleIndex) {
     return (moduleIndex >= 0 && moduleIndex < modules.length)
         ? modules[moduleIndex].getDriveStatorCurrentAmps()

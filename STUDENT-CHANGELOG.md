@@ -1,5 +1,10 @@
 # FLUX 10413 — Student Changelog (`STUDENT-CHANGELOG.md`)
 
+## 2027-01-02 — Require settled consecutive direction checks in `PitSystemCheckCmd`
+* **🔧 What Changed:** Exposed `Drive.getModuleTurnVelocityRadPerSec()` in [`Drive.java`](src/main/java/frc/lib/drive/Drive.java), updated [`PitSystemCheckCmd.java`](src/main/java/frc/lib/commands/PitSystemCheckCmd.java) to evaluate drive direction against the previous cycle's post-optimize command only while steering is settled (`<= 10°`, `|turnVel| <= 4.0 rad/s`, `|cmd| >= 0.5 m/s`) across consecutive loops (`>= 3` forward on both `+45°` and `-30°` targets, `>= 3` consecutive reverse for `inverted-direction`) while logging commanded speed and settled counts, and added bevel-coupling and negative-control tests in [`M4SafetyAndGuardsTest.java`](src/test/java/frc/simharness/M4SafetyAndGuardsTest.java).
+* **🎮 How It Affects Sim/Robot:** Brief single-frame bevel-gear velocity pulses during rapid 23–28 rad/s steer slews no longer false-fail healthy swerve corners, while genuinely inverted drive motors, unsettled steering, missing/NaN telemetry, or single-target stalls still fail closed immediately.
+* **🎯 What to Try Next:** Run `./gradlew spotlessCheck test verifyReplay` and re-run `Pit System Check (~7s)` on `CHASSIS_3` blocks under mentor authorization to confirm `4/4` PASS.
+
 ## 2027-01-02 — Cancel periodic neutral TX frames when closing CTRE motors
 * **🔧 What Changed:** Sent a one-shot `NeutralOut().withUpdateFreqHz(0.0)` before `TalonFX.close()` in [`ModuleIOTalonFX.java`](src/main/java/frc/lib/drive/ModuleIOTalonFX.java) and [`MechanismIOTalonFX.java`](src/main/java/frc/lib/mechanism/MechanismIOTalonFX.java), and added a cross-bus desktop-sim regression test in [`Tier3CtreSimHardwareTest.java`](src/test/java/frc/simharness/Tier3CtreSimHardwareTest.java).
 * **🎮 How It Affects Sim/Robot:** Closing a stopped `TalonFX` no longer leaves Phoenix 6's native 20 Hz `NeutralOut` scheduler transmitting to the same CAN ID on another simulated bus name, fixing intermittent `Tier3CtreSimHardwareTest` velocity dropouts after `MotorSafetyTest` while still commanding neutral once on shutdown.

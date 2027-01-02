@@ -1481,6 +1481,204 @@ public class M4SafetyAndGuardsTest {
     return dst;
   }
 
+  @Test
+  public void
+      testPitSystemCheckSettledDirectionRejectsReverseMissingUnsettledAndAllowsSlewCoupling() {
+    FluxFig fig = new FluxFig(Paths.get("src/main/deploy/configs"));
+    SwerveConfig cfg = SwerveConfig.fromFluxFig(fig, "CHASSIS_3");
+    double wheelRadiusM = cfg.wheelRadiusMeters();
+
+    // 1. Jan 1 CHASSIS_3 bevel-coupling reproduction: brief negative wheel pulse during 23-28 rad/s
+    // steer slews on FL/FR/BL followed by steady forward motion at both +45 deg and -30 deg PASSES.
+    ModuleIO[] couplingIos = new ModuleIO[4];
+    for (int i = 0; i < 4; i++) {
+      final int corner = i;
+      couplingIos[i] =
+          new ModuleIO() {
+            private double cmdVelRadPerSec = 0.0;
+            private Rotation2d targetAngle = Rotation2d.kZero;
+            private int activeLoops = 0;
+
+            @Override
+            public void setDriveVelocity(double velocityRadPerSec) {
+              cmdVelRadPerSec = velocityRadPerSec;
+            }
+
+            @Override
+            public void setTurnPosition(Rotation2d angle) {
+              targetAngle = angle;
+            }
+
+            @Override
+            public void stop() {
+              cmdVelRadPerSec = 0.0;
+            }
+
+            @Override
+            public void updateInputs(ModuleIOInputs inputs) {
+              inputs.driveConnected = true;
+              inputs.turnConnected = true;
+              inputs.turnEncoderMagnetHealthy = true;
+              boolean running = Math.abs(cmdVelRadPerSec) > 0.1;
+              if (running) {
+                activeLoops++;
+              }
+              boolean couplingSpike =
+                  running
+                      && ((corner == 0 && activeLoops == 6)
+                          || (corner == 1 && activeLoops == 5)
+                          || (corner == 2 && activeLoops == 34));
+              if (couplingSpike) {
+                inputs.turnPosition = targetAngle.plus(Rotation2d.fromDegrees(8.0));
+                inputs.turnVelocityRadPerSec = (corner == 2) ? -23.1 : 26.5;
+                inputs.driveVelocityRadPerSec = -0.45 / wheelRadiusM;
+              } else {
+                inputs.turnPosition = targetAngle;
+                inputs.turnVelocityRadPerSec = 0.2;
+                inputs.driveVelocityRadPerSec = cmdVelRadPerSec;
+              }
+              inputs.driveStatorCurrentAmps = running ? 28.0 : 0.0;
+              inputs.turnStatorCurrentAmps = running ? 12.0 : 0.0;
+              inputs.odometryTimestamps = new double[0];
+              inputs.odometryDrivePositionsRad = new double[0];
+              inputs.odometryTurnPositions = new Rotation2d[0];
+            }
+          };
+    }
+    Drive couplingDrive = new Drive(cfg, new GyroIO() {}, couplingIos);
+    PitSystemCheckCmd couplingCheck =
+        new PitSystemCheckCmd(couplingDrive, List.of(), List.of(), () -> {});
+    couplingCheck.initialize();
+    while (!couplingCheck.isFinished()) {
+      couplingCheck.execute();
+      couplingDrive.periodic();
+    }
+    couplingCheck.end(false);
+    assertTrue(
+        couplingCheck.hasPassed(),
+        "Transient bevel-coupling reverse pulse during fast steer slew must pass: "
+            + couplingCheck.getSummary());
+
+    // 2. Deliberately inverted settled drive motor on DriveBL must FAIL with inverted-direction.
+    ModuleIO[] reverseIos = buildControlledCornerIos(2, "REVERSE");
+    Drive reverseDrive = new Drive(cfg, new GyroIO() {}, reverseIos);
+    PitSystemCheckCmd reverseCheck =
+        new PitSystemCheckCmd(reverseDrive, List.of(), List.of(), 40, 6, () -> {});
+    runPitCheckToCompletion(reverseDrive, reverseCheck);
+    assertFalse(reverseCheck.hasPassed(), "Sustained settled reverse drive must FAIL");
+    assertTrue(
+        reverseCheck.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("DriveBL") && s.contains("inverted-direction")),
+        "Must flag DriveBL inverted-direction: " + reverseCheck.getFailedActuators());
+
+    // 3. Unsettled steering (|turnVel| = 12 rad/s throughout active step) must FAIL no-motion.
+    ModuleIO[] unsettledIos = buildControlledCornerIos(1, "UNSETTLED");
+    Drive unsettledDrive = new Drive(cfg, new GyroIO() {}, unsettledIos);
+    PitSystemCheckCmd unsettledCheck =
+        new PitSystemCheckCmd(unsettledDrive, List.of(), List.of(), 40, 6, () -> {});
+    runPitCheckToCompletion(unsettledDrive, unsettledCheck);
+    assertFalse(unsettledCheck.hasPassed(), "Unsettled steering must FAIL PitSystemCheckCmd");
+    assertTrue(
+        unsettledCheck.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("DriveFR") && s.contains("no-motion")),
+        "Must flag DriveFR no-motion when steering never settles: "
+            + unsettledCheck.getFailedActuators());
+
+    // 4. Missing / NaN drive velocity telemetry on DriveFL must FAIL no-motion.
+    ModuleIO[] nanIos = buildControlledCornerIos(0, "NAN_VEL");
+    Drive nanDrive = new Drive(cfg, new GyroIO() {}, nanIos);
+    PitSystemCheckCmd nanCheck =
+        new PitSystemCheckCmd(nanDrive, List.of(), List.of(), 40, 6, () -> {});
+    runPitCheckToCompletion(nanDrive, nanCheck);
+    assertFalse(nanCheck.hasPassed(), "NaN drive velocity telemetry must FAIL PitSystemCheckCmd");
+    assertTrue(
+        nanCheck.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("DriveFL") && s.contains("no-motion")),
+        "Must flag DriveFL no-motion on NaN velocity: " + nanCheck.getFailedActuators());
+
+    // 5. Stalled on target 2 (-30 deg) after passing target 1 (+45 deg) must FAIL no-motion.
+    ModuleIO[] halfStallIos = buildControlledCornerIos(3, "STALL_TARGET_2");
+    Drive halfStallDrive = new Drive(cfg, new GyroIO() {}, halfStallIos);
+    PitSystemCheckCmd halfStallCheck =
+        new PitSystemCheckCmd(halfStallDrive, List.of(), List.of(), 40, 6, () -> {});
+    runPitCheckToCompletion(halfStallDrive, halfStallCheck);
+    assertFalse(halfStallCheck.hasPassed(), "Corner stalling on target 2 must FAIL");
+    assertTrue(
+        halfStallCheck.getFailedActuators().stream()
+            .anyMatch(s -> s.contains("DriveBR") && s.contains("no-motion")),
+        "Must flag DriveBR no-motion on target 2 stall: " + halfStallCheck.getFailedActuators());
+  }
+
+  private static void runPitCheckToCompletion(Drive drive, PitSystemCheckCmd cmd) {
+    cmd.initialize();
+    while (!cmd.isFinished()) {
+      cmd.execute();
+      drive.periodic();
+    }
+    cmd.end(false);
+  }
+
+  private static ModuleIO[] buildControlledCornerIos(int faultCorner, String faultMode) {
+    ModuleIO[] ios = new ModuleIO[4];
+    for (int i = 0; i < 4; i++) {
+      final int idx = i;
+      ios[i] =
+          new ModuleIO() {
+            private double cmdVelRadPerSec = 0.0;
+            private Rotation2d targetAngle = Rotation2d.kZero;
+            private int activeLoops = 0;
+
+            @Override
+            public void setDriveVelocity(double velocityRadPerSec) {
+              cmdVelRadPerSec = velocityRadPerSec;
+            }
+
+            @Override
+            public void setTurnPosition(Rotation2d angle) {
+              targetAngle = angle;
+            }
+
+            @Override
+            public void stop() {
+              cmdVelRadPerSec = 0.0;
+            }
+
+            @Override
+            public void updateInputs(ModuleIOInputs inputs) {
+              inputs.driveConnected = true;
+              inputs.turnConnected = true;
+              inputs.turnEncoderMagnetHealthy = true;
+              boolean running = Math.abs(cmdVelRadPerSec) > 0.1;
+              if (running) {
+                activeLoops++;
+              }
+              inputs.turnPosition = targetAngle;
+              inputs.turnVelocityRadPerSec = 0.1;
+              inputs.driveVelocityRadPerSec = cmdVelRadPerSec;
+              if (idx == faultCorner) {
+                switch (faultMode) {
+                  case "REVERSE" -> inputs.driveVelocityRadPerSec = -cmdVelRadPerSec;
+                  case "UNSETTLED" -> inputs.turnVelocityRadPerSec = 12.0;
+                  case "NAN_VEL" -> inputs.driveVelocityRadPerSec = Double.NaN;
+                  case "STALL_TARGET_2" -> {
+                    if (activeLoops > 20) {
+                      inputs.driveVelocityRadPerSec = 0.0;
+                    }
+                  }
+                  default -> {}
+                }
+              }
+              inputs.driveStatorCurrentAmps = running ? 25.0 : 0.0;
+              inputs.turnStatorCurrentAmps = running ? 10.0 : 0.0;
+              inputs.odometryTimestamps = new double[0];
+              inputs.odometryDrivePositionsRad = new double[0];
+              inputs.odometryTurnPositions = new Rotation2d[0];
+            }
+          };
+    }
+    return ios;
+  }
+
   private static void restoreProperty(String key, String value) {
     if (value == null) {
       System.clearProperty(key);

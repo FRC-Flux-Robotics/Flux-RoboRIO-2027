@@ -31,6 +31,10 @@ public class PitSystemCheckCmd extends Command {
   public static final int DEFAULT_SETTLE_LOOPS = 25; // 0.50 s settle/return window per actuator
   public static final double MAX_SAFE_STATOR_AMPS = 60.0;
   public static final double MIN_SWERVE_SPEED_MPS = 0.25;
+  public static final double MIN_SETTLED_CMD_MPS = 0.50;
+  public static final double MAX_SETTLED_STEER_ERROR_DEG = 10.0;
+  public static final double MAX_SETTLED_STEER_VEL_RAD_PER_SEC = 4.0;
+  public static final int MIN_CONSECUTIVE_DIRECTION_LOOPS = 3;
   public static final double MIN_POSITION_DELTA_ROT = 0.15;
   public static final double MIN_POSITION_VELOCITY_RPS = 0.25;
   public static final Rotation2d STEER_TARGET_1 = Rotation2d.fromDegrees(45.0);
@@ -78,6 +82,16 @@ public class PitSystemCheckCmd extends Command {
   private double stepMinSteerErr2Deg = 180.0;
   private double stepPeakSpeed = 0.0;
   private double stepReverseSpeed = 0.0;
+  private double stepPrevCmdSpeedMps = 0.0;
+  private Rotation2d stepPrevSteerTarget = null;
+  private int stepPrevTargetIndex = 0;
+  private int stepLastEvalTargetIndex = 0;
+  private int stepSettledSamples = 0;
+  private int stepConsecutiveForwardLoops = 0;
+  private int stepConsecutiveReverseLoops = 0;
+  private int stepMaxConsecutiveForwardTarget1 = 0;
+  private int stepMaxConsecutiveForwardTarget2 = 0;
+  private int stepMaxConsecutiveReverseLoops = 0;
   private double stepPeakStatorAmps = 0.0;
   private double stepStartPosRot = 0.0;
   private double stepMaxDisplacementRot = 0.0;
@@ -225,7 +239,10 @@ public class PitSystemCheckCmd extends Command {
       int target1Loops = Math.max(2, activeStepLoops / 2);
       Rotation2d actualAngle = drive.getModuleAngle(stepIdx);
       if (localLoop >= 2 && localLoop <= target1Loops + 1) {
-        double err1Deg = steerErrorDeg(actualAngle, STEER_TARGET_1);
+        double err1Deg =
+            actualAngle != null
+                ? steerErrorDeg(actualAngle, STEER_TARGET_1)
+                : Double.POSITIVE_INFINITY;
         stepMinSteerErr1Deg = Math.min(stepMinSteerErr1Deg, err1Deg);
         if (localLoop == target1Loops) {
           stepTarget1PenultimateErrDeg = err1Deg;
@@ -235,7 +252,10 @@ public class PitSystemCheckCmd extends Command {
           stepTarget1FinalOk = err1Deg <= MAX_STEER_ERROR_DEG;
         }
       } else if (localLoop >= target1Loops + 2 && localLoop <= activeStepLoops + 1) {
-        double err2Deg = steerErrorDeg(actualAngle, STEER_TARGET_2);
+        double err2Deg =
+            actualAngle != null
+                ? steerErrorDeg(actualAngle, STEER_TARGET_2)
+                : Double.POSITIVE_INFINITY;
         stepMinSteerErr2Deg = Math.min(stepMinSteerErr2Deg, err2Deg);
         if (localLoop == activeStepLoops) {
           stepTarget2PenultimateErrDeg = err2Deg;
@@ -245,22 +265,76 @@ public class PitSystemCheckCmd extends Command {
           stepTarget2FinalOk = err2Deg <= MAX_STEER_ERROR_DEG;
         }
       }
+      // Evaluate direction against the previous cycle's post-optimize command only while steer is
+      // settled so rapid bevel-coupled steer slews cannot false-fail healthy swerve modules.
+      if (localLoop >= 2 && localLoop <= activeStepLoops + 1) {
+        if (stepPrevTargetIndex != stepLastEvalTargetIndex) {
+          stepConsecutiveForwardLoops = 0;
+          stepConsecutiveReverseLoops = 0;
+          stepLastEvalTargetIndex = stepPrevTargetIndex;
+        }
+        double actualVelMps = drive.getModuleVelocityMps(stepIdx);
+        double actualTurnVelRadPerSec = drive.getModuleTurnVelocityRadPerSec(stepIdx);
+        boolean moduleConnectedNow = drive.isModuleConnected(stepIdx);
+        boolean validSettledSample =
+            moduleConnectedNow
+                && stepPrevSteerTarget != null
+                && actualAngle != null
+                && Double.isFinite(actualVelMps)
+                && Double.isFinite(actualTurnVelRadPerSec)
+                && Math.abs(stepPrevCmdSpeedMps) >= MIN_SETTLED_CMD_MPS
+                && steerErrorDeg(actualAngle, stepPrevSteerTarget) <= MAX_SETTLED_STEER_ERROR_DEG
+                && Math.abs(actualTurnVelRadPerSec) <= MAX_SETTLED_STEER_VEL_RAD_PER_SEC;
+        if (validSettledSample) {
+          stepSettledSamples++;
+          double signedSpeed = actualVelMps * Math.signum(stepPrevCmdSpeedMps);
+          stepPeakSpeed = Math.max(stepPeakSpeed, signedSpeed);
+          stepReverseSpeed = Math.max(stepReverseSpeed, -signedSpeed);
+          if (signedSpeed >= MIN_SWERVE_SPEED_MPS) {
+            stepConsecutiveForwardLoops++;
+            stepConsecutiveReverseLoops = 0;
+            if (stepPrevTargetIndex == 1) {
+              stepMaxConsecutiveForwardTarget1 =
+                  Math.max(stepMaxConsecutiveForwardTarget1, stepConsecutiveForwardLoops);
+            } else if (stepPrevTargetIndex == 2) {
+              stepMaxConsecutiveForwardTarget2 =
+                  Math.max(stepMaxConsecutiveForwardTarget2, stepConsecutiveForwardLoops);
+            }
+          } else if (signedSpeed <= -MIN_SWERVE_SPEED_MPS) {
+            stepConsecutiveReverseLoops++;
+            stepConsecutiveForwardLoops = 0;
+            stepMaxConsecutiveReverseLoops =
+                Math.max(stepMaxConsecutiveReverseLoops, stepConsecutiveReverseLoops);
+          } else {
+            stepConsecutiveForwardLoops = 0;
+            stepConsecutiveReverseLoops = 0;
+          }
+        } else {
+          stepConsecutiveForwardLoops = 0;
+          stepConsecutiveReverseLoops = 0;
+        }
+      }
       int brakeRampLoops = Math.max(0, settleLoops / 2);
       if (activePhase) {
         Rotation2d steerTarget = (localLoop <= target1Loops) ? STEER_TARGET_1 : STEER_TARGET_2;
         SwerveModuleState cmd = new SwerveModuleState(1.2, steerTarget);
         drive.runModuleTest(stepIdx, cmd);
-        if (Math.abs(cmd.speedMetersPerSecond) >= 0.05) {
-          double signedSpeed =
-              drive.getModuleVelocityMps(stepIdx) * Math.signum(cmd.speedMetersPerSecond);
-          stepPeakSpeed = Math.max(stepPeakSpeed, signedSpeed);
-          stepReverseSpeed = Math.max(stepReverseSpeed, -signedSpeed);
-        }
+        stepPrevCmdSpeedMps = cmd.speedMetersPerSecond;
+        stepPrevSteerTarget = steerTarget;
+        stepPrevTargetIndex = (localLoop <= target1Loops) ? 1 : 2;
+        Logger.recordOutput(
+            "PitCheck/Actuator/" + label + "/CommandedSpeedMps", stepPrevCmdSpeedMps);
       } else if (localLoop <= activeStepLoops + brakeRampLoops) {
+        stepPrevCmdSpeedMps = 0.0;
+        stepPrevSteerTarget = null;
+        stepPrevTargetIndex = 0;
         // Decelerate under stator-limited closed-loop velocity before passive NeutralOut Brake so
         // spinning wheels do not trigger unregulated phase-short braking spikes.
         drive.runModuleTest(stepIdx, new SwerveModuleState(0.0, STEER_TARGET_2));
       } else {
+        stepPrevCmdSpeedMps = 0.0;
+        stepPrevSteerTarget = null;
+        stepPrevTargetIndex = 0;
         drive.stopOutputs();
       }
       if (sampleConnection) {
@@ -301,11 +375,27 @@ public class PitSystemCheckCmd extends Command {
             "PitCheck/Actuator/" + label + "/SteerTarget1MinErrDeg", stepMinSteerErr1Deg);
         Logger.recordOutput(
             "PitCheck/Actuator/" + label + "/SteerTarget2MinErrDeg", stepMinSteerErr2Deg);
+        Logger.recordOutput("PitCheck/Actuator/" + label + "/SettledSamples", stepSettledSamples);
+        Logger.recordOutput(
+            "PitCheck/Actuator/" + label + "/MaxConsecutiveForwardTarget1",
+            stepMaxConsecutiveForwardTarget1);
+        Logger.recordOutput(
+            "PitCheck/Actuator/" + label + "/MaxConsecutiveForwardTarget2",
+            stepMaxConsecutiveForwardTarget2);
+        Logger.recordOutput(
+            "PitCheck/Actuator/" + label + "/MaxConsecutiveReverseLoops",
+            stepMaxConsecutiveReverseLoops);
+        int requiredConsecutive =
+            Math.min(MIN_CONSECUTIVE_DIRECTION_LOOPS, Math.max(2, target1Loops - 1));
+        boolean settledForwardOk =
+            stepMaxConsecutiveForwardTarget1 >= requiredConsecutive
+                && stepMaxConsecutiveForwardTarget2 >= requiredConsecutive;
+        boolean sustainedReverse = stepMaxConsecutiveReverseLoops >= requiredConsecutive;
         evaluateStep(
             label,
             stepConnected && !stepEverDisconnected,
-            stepPeakSpeed >= MIN_SWERVE_SPEED_MPS,
-            stepReverseSpeed >= MIN_SWERVE_SPEED_MPS,
+            settledForwardOk,
+            sustainedReverse,
             false,
             steerOk,
             magnetOk,
@@ -500,6 +590,16 @@ public class PitSystemCheckCmd extends Command {
     stepMinSteerErr2Deg = 180.0;
     stepPeakSpeed = 0.0;
     stepReverseSpeed = 0.0;
+    stepPrevCmdSpeedMps = 0.0;
+    stepPrevSteerTarget = null;
+    stepPrevTargetIndex = 0;
+    stepLastEvalTargetIndex = 0;
+    stepSettledSamples = 0;
+    stepConsecutiveForwardLoops = 0;
+    stepConsecutiveReverseLoops = 0;
+    stepMaxConsecutiveForwardTarget1 = 0;
+    stepMaxConsecutiveForwardTarget2 = 0;
+    stepMaxConsecutiveReverseLoops = 0;
     stepPeakStatorAmps = 0.0;
     stepStartPosRot = 0.0;
     stepMaxDisplacementRot = 0.0;
